@@ -27,6 +27,13 @@ export function useLogos() {
   return logos
 }
 
+/** What one screen sees: its own connections and their syncs. Without a screen, all of them. */
+export function scopeTo(s: ConnectionsState | null, screen: string | null): ConnectionsState | null {
+  if (!s || !screen) return s
+  const connections = s.connections.filter((c) => c.screens.includes(screen))
+  return { ...s, connections, sources: s.sources.filter((x) => connections.some((c) => c.id === x.connection)) }
+}
+
 /** How much setting up is left: connections not connected yet, and sources waiting for an OK. */
 export function setupLeft(s: ConnectionsState | null) {
   if (!s) return { connections: 0, sources: 0, total: 0 }

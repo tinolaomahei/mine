@@ -72,6 +72,23 @@ export function useScreens() {
     [change],
   )
 
+  /** What a screen switches to when it opens. null clears one. */
+  const setDefaults = useCallback(
+    (id: string, patch: { folder?: string | null; theme?: string | null }) =>
+      change((all) =>
+        all.map((s) => {
+          if (s.id !== id) return s
+          const next = touch(s, {})
+          for (const k of ['folder', 'theme'] as const) {
+            if (patch[k] === null) delete next[k]
+            else if (patch[k]) next[k] = patch[k]
+          }
+          return next
+        }),
+      ),
+    [change],
+  )
+
   /** Delete a screen; returns a way to put it back. */
   const remove = useCallback(
     (id: string) => {
@@ -80,6 +97,22 @@ export function useScreens() {
       change((all) => all.filter((s) => s.id !== id))
       return () => gone && change((all) => (all.some((s) => s.id === id) ? all : [...all.slice(0, at), gone, ...all.slice(at)]))
     },
+    [change],
+  )
+
+  /** Screens from an imported collection, renamed where a name's taken. */
+  const addScreens = useCallback(
+    (list: Screen[]) =>
+      change((all) => {
+        const taken = new Set(all.map((s) => s.name.toLowerCase()))
+        const named = list.map((s) => {
+          let name = s.name
+          for (let k = 2; taken.has(name.toLowerCase()); k++) name = `${s.name} ${k}`
+          taken.add(name.toLowerCase())
+          return { ...s, name }
+        })
+        return [...all, ...named]
+      }),
     [change],
   )
 
@@ -128,7 +161,9 @@ export function useScreens() {
     screens,
     create,
     rename,
+    setDefaults,
     remove,
+    addScreens,
     setItems,
     addWidget,
     removeItem,

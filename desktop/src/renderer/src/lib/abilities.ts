@@ -15,7 +15,10 @@ export type AppOutcome = {
   quiet?: boolean
 }
 
-export type AppCommand = AppCommandInfo & { run: (params: Record<string, string>, said: string) => AppOutcome | Promise<AppOutcome> }
+/** agent: an agent (or a widget) ran it, and its call gives up after a few seconds. */
+export type RunFrom = 'person' | 'agent'
+
+export type AppCommand = AppCommandInfo & { run: (params: Record<string, string>, said: string, from?: RunFrom) => AppOutcome | Promise<AppOutcome> }
 
 let hush = 0
 
@@ -47,7 +50,7 @@ export function useAppCommands(cmds: AppCommand[]) {
         try {
           const c = ref.current.find((x) => x.name === name)
           if (!c) throw new Error(`mine has no ${name} right now.`)
-          const out = await quietly(!!nested, async () => c.run(params ?? {}, said))
+          const out = await quietly(!!nested, async () => c.run(params ?? {}, said, 'agent'))
           await window.mine.commands.invokeDone(id, { ok: true, say: out.say, view: out.view, canUndo: false, ms: Math.round(performance.now() - t0) })
         } catch (err) {
           await window.mine.commands.invokeDone(id, { ok: false, error: (err as Error).message })
@@ -71,6 +74,8 @@ export type Abilities = {
   openExplorer: (root: string, file?: string) => void
   /** Pin a widget to a screen (the current one, or the last one visited). */
   addToScreen: (widget: string, props?: Record<string, unknown>) => void
+  /** The screen in use. Widgets see only the data its connections sync. */
+  screen: string | null
 }
 
 export const AbilitiesContext = createContext<Abilities>({
@@ -80,6 +85,7 @@ export const AbilitiesContext = createContext<Abilities>({
   ask: () => {},
   openExplorer: () => {},
   addToScreen: () => {},
+  screen: null,
 })
 
 export const useAbilities = () => useContext(AbilitiesContext)

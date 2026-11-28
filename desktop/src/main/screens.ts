@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app, ipcMain, type BrowserWindow } from 'electron'
+import { THEME_ID } from '@shared/themes'
 import { GRID, type Screen, type ScreenItem } from '@shared/widgets'
 
 // Screens: blank pages the person fills with widgets and arranges on a grid.
@@ -28,7 +29,7 @@ function cleanItem(raw: unknown): ScreenItem | null {
   }
 }
 
-function clean(raw: unknown): Screen[] {
+export function cleanScreens(raw: unknown): Screen[] {
   if (!Array.isArray(raw)) return []
   const out: Screen[] = []
   for (const r of raw.slice(0, MAX_SCREENS)) {
@@ -47,6 +48,8 @@ function clean(raw: unknown): Screen[] {
           .trim()
           .slice(0, 60) || 'Screen',
       items,
+      ...(typeof s.folder === 'string' && s.folder.trim() && s.folder.length <= 1024 ? { folder: s.folder } : {}),
+      ...(typeof s.theme === 'string' && THEME_ID.test(s.theme.replace(/\.native$/, '')) ? { theme: s.theme } : {}),
       createdAt: Number(s.createdAt) || Date.now(),
       updatedAt: Number(s.updatedAt) || Date.now(),
     })
@@ -56,14 +59,14 @@ function clean(raw: unknown): Screen[] {
 
 export function loadScreens(): Screen[] {
   try {
-    return clean(JSON.parse(readFileSync(file(), 'utf8')).screens)
+    return cleanScreens(JSON.parse(readFileSync(file(), 'utf8')).screens)
   } catch {
     return []
   }
 }
 
 function saveScreens(screens: unknown): Screen[] {
-  const list = clean(screens)
+  const list = cleanScreens(screens)
   const f = file()
   mkdirSync(dirname(f), { recursive: true })
   const tmp = `${f}.${process.pid}.tmp`

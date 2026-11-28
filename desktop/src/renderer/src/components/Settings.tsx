@@ -4,6 +4,7 @@ import type { Connection, ConnectionsState } from '@shared/connections'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
 import { ConnectionCard } from '@/components/Connections'
+import { entryText, SHORTCUT_GROUPS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
 // Every setting in one place: which agent, where it works, instant commands,
@@ -16,6 +17,7 @@ export const SETTINGS_SECTIONS = {
   appearance: 'Appearance',
   connections: 'Connections',
   permissions: 'Permissions',
+  shortcuts: 'Shortcuts',
   about: 'About',
 } as const
 
@@ -49,7 +51,7 @@ function Section({ id, title, about, children }: { id: SettingsSection; title: s
   )
 }
 
-function Row({ label, detail, children }: { label: string; detail?: ReactNode; children?: ReactNode }) {
+export function Row({ label, detail, children }: { label: string; detail?: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-rule bg-surface px-4 py-3">
       <div className="min-w-0 flex-1 basis-[14rem]">
@@ -398,6 +400,32 @@ function UpdateActions({ u, onCheck, onInstall, onDownload }: { u: UpdateState |
   )
 }
 
+// --- shortcuts -------------------------------------------------------------------------------
+
+function ShortcutsSection() {
+  return (
+    <Section id="shortcuts" title="Shortcuts" about="Keys for getting around mine without the mouse. Space and letters go to mine only when you’re not typing in something else.">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[repeat(2,minmax(0,1fr))] lg:items-start">
+        {SHORTCUT_GROUPS.map((g) => (
+          <div key={g.title} className="rounded-xl border border-rule bg-surface px-4 py-3">
+            <h4 className="font-mono text-[10.5px] text-neutral uppercase">{g.title}</h4>
+            <dl className="mt-2 flex flex-col">
+              {g.items.map((s) => (
+                <div key={s.label} className="flex items-baseline justify-between gap-4 border-t border-rule/50 py-1.5 first:border-t-0">
+                  <dt className="min-w-0 text-[0.875rem]">{s.label}</dt>
+                  <dd>
+                    <kbd className="rounded-md border border-rule bg-paper-2 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap">{entryText(s)}</kbd>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </Section>
+  )
+}
+
 function AboutSection({
   update,
   autoUpdate,
@@ -547,6 +575,7 @@ export function SettingsPage(p: SettingsPageProps) {
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />
+            <ShortcutsSection />
             <AboutSection
               update={p.update}
               autoUpdate={p.autoUpdate}

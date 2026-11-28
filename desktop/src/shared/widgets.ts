@@ -61,6 +61,10 @@ export type Screen = {
   id: string
   name: string
   items: ScreenItem[]
+  /** The folder mine works in while this screen shows. Unset keeps whatever folder it's in. */
+  folder?: string
+  /** The theme this screen switches to. Unset keeps the current one. */
+  theme?: string
   createdAt: number
   updatedAt: number
 }

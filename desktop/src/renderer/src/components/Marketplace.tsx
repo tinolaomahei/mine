@@ -9,7 +9,7 @@ import { WidgetFrame } from './WidgetFrame'
 // running live on sample data so they can be tried before they're added.
 
 export type MarketFilter = 'all' | 'native' | 'yours'
-export type MarketKind = 'widgets' | 'themes' | 'connections'
+export type MarketKind = 'widgets' | 'themes' | 'connections' | 'collections'
 type Filter = MarketFilter
 
 /** Column width previews are drawn at: about what a screen in a normal-sized window gives. */
@@ -192,6 +192,7 @@ export function Marketplace({
   themeCounts,
   themes,
   connections,
+  collections,
 }: {
   filter: Filter
   onFilter: (f: Filter) => void
@@ -203,6 +204,8 @@ export function Marketplace({
   themes: ReactNode
   /** The tools the person can connect. */
   connections: ReactNode
+  /** The person's collections, to export and import. */
+  collections: ReactNode
   widgets: WidgetInfo[]
   screens: Screen[]
   /** Where Add puts a widget unless another screen is picked. */
@@ -233,6 +236,7 @@ export function Marketplace({
               ['widgets', 'Widgets'],
               ['themes', 'Themes'],
               ['connections', 'Connections'],
+              ['collections', 'Collections'],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -253,17 +257,19 @@ export function Marketplace({
         <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
           <div className="max-w-[38rem]">
             <h1 className="font-display text-[clamp(2rem,1.4rem+2vw,2.75rem)] leading-[1] font-semibold tracking-[-0.04em]">
-              {kind === 'themes' ? 'Themes' : kind === 'connections' ? 'Connections' : 'Widgets'}
+              {kind === 'themes' ? 'Themes' : kind === 'connections' ? 'Connections' : kind === 'collections' ? 'Collections' : 'Widgets'}
             </h1>
             <p className="mt-3 font-serif text-[1.0625rem] leading-snug text-muted-foreground">
-              {kind === 'connections'
+              {kind === 'collections'
+                ? 'Your screens, widgets, themes and connections, gathered up so they move together. Export one as a single file, and import it here or on another computer. Tokens and anything you typed in stay on this computer.'
+                : kind === 'connections'
                 ? 'The tools you use every day, joined to mine so their data fills your widgets. Each one is a short checklist: sign in on the tool’s own page, or paste a token. What you paste stays encrypted on this computer.'
                 : kind === 'themes'
                 ? 'Whole looks for mine: colours for light and dark, fonts and corners. Each preview is drawn in the real theme. Applying one is instant, and you can undo it.'
                 : 'Every one of these is live and running on sample data, so try them out. Nothing you do here touches your real lists. Add the ones you like to a screen.'}
             </p>
           </div>
-          {kind !== 'connections' && (
+          {(kind === 'widgets' || kind === 'themes') && (
           <div role="radiogroup" aria-label="Show" className="flex rounded-full border border-rule bg-surface p-0.5">
             {(
               [
@@ -293,6 +299,7 @@ export function Marketplace({
 
         {kind === 'themes' && themes}
         {kind === 'connections' && connections}
+        {kind === 'collections' && collections}
 
         {kind === 'widgets' && filter !== 'yours' && (
           <section aria-labelledby="market-native" className="mt-10">

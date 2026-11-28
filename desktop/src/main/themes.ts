@@ -67,6 +67,26 @@ export function applyTheme(id: string): string | null {
   return errors.length ? errors.join(' ') : null
 }
 
+/** One of the person's themes, for a collection. */
+export function packTheme(id: string) {
+  const t = listThemes().find((x) => x.id === id && x.source === 'yours')
+  return t && !t.error ? { name: t.name, description: t.description, theme: t.patch } : null
+}
+
+/** A theme from a collection, kept as one of the person's (or the same one, if it's here already). */
+export function unpackTheme(raw: unknown): string {
+  const r = (raw ?? {}) as Record<string, unknown>
+  const name = String(r.name ?? '').trim().slice(0, 60) || 'Imported theme'
+  const patch = (r.theme && typeof r.theme === 'object' ? r.theme : {}) as ThemePatch
+  const want = JSON.stringify({ ...patch, name })
+  const had = listThemes().find((t) => t.source === 'yours' && t.name === name && JSON.stringify(t.patch) === want)
+  if (had) return had.id
+  const saved = saveTheme(yourThemesDir(), name, String(r.description ?? '').slice(0, 400), patch)
+  if (!saved.id) throw new Error(saved.error ?? 'That theme couldn’t be read.')
+  changed()
+  return saved.id
+}
+
 export function wireThemes(win: () => BrowserWindow | undefined) {
   getWin = win
   try {

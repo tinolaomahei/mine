@@ -16,6 +16,7 @@ import {
 import type { ThemePatch } from '@shared/theme'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { dataCall } from '../data-store'
+import { hiddenSources } from '../connections'
 import { getSettings, reloadSettings, setSettings } from '../settings'
 import { resetPatch, savePatch, setAppearance, setWorkdir, undoPatch } from '../theme-store'
 import { themeState } from '../theme'
@@ -110,7 +111,7 @@ async function hostCall(area: string, method: string, args: unknown[]): Promise<
       new Notification({ title: String(args[0] ?? 'mine'), body: args[1] == null ? '' : String(args[1]) }).show()
       return true
     case 'data':
-      return dataCall(userDir(), method, args)
+      return dataCall(userDir(), method, args, hiddenSources())
     case 'widget':
       if (method === 'show') return onWidgetShow(String(args[0] ?? ''), args[1] ?? {})
       break

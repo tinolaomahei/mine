@@ -43,6 +43,9 @@ function app<T>(method: string, args: Record<string, unknown> = {}, wait = 20_00
   })
 }
 
+/** What other screens' connections synced, which the screen in view doesn't show. Nothing's hidden if mine isn't running. */
+const hidden = async () => new Set(await app<string[]>('hiddenSources').catch(() => [] as string[]))
+
 function writeAtomic(file: string, text: string) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
@@ -151,7 +154,7 @@ export const ABILITY_TOOLS = [
   },
   {
     name: 'suggest_connection',
-    description: `Put a tool the person uses on their connection checklist, which mine shows them as steps to follow (sign in, or make and paste a token). Use it whenever they mention a tool they use ("I use Jira daily"). For one of mine's services, give service (its id from list_connections) and why; mine knows the steps. Prefer signing in (OAuth) when that way is ready; pass way to choose another. For anything else, design it yourself: name, why, way and steps.
+    description: `Put a tool the person uses on their connection checklist, which mine shows them as steps to follow (sign in, or make and paste a token). Use it whenever they mention a tool they use ("I use Jira daily"). For one of mine's services, give service (its id from list_connections) and why; mine knows the steps. Prefer signing in (OAuth) when that way is ready; pass way to choose another. For anything else, design it yourself: name, why, way, steps and logo (the logo's https address or the service's website; mine fetches the icon and shows it, so the person knows what they're connecting).
 
 way is one of:
 - { kind: "mcp", url, auth: "oauth" }: the service's remote MCP server, signed in through the browser. Best when one exists.
@@ -170,6 +173,11 @@ You never see what the person types into a secret field, and you can't fill one 
       name: { type: 'string', description: 'Your own connection’s name.' },
       steps: { type: 'array', items: { type: 'object' } },
       opens: { ...strs, description: 'Hosts its widgets may open links to, e.g. ["app.example.com"].' },
+      logo: {
+        type: 'string',
+        description:
+          'Required for your own: the https address of the service’s logo (png, svg or ico), or its website, where mine finds the icon. mine shows it on the checklist so the person can see which service they’re trusting.',
+      },
     }),
   },
   {
@@ -377,16 +385,16 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       return { text: 'Showing it under your reply (after the person approves it, if they haven’t yet).' }
     case 'data_list':
       return input.collection
-        ? { text: json(dataCall(DIR, 'list', [input.collection, input.where])) }
+        ? { text: json(dataCall(DIR, 'list', [input.collection, input.where], await hidden())) }
         : { text: json(dataCall(DIR, 'collections', [])) }
     case 'data_get':
-      return { text: json(dataCall(DIR, 'get', [input.collection, input.id])) }
+      return { text: json(dataCall(DIR, 'get', [input.collection, input.id], await hidden())) }
     case 'data_put':
       return { text: json(dataCall(DIR, 'put', [input.collection, input.doc])) }
     case 'data_patch':
-      return { text: json(dataCall(DIR, 'patch', [input.collection, input.id, input.fields])) }
+      return { text: json(dataCall(DIR, 'patch', [input.collection, input.id, input.fields], await hidden())) }
     case 'data_remove':
-      return { text: dataCall(DIR, 'remove', [input.collection, input.id]) ? 'Removed.' : 'There was no such document.' }
+      return { text: dataCall(DIR, 'remove', [input.collection, input.id], await hidden()) ? 'Removed.' : 'There was no such document.' }
   }
   return { text: `Unknown tool ${name}`, isError: true }
 }

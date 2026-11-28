@@ -1,6 +1,6 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } from 'electron'
-import type { RunRequest, Settings } from '@shared/ipc'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell } from 'electron'
+import type { Answer, RunRequest, Settings } from '@shared/ipc'
 import { detectHarnesses } from './harness/detect'
 import { cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
 import { getSettings, setSettings } from './settings'
@@ -14,11 +14,12 @@ import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './wid
 import { wireScreens } from './screens'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, wireConnections } from './connections'
+import { connectionsPipe, hiddenSources, wireConnections } from './connections'
 import { wireUpdates } from './updates'
+import { wireCollections } from './collections'
 import { adapter } from './harness/registry'
 import { dataCall, dataDir } from './data-store'
-import { mkdirSync, watch } from 'node:fs'
+import { mkdirSync, statSync, watch } from 'node:fs'
 
 
 // One place on disk for settings and the speech model, however we're launched.
@@ -118,6 +119,24 @@ function wireIpc() {
     })
     return res.canceled || !res.filePaths[0] ? getSettings() : setSettings({ workdir: res.filePaths[0] })
   })
+  ipcMain.handle('settings:pick-folder', async (_e, from?: string) => {
+    const res = await dialog.showOpenDialog(win!, {
+      title: 'Which folder should this screen work in?',
+      defaultPath: typeof from === 'string' && from ? from : getSettings().workdir,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    return res.canceled ? null : (res.filePaths[0] ?? null)
+  })
+  ipcMain.handle('settings:use-workdir', (_e, folder: string): Answer<Settings> => {
+    const there = typeof folder === 'string' && !!folder && !!statSync(folder, { throwIfNoEntry: false })?.isDirectory()
+    if (!there) return { ok: false, error: `${folder} isn’t there any more.` }
+    return { ok: true, value: getSettings().workdir === folder ? getSettings() : setSettings({ workdir: folder }) }
+  })
+  ipcMain.handle('settings:copy-workdir', () => {
+    const { workdir } = getSettings()
+    clipboard.writeText(workdir)
+    return workdir
+  })
 
   ipcMain.handle('speech:status', () => speechStatus())
   ipcMain.handle('speech:prepare', () => prepareSpeech())
@@ -149,7 +168,7 @@ function wireIpc() {
 /** The data store, for the window (widgets reach it through here) and change events. */
 function wireData() {
   const dir = app.getPath('userData')
-  ipcMain.handle('data:call', (_e, method: string, args: unknown[]) => dataCall(dir, method, args))
+  ipcMain.handle('data:call', (_e, method: string, args: unknown[], screen?: string | null) => dataCall(dir, method, args, hiddenSources(typeof screen === 'string' ? screen : null)))
   mkdirSync(dataDir(dir), { recursive: true })
   const timers = new Map<string, NodeJS.Timeout>()
   watch(dataDir(dir), (_e, name) => {
@@ -178,6 +197,7 @@ app.whenReady().then(() => {
   wireThemes(() => win)
   wireConnections(() => win)
   wireUpdates(() => win)
+  wireCollections(() => win)
   const showWidget = (name: string, props: unknown) => win?.webContents.send('widgets:show', { name, props })
   const pipe = wireCommands(() => win, {
     showWidget,

@@ -127,21 +127,25 @@ export const data = {
 }
 
 /** Every data method by name, for callers that dispatch on a string. */
-export function dataCall(userDir: string, method: string, args: unknown[]): unknown {
+export function dataCall(userDir: string, method: string, args: unknown[], hidden?: Set<string>): unknown {
   const [c, a, b] = args as [string, unknown, unknown]
+  const away = (d: Doc | null) => !!d && !!hidden?.has(String(d.source))
   switch (method) {
     case 'collections':
       return data.collections(userDir)
     case 'list':
-      return data.list(userDir, c, a as Record<string, unknown> | undefined)
-    case 'get':
-      return data.get(userDir, c, String(a))
+      return data.list(userDir, c, a as Record<string, unknown> | undefined).filter((d) => !away(d))
+    case 'get': {
+      const d = data.get(userDir, c, String(a))
+      return away(d) ? null : d
+    }
     case 'put':
       return data.put(userDir, c, a)
     case 'patch':
+      if (away(data.get(userDir, c, String(a)))) throw new Error(`No document ${String(a)} in ${c}.`)
       return data.patch(userDir, c, String(a), b)
     case 'remove':
-      return data.remove(userDir, c, String(a))
+      return !away(data.get(userDir, c, String(a))) && data.remove(userDir, c, String(a))
   }
   throw new Error(`mine.data.${method}() isn't something mine can do.`)
 }

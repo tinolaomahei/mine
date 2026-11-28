@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { ChevronDown, LayoutDashboard, Pencil, Plus, Settings, Store, X } from 'lucide-react'
+import { ChevronDown, LayoutDashboard, Plus, Settings, SlidersHorizontal, Store, X } from 'lucide-react'
 import type { Screen } from '@shared/widgets'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
-// The way to every screen, from the title bar: open one, make one, rename or
-// delete one, or go to the widget marketplace.
+// The way to every screen, from the title bar: open one, make one, change its
+// settings or delete it, or go to the widget marketplace.
 
-export type Stage = { kind: 'screen'; id: string } | { kind: 'market' } | { kind: 'setup' } | { kind: 'settings' }
+export type Stage = { kind: 'screen'; id: string } | { kind: 'screen-settings'; id: string } | { kind: 'market' } | { kind: 'setup' } | { kind: 'settings' }
 
 const row =
   'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none'
@@ -18,7 +19,7 @@ export function ScreenSwitcher({
   showing,
   onOpen,
   onCreate,
-  onRename,
+  onScreenSettings,
   onDelete,
   onMarket,
   onSettings,
@@ -29,37 +30,21 @@ export function ScreenSwitcher({
   showing: boolean
   onOpen: (id: string) => void
   onCreate: () => void
-  onRename: (id: string, name: string) => void
+  onScreenSettings: (id: string) => void
   onDelete: (id: string) => void
   onMarket: () => void
   onSettings: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<string | null>(null)
-  const [name, setName] = useState('')
-  const [confirm, setConfirm] = useState<string | null>(null)
-  const current = stage?.kind === 'screen' ? screens.find((s) => s.id === stage.id) : undefined
+  const current = stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? screens.find((s) => s.id === stage.id) : undefined
   const label = !showing ? 'Screens' : stage?.kind === 'market' ? 'Marketplace' : stage?.kind === 'setup' ? 'Your tools' : stage?.kind === 'settings' ? 'Settings' : (current?.name ?? 'Screens')
   const go = (fn: () => void) => {
     setOpen(false)
     fn()
   }
-  const save = () => {
-    if (editing && name.trim()) onRename(editing, name)
-    setEditing(null)
-  }
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o)
-        if (!o) {
-          setEditing(null)
-          setConfirm(null)
-        }
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -83,33 +68,9 @@ export function ScreenSwitcher({
         {screens.length === 0 && <p className="px-2.5 py-2 text-[0.875rem] text-muted-foreground">None yet. A screen is a blank page for widgets.</p>}
         <ul>
           {screens.map((s) => {
-            const here = showing && stage?.kind === 'screen' && stage.id === s.id
-            if (editing === s.id)
-              return (
-                <li key={s.id} className="px-1 py-0.5">
-                  <input
-                    autoFocus
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onBlur={save}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') save()
-                      if (e.key === 'Escape') {
-                        // just stop renaming: don't close the menu or stop the agent
-                        e.preventDefault()
-                        e.stopPropagation()
-                        setEditing(null)
-                      }
-                    }}
-                    maxLength={60}
-                    aria-label={`New name for ${s.name}`}
-                    className="h-8 w-full rounded-lg border border-bloom-deep bg-paper px-2 text-[0.9375rem] outline-none select-text"
-                  />
-                </li>
-              )
+            const here = showing && (stage?.kind === 'screen' || stage?.kind === 'screen-settings') && stage.id === s.id
             return (
-              <li key={s.id} className="group relative" onMouseLeave={() => confirm === s.id && setConfirm(null)}>
+              <li key={s.id} className="group relative">
                 <button
                   type="button"
                   aria-current={here ? 'page' : undefined}
@@ -118,44 +79,25 @@ export function ScreenSwitcher({
                 >
                   <span className={cn('size-1.5 shrink-0 rounded-full', here ? 'bg-bloom-deep' : 'bg-transparent')} aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{s.name}</span>
-                  <span className="font-mono text-[10px] text-neutral">{s.items.length || ''}</span>
                 </button>
-                {confirm === s.id ? (
+                <span className="absolute top-1/2 right-1 flex -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <button
                     type="button"
-                    autoFocus
-                    onBlur={() => setConfirm(null)}
-                    onClick={() => {
-                      setConfirm(null)
-                      onDelete(s.id)
-                    }}
-                    className="absolute top-1/2 right-1 h-7 -translate-y-1/2 rounded-full bg-signal/10 px-2.5 text-[0.75rem] font-semibold text-signal hover:bg-signal/15"
+                    onClick={() => go(() => onScreenSettings(s.id))}
+                    aria-label={`Settings for ${s.name}`}
+                    className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
                   >
-                    Delete
+                    <SlidersHorizontal className="size-3.5" />
                   </button>
-                ) : (
-                  <span className="absolute top-1/2 right-1 flex -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setName(s.name)
-                        setEditing(s.id)
-                      }}
-                      aria-label={`Rename ${s.name}`}
-                      className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
-                    >
-                      <Pencil className="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirm(s.id)}
-                      aria-label={`Delete ${s.name}`}
-                      className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
-                    >
-                      <X className="size-3.5" strokeWidth={2.25} />
-                    </button>
-                  </span>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => go(() => onDelete(s.id))}
+                    aria-label={`Delete ${s.name}`}
+                    className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
+                  >
+                    <X className="size-3.5" strokeWidth={2.25} />
+                  </button>
+                </span>
               </li>
             )
           })}
@@ -172,10 +114,10 @@ export function ScreenSwitcher({
         <button type="button" onClick={() => go(onSettings)} className={cn(row, showing && stage?.kind === 'settings' && 'bg-paper-2')}>
           <Settings className="size-3.5 text-neutral" />
           <span className="flex-1">Settings</span>
-          <kbd className="font-mono text-[10px] text-neutral">ctrl ,</kbd>
+          <kbd className="font-mono text-[10px] text-neutral">{keysFor('settings')}</kbd>
         </button>
         <p className="px-2.5 pt-1.5 pb-1 font-mono text-[10px] text-neutral">
-          <kbd className="font-mono">ctrl j</kbd> shows or hides the conversation
+          <kbd className="font-mono">{keysFor('toggle-conversation')}</kbd> shows or hides the conversation
         </p>
       </PopoverContent>
     </Popover>

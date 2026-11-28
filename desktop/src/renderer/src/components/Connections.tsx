@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { commandLine, isCommandCall, isToolCall, stepDone, stepsLeft, type CommandCall, type Connection, type ConnectionsState, type Field, type ServiceInfo, type SourceInfo, type Step } from '@shared/connections'
 import type { Answer } from '@shared/ipc'
 import { setupLeft, useLogos } from '@/lib/useConnections'
 import { cn } from '@/lib/utils'
+import { confirmFirst, type ConfirmAsk } from './ConfirmDialog'
 
 // Connecting the tools the person uses: each connection is a checklist of
 // exactly what to do (sign in, or make a token and paste it), and the sources
@@ -11,6 +12,61 @@ import { cn } from '@/lib/utils'
 // straight to mine's main process; it never comes back to this window.
 
 const WIDGET_FOR: Record<string, string> = { work: 'Work', agenda: 'Agenda', messages: 'Messages' }
+
+export const disconnectAsk = (c: Connection): ConfirmAsk => ({
+  title: `Disconnect ${c.name}?`,
+  body: `mine forgets its sign-in or token, stops its syncs and takes what it synced out of your widgets. To use ${c.name} again you’d go through its checklist again.`,
+  yes: 'Disconnect',
+})
+
+export const stopSyncAsk = (s: SourceInfo, connection: string): ConfirmAsk => ({
+  title: `Stop syncing ${s.title}?`,
+  body: `What it brought in comes out of your widgets. ${connection} stays connected.`,
+  yes: 'Stop syncing',
+})
+
+/** Disconnect a tool, once the person says so. */
+export async function disconnect(c: Connection, timeout?: number) {
+  if (!(await confirmFirst({ ...disconnectAsk(c), timeout }))) return false
+  const r = await window.mine.connections.remove(c.id)
+  if (!r.ok) throw new Error(r.error)
+  void window.mine.collections.forget({ kind: 'connection', id: c.id })
+  return true
+}
+
+/** Which screen the connections show for (null: all of them, as in Settings), and every screen's name. */
+export type Scope = { screen: string | null; names: Record<string, string> }
+export const ScopeContext = createContext<Scope>({ screen: null, names: {} })
+
+const listed = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
+const othersOf = (c: Connection, scope: Scope) => c.screens.filter((s) => s !== scope.screen && scope.names[s]).map((s) => scope.names[s])
+
+/** Where a connection is, in words, for its card. */
+export function whereItIs(c: Connection, scope: Scope) {
+  const others = othersOf(c, scope)
+  if (scope.screen) return others.length ? `Also on ${listed(others)}` : ''
+  return others.length ? `On ${listed(others)}` : 'Not on any screen'
+}
+
+/**
+ * Take a tool off the screen in use, once the person says so. When no other
+ * screen uses it, that's disconnecting it.
+ */
+export async function takeOff(c: Connection, scope: Scope, timeout?: number) {
+  const others = othersOf(c, scope)
+  if (!scope.screen || !c.screens.includes(scope.screen) || !others.length) return disconnect(c, timeout)
+  const here = scope.names[scope.screen] ?? 'this screen'
+  const ask: ConfirmAsk = {
+    title: `Take ${c.name} off ${here}?`,
+    body: `It stays connected on ${listed(others)}. What it syncs stops showing on ${here}.`,
+    yes: 'Take it off',
+    timeout,
+  }
+  if (!(await confirmFirst(ask))) return false
+  const r = await window.mine.connections.detach(c.id, scope.screen)
+  if (!r.ok) throw new Error(r.error)
+  return true
+}
 
 /** Readable text on a brand colour. */
 function textOn(hex?: string) {
@@ -284,7 +340,7 @@ function SourceRow({ s, c }: { s: SourceInfo; c: Connection }) {
       <div role="group" aria-label={`${s.title}, waiting for your OK`} className="min-w-0 rounded-lg border border-bloom-deep/40 bg-bloom-wash/40 p-3">
         <p className="text-[0.875rem] font-semibold">{s.title}</p>
         <p className="mt-0.5 font-serif text-[0.875rem] leading-snug">
-          {s.by === 'agent' ? 'Your agent wants' : 'This wants'} to {local ? 'run a program on this computer' : `read ${c.name}`} every {s.every} minutes and show what it
+          {s.by === 'agent' ? 'Your agent wants' : s.by === 'import' ? 'A collection you imported wants' : 'This wants'} to {local ? 'run a program on this computer' : `read ${c.name}`} every {s.every} minutes and show what it
           finds in {where}. {s.what}
         </p>
         {isCommandCall(s.call) ? <CommandShown call={s.call} /> : <CallShown call={s.call} />}
@@ -327,7 +383,9 @@ function SourceRow({ s, c }: { s: SourceInfo; c: Connection }) {
       <button
         type="button"
         aria-label={`Stop syncing ${s.title}`}
-        onClick={() => void run('rm', window.mine.connections.removeSource(s.id))}
+        onClick={async () => {
+          if (await confirmFirst(stopSyncAsk(s, c.name))) void run('rm', window.mine.connections.removeSource(s.id))
+        }}
         className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
       >
         <X className="size-3.5" />
@@ -338,133 +396,142 @@ function SourceRow({ s, c }: { s: SourceInfo; c: Connection }) {
 
 // --- one connection ---------------------------------------------------------------------
 
-function Status({ c }: { c: Connection }) {
+/** Where a connection is at, off to the right of its row: a big green tick once it's connected. */
+function Status({ c, waiting }: { c: Connection; waiting: number }) {
   const left = stepsLeft(c)
+  const pill = 'rounded-full px-2.5 py-1 font-mono text-[10.5px] whitespace-nowrap uppercase'
   if (c.status === 'connected')
     return (
-      <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-bloom-deep uppercase">
-        <Check className="size-3" strokeWidth={3} /> Connected
+      <span className="flex shrink-0 items-center gap-2">
+        {waiting > 0 && <span className={cn(pill, 'bg-bloom-wash text-ink')}>{waiting === 1 ? '1 sync to OK' : `${waiting} syncs to OK`}</span>}
+        <span role="img" aria-label="Connected" className="grid size-10 place-items-center rounded-full bg-ok text-on-ok shadow-[0_4px_12px_-4px_var(--ok)]">
+          <Check className="size-6" strokeWidth={3} />
+        </span>
       </span>
     )
-  if (c.status === 'connecting') return <span className="font-mono text-[10.5px] text-muted-foreground uppercase">Signing in</span>
-  if (c.status === 'broken') return <span className="font-mono text-[10.5px] text-signal uppercase">Needs you</span>
-  return <span className="font-mono text-[10.5px] text-muted-foreground uppercase">{left === 1 ? '1 step to go' : `${left} steps to go`}</span>
+  if (c.status === 'connecting') return <span className={cn(pill, 'bg-paper-2 text-muted-foreground')}>Signing in</span>
+  if (c.status === 'broken') return <span className={cn(pill, 'bg-signal/10 text-signal')}>Needs you</span>
+  return <span className={cn(pill, 'bg-paper-2 text-muted-foreground')}>{left === 1 ? '1 step to go' : `${left} steps to go`}</span>
 }
 
+/** A logo for any connection: mine's own services ship theirs, and the rest bring one. */
+export const logoOf = (c: Connection, logos: Record<string, string>) => (c.service ? logos[c.service] : undefined) ?? c.logo
+
+/**
+ * One connection, as a row that opens: its logo, name and account, and where
+ * it's at off to the right. Open, it has the steps, its syncs, and a way to
+ * take it off.
+ */
 export function ConnectionCard({ c, service, sources }: { c: Connection; service?: ServiceInfo; sources: SourceInfo[] }) {
   const action = useAction()
   const logos = useLogos()
-  const [removing, setRemoving] = useState(false)
-  const [open, setOpen] = useState(c.status !== 'connected')
-  useEffect(() => {
-    if (c.status !== 'connected') setOpen(true)
-  }, [c.status])
+  const scope = useContext(ScopeContext)
+  const where = whereItIs(c, scope)
+  const shared = !!scope.screen && c.screens.includes(scope.screen) && c.screens.length > 1
+  const [open, setOpen] = useState(false)
+  const body = `connection-${c.id}`
   const mine = sources.filter((s) => s.connection === c.id)
   const offered = (c.wayIndex != null ? service?.sources?.[c.wayIndex] ?? [] : []).filter((d) => !mine.some((s) => s.title === d.title))
   const otherWays = (service?.ways ?? []).filter((w) => w.index !== c.wayIndex)
   // signing in isn't open until mine is registered with the service
   const wayNow = service?.ways.find((w) => w.index === c.wayIndex)
-  const where = whereTo(c)
+  const goTo = whereTo(c)
   const waiting = mine.filter((s) => !s.approved).length
+  const connected = c.status === 'connected'
 
   return (
     <article aria-label={`${c.name} connection`} className="min-w-0 rounded-xl border border-rule bg-surface">
-      <header className="flex items-center gap-3 p-4 pb-3">
-        <Mark name={c.name} colour={c.colour} logo={c.service ? logos[c.service] : undefined} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            <h3 className="truncate font-display text-[1.0625rem] font-semibold tracking-[-0.015em]">{c.name}</h3>
-            <Status c={c} />
-          </div>
-          <p className="truncate text-[0.8125rem] text-muted-foreground">
-            {c.status === 'connected' ? (c.account ?? 'Ready') : c.why ?? (c.way.auth === 'oauth' ? 'Sign in to connect it.' : 'Paste what it needs to connect.')}
-          </p>
-        </div>
-        {c.status === 'connected' && (
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={quiet}>
-            {open ? 'Hide steps' : 'Steps'}
-          </button>
-        )}
-        {removing ? (
-          <button
-            type="button"
-            autoFocus
-            onBlur={() => setRemoving(false)}
-            onClick={() => void window.mine.connections.remove(c.id)}
-            className="h-7 rounded-full bg-signal/10 px-2.5 text-[0.75rem] font-semibold text-signal hover:bg-signal/15"
-          >
-            Disconnect
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setRemoving(true)}
-            aria-label={`Disconnect ${c.name}`}
-            className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
-          >
-            <X className="size-3.5" />
-          </button>
-        )}
-      </header>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-controls={body}
+        className="flex w-full items-center gap-3 rounded-xl p-3.5 text-left transition-colors hover:bg-paper-2/50"
+      >
+        <Mark name={c.name} colour={c.colour} logo={logoOf(c, logos)} className="size-11" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-display text-[1.0625rem] font-semibold tracking-[-0.015em]">{c.name}</span>
+          <span className="block truncate text-[0.8125rem] text-muted-foreground">
+            {connected ? (c.account ?? 'Ready') : c.why ?? (c.way.auth === 'oauth' ? 'Sign in to connect it.' : 'Paste what it needs to connect.')}
+          </span>
+          {where && <span className="block truncate font-mono text-[10px] text-neutral uppercase">{where}</span>}
+        </span>
+        <Status c={c} waiting={waiting} />
+        <ChevronDown className={cn('size-4 shrink-0 text-neutral transition-transform duration-200', open && 'rotate-180')} aria-hidden="true" />
+      </button>
 
       {open && (
-        <div className="border-t border-rule/60 px-4 pt-3.5 pb-4">
-          {c.status === 'connected' && c.why && <p className="mb-3 font-serif text-[0.9375rem] leading-snug text-muted-foreground">{c.why}</p>}
-          <ol className="flex flex-col gap-3">
-            {c.steps.map((s, i) => (
-              <StepRow key={s.id} c={c} step={s} n={i + 1} onAction={action} closed={wayNow?.ready === false ? wayNow.why : undefined} />
-            ))}
-          </ol>
-          {(action.error || c.error) && <p className="mt-3 text-[0.8125rem] leading-snug text-signal">{action.error ?? c.error}</p>}
-          <p className="mt-3 flex items-start gap-1.5 text-[0.75rem] leading-snug text-muted-foreground">
-            <ShieldCheck className="mt-px size-3.5 shrink-0" />
-            {c.way.kind === 'local'
-              ? 'Each sync runs a program on this computer, with your access. You see and approve the exact command first, and again if it ever changes.'
-              : c.way.auth === 'oauth'
-              ? `You sign in on ${c.name}’s own page. mine keeps the access it gives encrypted on this computer, and only uses it with ${where.join(', ')}.`
-              : `What you paste is kept encrypted on this computer and only ever sent to ${where.join(', ')}. Agents never see it.`}
-          </p>
-          {otherWays.length > 0 && c.status !== 'connected' && (
-            <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem]">
-              <span className="text-muted-foreground">Or:</span>
-              {otherWays.map((w) => (
-                <button
-                  key={w.index}
-                  type="button"
-                  disabled={!w.ready}
-                  title={w.why}
-                  onClick={() => void action.run('way', window.mine.connections.useWay(c.id, w.index))}
-                  className="font-semibold text-bloom-deep hover:underline disabled:font-normal disabled:text-neutral disabled:no-underline"
-                >
-                  {w.label}
-                  {!w.ready && ' (not open yet)'}
-                </button>
-              ))}
-            </p>
-          )}
-        </div>
-      )}
-
-      {c.status === 'connected' && (mine.length > 0 || offered.length > 0) && (
-        <div className="border-t border-rule/60 px-4 py-3">
-          <h4 className="mb-1.5 font-mono text-[10px] text-neutral uppercase">{waiting ? 'Waiting for your OK' : 'Syncing'}</h4>
-          <div className="flex flex-col gap-2">
-            {mine.map((s) => (
-              <SourceRow key={s.id} s={s} c={c} />
-            ))}
-            {offered.map((d) => (
-              <div key={d.title} className="flex items-center gap-3 py-1">
-                <div className="min-w-0 flex-1">
-                  <p className="text-[0.875rem] font-semibold">{d.title}</p>
-                  <p className="text-[0.8125rem] text-muted-foreground">
-                    {d.what} {WIDGET_FOR[d.into] ? `Shows in the ${WIDGET_FOR[d.into]} widget.` : ''}
-                  </p>
-                </div>
-                <button type="button" onClick={() => void action.run('add', window.mine.connections.addSource(c.id, d.title))} className={quiet}>
-                  Sync it
-                </button>
+        <div id={body} className="border-t border-rule/60">
+          {connected && (mine.length > 0 || offered.length > 0) && (
+            <div className="px-4 pt-3.5 pb-1">
+              <h4 className="mb-1.5 font-mono text-[10px] text-neutral uppercase">{waiting ? 'Waiting for your OK' : 'Syncing'}</h4>
+              <div className="flex flex-col gap-2">
+                {mine.map((s) => (
+                  <SourceRow key={s.id} s={s} c={c} />
+                ))}
+                {offered.map((d) => (
+                  <div key={d.title} className="flex items-center gap-3 py-1">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[0.875rem] font-semibold">{d.title}</p>
+                      <p className="text-[0.8125rem] text-muted-foreground">
+                        {d.what} {WIDGET_FOR[d.into] ? `Shows in the ${WIDGET_FOR[d.into]} widget.` : ''}
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => void action.run('add', window.mine.connections.addSource(c.id, d.title))} className={quiet}>
+                      Sync it
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
+          )}
+          <div className="px-4 pt-3.5 pb-4">
+            {c.why && connected && <p className="mb-3 font-serif text-[0.9375rem] leading-snug text-muted-foreground">{c.why}</p>}
+            {!connected && (
+              <ol className="mb-3 flex flex-col gap-3">
+                {c.steps.map((s, i) => (
+                  <StepRow key={s.id} c={c} step={s} n={i + 1} onAction={action} closed={wayNow?.ready === false ? wayNow.why : undefined} />
+                ))}
+              </ol>
+            )}
+            {(action.error || c.error) && <p className="mb-3 text-[0.8125rem] leading-snug text-signal">{action.error ?? c.error}</p>}
+            <p className="flex items-start gap-1.5 text-[0.75rem] leading-snug text-muted-foreground">
+              <ShieldCheck className="mt-px size-3.5 shrink-0" />
+              {c.way.kind === 'local'
+                ? 'Each sync runs a program on this computer, with your access. You see and approve the exact command first, and again if it ever changes.'
+                : c.way.auth === 'oauth'
+                ? `You sign in on ${c.name}’s own page. mine keeps the access it gives encrypted on this computer, and only uses it with ${goTo.join(', ')}.`
+                : `What you paste is kept encrypted on this computer and only ever sent to ${goTo.join(', ')}. Agents never see it.`}
+            </p>
+            {otherWays.length > 0 && !connected && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem]">
+                <span className="text-muted-foreground">Or:</span>
+                {otherWays.map((w) => (
+                  <button
+                    key={w.index}
+                    type="button"
+                    disabled={!w.ready}
+                    title={w.why}
+                    onClick={() => void action.run('way', window.mine.connections.useWay(c.id, w.index))}
+                    className="font-semibold text-bloom-deep hover:underline disabled:font-normal disabled:text-neutral disabled:no-underline"
+                  >
+                    {w.label}
+                    {!w.ready && ' (not open yet)'}
+                  </button>
+                ))}
+              </p>
+            )}
+            <div className="mt-3.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => void takeOff(c, scope)}
+                aria-label={shared ? `Take ${c.name} off ${scope.names[scope.screen!] ?? 'this screen'}` : `Disconnect ${c.name}`}
+                className={cn(quiet, 'text-muted-foreground hover:text-signal')}
+              >
+                <X className="size-3.5" />
+                {shared ? 'Take off this screen' : 'Disconnect'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -635,9 +702,10 @@ export function ScreenStart({
 
 const GROUPS: ServiceInfo['group'][] = ['Work', 'Code', 'Docs', 'Messages', 'Calendar', 'Design', 'Business', 'Automation']
 
-export function ServiceShelf({ state, onAdded }: { state: ConnectionsState; onAdded?: (id: string) => void }) {
+export function ServiceShelf({ state, elsewhere = [], onAdded }: { state: ConnectionsState; elsewhere?: Connection[]; onAdded?: (id: string) => void }) {
   const { error, run } = useAction()
   const logos = useLogos()
+  const scope = useContext(ScopeContext)
   const grid = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3'
   return (
     <>
@@ -661,6 +729,7 @@ export function ServiceShelf({ state, onAdded }: { state: ConnectionsState; onAd
             <div className={grid}>
               {list.map((s) => {
                 const c = state.connections.find((x) => x.service === s.id)
+                const reuse = scope.screen ? elsewhere.filter((x) => x.service === s.id && x.status === 'connected') : []
                 const signIn = s.ways.find((w) => w.auth === 'oauth')
                 return (
                   <article key={s.id} aria-label={s.name} className="flex flex-col rounded-xl border border-rule bg-surface p-4">
@@ -683,7 +752,7 @@ export function ServiceShelf({ state, onAdded }: { state: ConnectionsState; onAd
                       ))}
                     </ul>
                     {signIn && !signIn.ready && <p className="mt-2 text-[0.75rem] leading-snug text-muted-foreground">{signIn.why}</p>}
-                    <div className="mt-auto pt-3">
+                    <div className="mt-auto flex flex-wrap gap-2 pt-3">
                       {c ? (
                         <span className={cn('inline-flex h-8 items-center gap-1.5 text-[0.8125rem] font-semibold', c.status === 'connected' ? 'text-bloom-deep' : 'text-muted-foreground')}>
                           {c.status === 'connected' ? <Check className="size-3.5" strokeWidth={2.5} /> : null}
@@ -694,14 +763,26 @@ export function ServiceShelf({ state, onAdded }: { state: ConnectionsState; onAd
                           type="button"
                           disabled={!s.ways.some((w) => w.ready)}
                           onClick={async () => {
-                            const r = await run('add', window.mine.connections.add(s.id))
+                            const r = await run('add', window.mine.connections.add(s.id, undefined, scope.screen))
                             if (r.ok) onAdded?.(r.value as string)
                           }}
                           className={quiet}
                         >
-                          Connect
+                          {reuse.length ? 'Connect another account' : 'Connect'}
                         </button>
                       )}
+                      {!c &&
+                        reuse.map((x) => (
+                          <button
+                            key={x.id}
+                            type="button"
+                            title={`${x.account ?? x.name}, ${whereItIs(x, { ...scope, screen: null }).toLowerCase()}`}
+                            onClick={() => void run('attach', window.mine.connections.attach(x.id, scope.screen!))}
+                            className={cn(quiet, 'max-w-full')}
+                          >
+                            <span className="truncate">Use {x.account ?? x.name}</span>
+                          </button>
+                        ))}
                     </div>
                   </article>
                 )
@@ -735,7 +816,7 @@ export function SetupNotice({ state, onOpen, onLater }: { state: ConnectionsStat
         {todo.length > 0 && (
           <span className="flex -space-x-1.5" aria-hidden="true">
             {todo.slice(0, 4).map((c) => (
-              <Mark key={c.id} name={c.name} colour={c.colour} logo={c.service ? logos[c.service] : undefined} className="size-7 ring-2 ring-surface" />
+              <Mark key={c.id} name={c.name} colour={c.colour} logo={logoOf(c, logos)} className="size-7 ring-2 ring-surface" />
             ))}
           </span>
         )}

@@ -21,16 +21,20 @@ import {
   type ServiceDef,
   type ServiceInfo,
   type SourceDef,
+  type SourceAuthor,
   type SourceInfo,
   type Step,
   type ToolCall,
   type Way,
   type WayInfo,
 } from '@shared/connections'
+import type { PackedConnection, PackedSource } from '@shared/collections'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
+import { loadScreens } from '../screens'
 import { deleteSecrets, getSecret, setSecret } from '../secrets'
 import { apiGet, fill } from './api'
+import { fetchLogo, isLogo } from './logo'
 import { runCommand } from './command'
 import { McpClient, resultData, Unauthorized, type RemoteTool } from './mcp-client'
 import { cancelSignIn, NeedsClient, refresh, signIn, type OAuthClient, type Tokens } from './oauth'
@@ -53,7 +57,7 @@ const servicesDir = () => join(__dirname, '../../resources/services')
 const LOCAL_ACCOUNT = 'This computer'
 const LOCAL_NOTE = 'Nothing to sign in to here. It runs programs already signed in on this computer, and shows you each exact command before it runs.'
 
-type SavedSource = SourceDef & { by: 'agent' | 'person'; createdAt: number }
+type SavedSource = SourceDef & { by: SourceAuthor; createdAt: number }
 type Run = { lastRun?: number; lastError?: string; count?: number }
 type Saved = { connections: Connection[]; sources: SavedSource[]; runs: Record<string, Run> }
 
@@ -63,6 +67,8 @@ let catalogue: ServiceDef[] = []
 const clients = new Map<string, McpClient>()
 const toolCache = new Map<string, RemoteTool[]>()
 const timers = new Map<string, NodeJS.Timeout>()
+/** The screen in view. Agents work with its connections, and widgets see only their data. */
+let showing: string | null = null
 
 // --- files --------------------------------------------------------------------------
 
@@ -75,6 +81,9 @@ function load() {
   }
   // a sign-in that was under way when mine closed isn't any more
   for (const c of store.connections) if (c.status === 'connecting') c.status = 'todo'
+  // from before connections belonged to screens: they were on all of them
+  const everywhere = allScreens()
+  for (const c of store.connections) if (!Array.isArray(c.screens)) c.screens = [...everywhere]
 }
 
 function save() {
@@ -164,6 +173,62 @@ const find = (id: string) => {
 const update = (c: Connection, patch: Partial<Connection>) => {
   Object.assign(c, patch)
   save()
+}
+
+// --- screens ------------------------------------------------------------------------------
+
+const allScreens = () => loadScreens().map((s) => s.id)
+/** Where something new goes: the screen in view, or every screen if none is. */
+const here = () => (showing ? [showing] : allScreens())
+const onScreen = (c: Connection, screen: string | null) => !screen || c.screens.includes(screen)
+
+export function setShowing(screen: string | null) {
+  showing = screen
+}
+
+/** Widgets showing what a connection syncs look again, now that it shows somewhere else. */
+function refreshData(c: Connection) {
+  for (const into of new Set(store.sources.filter((s) => s.connection === c.id).map((s) => s.into))) getWin()?.webContents.send('data:changed', into)
+}
+
+/** Put a connection on another screen as well, sign-in and all. */
+export function attach(id: string, screen: string) {
+  const c = find(id)
+  if (c.screens.includes(screen)) return
+  update(c, { screens: [...c.screens, screen] })
+  refreshData(c)
+}
+
+/** Take a connection off one screen. It stays connected for the others. */
+export function detach(id: string, screen: string) {
+  const c = find(id)
+  update(c, { screens: c.screens.filter((s) => s !== screen) })
+  refreshData(c)
+}
+
+export function forgetScreen(screen: string) {
+  for (const c of store.connections) c.screens = c.screens.filter((s) => s !== screen)
+  save()
+}
+
+/** The sources whose data a screen doesn't show: those of connections on other screens. */
+export function hiddenSources(screen: string | null = showing): Set<string> {
+  if (!screen) return new Set()
+  const away = new Set(store.connections.filter((c) => !c.screens.includes(screen)).map((c) => c.id))
+  return new Set(store.sources.filter((s) => away.has(s.connection)).map((s) => s.id))
+}
+
+/** A connection an agent may use: one on the screen in view. */
+const seen = (id: string) => {
+  const c = find(id)
+  if (!onScreen(c, showing)) throw new Error(`${c.name} (${c.id}) is on another screen, so it isn’t yours to use here. The person can add it to this screen in the screen’s settings.`)
+  return c
+}
+
+/** A source an agent may touch: one of a connection on the screen in view. */
+function ownSource(id: string) {
+  const s = store.sources.find((x) => x.id === id)
+  if (s) seen(s.connection)
 }
 
 // --- values, hosts and headers ------------------------------------------------------
@@ -284,10 +349,16 @@ const uniqueId = (base: string) => {
 }
 
 /** Put one of mine's services on the person's checklist (or return it if it's there). */
-export function addService(serviceId: string, by: 'agent' | 'person', opts: { why?: string; way?: number; fields?: Record<string, string> } = {}): Connection {
+export function addService(
+  serviceId: string,
+  by: 'agent' | 'person',
+  opts: { why?: string; way?: number; fields?: Record<string, string>; screens?: string[] } = {},
+): Connection {
   const s = catalogue.find((x) => x.id === serviceId)
   if (!s) throw new Error(`mine doesn’t know ${serviceId}. Describe the connection instead.`)
-  const existing = store.connections.find((c) => c.service === s.id)
+  const screens = opts.screens ?? here()
+  // each screen signs in on its own; one already on these screens is the same one
+  const existing = store.connections.find((c) => c.service === s.id && screens.some((x) => c.screens.includes(x)))
   if (existing) {
     if (opts.why && !existing.why) update(existing, { why: opts.why })
     if (opts.way !== undefined && existing.status !== 'connected') useWay(existing.id, opts.way)
@@ -310,6 +381,7 @@ export function addService(serviceId: string, by: 'agent' | 'person', opts: { wh
     secrets: [],
     done: [],
     opens: s.opens,
+    screens,
     by,
     createdAt: Date.now(),
   }
@@ -341,7 +413,7 @@ const https = (u: string) => {
 }
 
 /** A connection an agent designed, for a service mine doesn't know. Checked before it's kept. */
-function addLocal(name: string, why: unknown, opens: unknown): Connection {
+function addLocal(name: string, why: unknown, opens: unknown, screens: string[], logo?: string): Connection {
   const way: Way = { kind: 'local', auth: 'none', label: 'Programs on this computer' }
   const c: Connection = {
     id: uniqueId(name),
@@ -355,6 +427,8 @@ function addLocal(name: string, why: unknown, opens: unknown): Connection {
     secrets: [],
     done: [],
     opens: Array.isArray(opens) ? opens.map(String).slice(0, 10) : undefined,
+    logo,
+    screens,
     by: 'agent',
     createdAt: Date.now(),
     connectedAt: Date.now(),
@@ -364,10 +438,11 @@ function addLocal(name: string, why: unknown, opens: unknown): Connection {
   return c
 }
 
-export function addCustom(input: Record<string, any>): Connection {
+export function addCustom(input: Record<string, any>, screens = here()): Connection {
   const name = String(input.name ?? '').trim().slice(0, 60)
   if (!name) throw new Error('Give the connection a name.')
-  if (input.way?.kind === 'local') return addLocal(name, input.why, input.opens)
+  const logo = isLogo(input.logo) ? input.logo : undefined
+  if (input.way?.kind === 'local') return addLocal(name, input.why, input.opens, screens, logo)
   const w = input.way as Way | undefined
   if (!w || (w.kind !== 'mcp' && w.kind !== 'api'))
     throw new Error('way.kind must be "mcp" (a remote MCP server), "api" (a web API read with GETs) or "local" (programs on this computer).')
@@ -394,6 +469,8 @@ export function addCustom(input: Record<string, any>): Connection {
     secrets: [],
     done: [],
     opens: Array.isArray(input.opens) ? input.opens.map(String).slice(0, 10) : undefined,
+    logo,
+    screens,
     by: 'agent',
     createdAt: Date.now(),
   }
@@ -543,6 +620,7 @@ function checkSource(input: Record<string, any>): SourceDef {
   if (!COLLECTION.test(into)) throw new Error(`"${into}" isn't a collection name. Use lowercase letters, digits, - and _.`)
   const pick = input.pick && typeof input.pick === 'object' ? input.pick : undefined
   if (pick?.fields && Object.values(pick.fields).some((v) => typeof v !== 'string')) throw new Error('pick.fields maps each field to a path or template string.')
+  if (pick && [pick.items, pick.id].some((v) => v !== undefined && typeof v !== 'string')) throw new Error('pick.items and pick.id are paths, like "data.items".')
   const every = Math.min(1440, Math.max(5, Math.round(Number(input.every) || 15)))
   const def: SourceDef = {
     id: input.id && CONNECTION_ID.test(String(input.id)) ? String(input.id) : '',
@@ -563,7 +641,7 @@ function checkSource(input: Record<string, any>): SourceDef {
 }
 
 /** Keep a source. An agent's waits for the person's approval; the person's own is approved by their click. */
-export function saveSource(input: Record<string, any>, by: 'agent' | 'person') {
+export function saveSource(input: Record<string, any>, by: SourceAuthor) {
   const def = checkSource(input)
   const saved: SavedSource = { ...def, by, createdAt: store.sources.find((s) => s.id === def.id)?.createdAt ?? Date.now() }
   store.sources = [...store.sources.filter((s) => s.id !== def.id), saved]
@@ -644,6 +722,59 @@ function schedule() {
   }
 }
 
+// --- collections ------------------------------------------------------------------------
+// A connection travels as how to connect and what it syncs. Never its sign-in,
+// tokens or anything typed in: whoever imports it does the checklist themselves.
+
+const OWN_STEPS = ['link', 'confirm', 'note']
+
+const packSource = ({ title, what, call, every, into, pick }: SavedSource): PackedSource => ({ title, what, call, every, into, ...(pick ? { pick } : {}) })
+
+export function packConnection(id: string): PackedConnection | null {
+  const c = store.connections.find((x) => x.id === id)
+  if (!c) return null
+  const sources = store.sources.filter((s) => s.connection === c.id).map(packSource)
+  if (c.service) return { service: c.service, wayIndex: c.wayIndex, name: c.name, sources }
+  const steps = c.steps
+    .filter((s) => OWN_STEPS.includes(s.kind) && s.id !== 'local')
+    .map(({ kind, label, url, detail }) => ({ kind, label, ...(url ? { url } : {}), ...(detail ? { detail } : {}) }))
+  return { name: c.name, colour: c.colour, why: c.why, way: c.way, steps, opens: c.opens, ...(c.logo ? { logo: c.logo } : {}), sources }
+}
+
+/**
+ * The connection an import uses: one already on its screens, or one nobody's
+ * signed in to yet. Never someone's signed-in account from another screen.
+ */
+function connectionFor(p: PackedConnection, screens: string[]): Connection {
+  const fits = (c: Connection) => (c.status !== 'connected' && !c.secrets.length) || screens.some((s) => c.screens.includes(s))
+  const like = (c: Connection) => (p.service ? c.service === p.service : !c.service && c.name === p.name && JSON.stringify(c.way) === JSON.stringify(p.way))
+  const had = store.connections.find((c) => like(c) && fits(c))
+  if (had) {
+    update(had, { screens: [...new Set([...had.screens, ...screens])] })
+    return had
+  }
+  if (p.service) return addService(String(p.service), 'person', { way: typeof p.wayIndex === 'number' ? p.wayIndex : undefined, screens })
+  return addCustom({ name: p.name, why: p.why, way: p.way, steps: p.steps, opens: p.opens, logo: p.logo }, screens)
+}
+
+/** Bring a connection in from a collection, onto its screens (or the one in view). Its syncs wait for the person's OK. */
+export function unpackConnection(p: PackedConnection, screens: string[]): { connection: Connection; sources: number; skipped: number } {
+  const c = connectionFor(p, screens.length ? screens : here())
+  let sources = 0
+  let skipped = 0
+  for (const s of (Array.isArray(p.sources) ? p.sources : []).slice(0, 20)) {
+    const same = store.sources.some((x) => x.connection === c.id && x.title === s.title && JSON.stringify(x.call) === JSON.stringify(s.call))
+    if (same) continue
+    try {
+      saveSource({ title: s.title, what: s.what, call: s.call, every: s.every, into: s.into, pick: s.pick, connection: c.id }, 'import')
+      sources++
+    } catch {
+      skipped++
+    }
+  }
+  return { connection: c, sources, skipped }
+}
+
 // --- for agents -------------------------------------------------------------------------
 
 function reachedBy(w: Way) {
@@ -654,8 +785,12 @@ function reachedBy(w: Way) {
 
 /** What an agent sees: no secrets, no tokens, just what's there and what's left to do. */
 export function agentView() {
-  const st = connectionsState()
+  const all = connectionsState()
+  const connections = all.connections.filter((c) => onScreen(c, showing))
+  const st = { ...all, connections, sources: all.sources.filter((s) => connections.some((c) => c.id === s.connection)) }
+  const screen = showing ? loadScreens().find((s) => s.id === showing) : undefined
   return {
+    ...(screen ? { screen: `${screen.name}. These are its connections. Other screens have their own, which you can’t see or use from here.` } : {}),
     services: st.services.map((s) => ({ id: s.id, name: s.name, what: s.what, group: s.group, ways: s.ways.map((w) => ({ index: w.index, label: w.label, kind: w.kind, ready: w.ready, ...(w.why ? { why: w.why } : {}) })), readyMadeSources: Object.values(s.sources ?? {}).flat().map((x) => x.title) })),
     connections: st.connections.map((c) => ({
       id: c.id,
@@ -684,7 +819,7 @@ async function agentCommand(c: Connection, req: Record<string, unknown>, ask: As
 }
 
 async function agentCall(req: Record<string, any>, ask: Ask) {
-  const c = find(String(req.connection ?? ''))
+  const c = seen(String(req.connection ?? ''))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet. The person has ${stepsLeft(c)} step(s) left on its checklist.`)
   if (c.way.kind === 'local') return agentCommand(c, req, ask)
   if (c.way.kind === 'mcp') {
@@ -703,7 +838,7 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
 }
 
 async function agentTools(req: Record<string, any>) {
-  const c = find(String(req.connection ?? ''))
+  const c = seen(String(req.connection ?? ''))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet.`)
   if (c.way.kind === 'mcp') {
     const tools = await mcpFor(c).tools()
@@ -787,7 +922,13 @@ export function wireConnections(win: () => BrowserWindow | undefined) {
     })
   ipcMain.handle('connections:list', () => connectionsState())
   ipcMain.handle('connections:logos', () => logos())
-  h('add', (service: string, way?: number) => addService(String(service), 'person', { way: typeof way === 'number' ? way : undefined }).id)
+  h('add', (service: string, way?: number, screen?: string) =>
+    addService(String(service), 'person', { way: typeof way === 'number' ? way : undefined, ...(typeof screen === 'string' && screen ? { screens: [screen] } : {}) }).id,
+  )
+  h('attach', (id: string, screen: string) => attach(String(id), String(screen)))
+  h('detach', (id: string, screen: string) => detach(String(id), String(screen)))
+  h('forget-screen', (screen: string) => forgetScreen(String(screen)))
+  ipcMain.handle('connections:showing', (_e, screen: string | null) => setShowing(typeof screen === 'string' && screen ? screen : null))
   h('use-way', (id: string, index: number) => useWay(String(id), Number(index)))
   h('remove', (id: string) => removeConnection(String(id)))
   h('set-field', (id: string, key: string, value: string) => setField(String(id), String(key), String(value ?? '')))
@@ -815,8 +956,13 @@ export function wireConnections(win: () => BrowserWindow | undefined) {
 export function connectionsPipe(ask: Ask) {
   return {
     connections: () => agentView(),
-    suggestConnection: (req: Record<string, any>) => {
-      const c = req.service ? addService(String(req.service), 'agent', { why: req.why, way: typeof req.way === 'number' ? req.way : undefined, fields: req.fields }) : addCustom(req)
+    suggestConnection: async (req: Record<string, any>) => {
+      // one mine doesn't know shows its own logo, so the person can tell what it is
+      const own = async () => {
+        if (!req.logo) throw new Error('Give logo: the https address of the service’s logo, or its website, so the person can see which service this is.')
+        return addCustom({ ...req, logo: await fetchLogo(String(req.logo)) })
+      }
+      const c = req.service ? addService(String(req.service), 'agent', { why: req.why, way: typeof req.way === 'number' ? req.way : undefined, fields: req.fields }) : await own()
       return { id: c.id, name: c.name, status: c.status, steps: c.steps.map((s) => s.label), stepsLeft: stepsLeft(c) }
     },
     connectionTools: (req: Record<string, any>) => agentTools(req),
@@ -825,8 +971,9 @@ export function connectionsPipe(ask: Ask) {
       const text = typeof v === 'string' ? v : JSON.stringify(v)
       return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (cut at 20,000 characters; ask for less)` : text
     },
-    saveSource: (req: Record<string, any>) => saveSource(req, 'agent'),
-    removeSource: (req: Record<string, any>) => removeSource(String(req.id ?? '')),
-    syncSource: (req: Record<string, any>) => runSource(String(req.id ?? '')),
+    saveSource: (req: Record<string, any>) => (seen(String(req.connection ?? '')), saveSource(req, 'agent')),
+    removeSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), removeSource(String(req.id ?? ''))),
+    syncSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), runSource(String(req.id ?? ''))),
+    hiddenSources: () => [...hiddenSources()],
   }
 }

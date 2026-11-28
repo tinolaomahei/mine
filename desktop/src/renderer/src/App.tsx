@@ -5,17 +5,25 @@ import type { CommandsState } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import type { ConversationSummary, HarnessId, HarnessInfo, Settings, ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
-import { GRID, type ScreenItem, type WidgetInfo } from '@shared/widgets'
+import { GRID, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
+import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
+import type { Connection } from '@shared/connections'
 import type { Theme } from '@shared/theme'
-import type { ThemeInfo } from '@shared/themes'
+import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, DockComposer, type DockState } from '@/components/ChatDock'
 import { Conversation } from '@/components/Conversation'
 import { Marketplace, type MarketFilter, type MarketKind } from '@/components/Marketplace'
 import { ThemeShelf } from '@/components/ThemeShelf'
-import { ScreenStart, ServiceShelf, SetupNotice } from '@/components/Connections'
-import { setupLeft, useConnections } from '@/lib/useConnections'
+import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, takeOff as takeToolOff, whereItIs, type Scope } from '@/components/Connections'
+import { CollectionsShelf, countOf, itemsOf, type Thing } from '@/components/Collections'
+import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
+import { useCollections } from '@/lib/useCollections'
+import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
+import { useNavigation, type Place } from '@/lib/useNavigation'
+import { shortcutOf, type ShortcutId } from '@/lib/shortcuts'
 import { ScreenGrid } from '@/components/ScreenGrid'
 import { SETTINGS_SECTIONS, SettingsPage, type SettingsSection } from '@/components/Settings'
+import { ScreenSettings } from '@/components/ScreenSettings'
 import { ScreenSwitcher, type Stage } from '@/components/ScreenSwitcher'
 import { clampBox, rowsUsed, settle, whereIs } from '@/lib/grid'
 import { useScreens } from '@/lib/useScreens'
@@ -27,9 +35,10 @@ import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { History } from '@/components/History'
 import { ThemeToast } from '@/components/ThemeToast'
 import { TitleBar } from '@/components/TitleBar'
+import { FolderBar } from '@/components/FolderBar'
 import { TypeWay } from '@/components/TypeWay'
 import { VoiceWay } from '@/components/VoiceWay'
-import { AbilitiesContext, hushed, useAppCommands, type Abilities, type AppCommand } from '@/lib/abilities'
+import { AbilitiesContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type RunFrom } from '@/lib/abilities'
 import { stopIntent } from '@/lib/intent'
 import { useConversation } from '@/lib/useConversation'
 import { useSpeech } from '@/lib/useSpeech'
@@ -92,6 +101,28 @@ function arranged(it: ScreenItem, how: keyof typeof ARRANGE, min: { w: number; h
   else if (how === 'bottom') n.y = rowsUsed(others)
   if (n.x + n.w > GRID.cols) n.x = GRID.cols - n.w
   return clampBox(n, min)
+}
+
+/** How long a delete an agent asked for waits on the person: its call gives up at 15 seconds. */
+const AGENT_WAIT = 14_000
+
+/** Ask before deleting. An agent's question closes as a no before its call gives up. */
+const sure = (q: ConfirmAsk, from?: RunFrom) => confirmFirst({ ...q, timeout: from === 'agent' ? AGENT_WAIT : undefined })
+
+/** The person kept it: a command says so, and an agent hears that nothing was deleted. */
+function kept(what: string, from?: RunFrom): AppOutcome {
+  if (from === 'agent') throw new Error(`The person didn’t say yes, so ${what} wasn’t deleted.`)
+  return { say: `Kept ${what}`, quiet: true }
+}
+
+const forgetIn = (kind: CollectionKind, id: string) => void window.mine.collections.forget({ kind, id })
+
+function needsYou(w: ImportResult['waiting']) {
+  const lines: string[] = []
+  if (w.widgets) lines.push(`${countOf('widget', w.widgets)} ${w.widgets === 1 ? 'needs' : 'need'} your OK before ${w.widgets === 1 ? 'it runs' : 'they run'}. You’ll see the Approve button where it shows up.`)
+  if (w.sources) lines.push(`${w.sources === 1 ? '1 sync needs' : `${w.sources} syncs need`} your OK in your tools.`)
+  if (w.connections) lines.push(`${countOf('connection', w.connections)} ${w.connections === 1 ? 'needs' : 'need'} you to sign in or paste a token. Nothing you typed in comes with a collection.`)
+  return lines
 }
 
 export default function App() {
@@ -170,9 +201,13 @@ export default function App() {
 
   // themes in the marketplace, and the look on screen now
   const [themes, setThemes] = useState<ThemeInfo[]>([])
+  const themesReady = useRef(false)
   const [look, setLook] = useState<Theme | null>(null)
   useEffect(() => {
-    void window.mine.themes.list().then(setThemes)
+    void window.mine.themes.list().then((t) => {
+      themesReady.current = true
+      setThemes(t)
+    })
     void window.mine.theme.get().then((t) => setLook(t.theme))
     const a = window.mine.themes.onChange(setThemes)
     const b = window.mine.theme.onChange((t) => setLook(t.theme))
@@ -181,28 +216,36 @@ export default function App() {
   const yourThemes = themes.filter((t) => t.source === 'yours')
 
   // the tools the person uses every day, and what's left to connect
-  const conns = useConnections()
+  const allConns = useConnections()
   const update = useUpdates()
   const updateWaiting = update?.state === 'ready' || (update?.state === 'available' && update.manual)
-  const left = setupLeft(conns)
   // "Later" on a screen's setup notice, until something new needs doing
   const [later, setLater] = useState(false)
   const startRef = useRef<HTMLTextAreaElement>(null)
   const docked = useRef<DockState>(remembered<DockState>('mine.dock', 'button'))
   const chatRef = useRef(chat)
   chatRef.current = chat
-  const lastScreen = useRef<string | null>(stage?.kind === 'screen' ? stage.id : null)
+  const lastScreen = useRef<string | null>(stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? stage.id : null)
   const dockInputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => remember('mine.chat', chat), [chat])
   useEffect(() => {
     remember('mine.stage', stage)
-    if (stage?.kind === 'screen') lastScreen.current = stage.id
+    if (stage?.kind === 'screen' || stage?.kind === 'screen-settings') lastScreen.current = stage.id
   }, [stage])
+
+  // each screen has its own connections: the ones in view are the screen in use's
+  const here = stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? stage.id : (lastScreen.current ?? screens[0]?.id ?? null)
+  const conns = useMemo(() => scopeTo(allConns, here), [allConns, here])
+  const left = setupLeft(conns)
+  const elsewhere = useMemo(() => (here ? (allConns?.connections ?? []).filter((c) => !c.screens.includes(here)) : []), [allConns, here])
+  const scope: Scope = useMemo(() => ({ screen: here, names: Object.fromEntries(screens.map((s) => [s.id, s.name])) }), [here, screens])
+  const everywhere: Scope = useMemo(() => ({ ...scope, screen: null }), [scope])
+  useEffect(() => void window.mine.connections.showing(here), [here])
 
   // a screen that's gone (deleted, or never saved) falls back to another one
   useEffect(() => {
-    if (!screensApi.screens || stage?.kind !== 'screen' || screens.some((s) => s.id === stage.id)) return
+    if (!screensApi.screens || (stage?.kind !== 'screen' && stage?.kind !== 'screen-settings') || screens.some((s) => s.id === stage.id)) return
     setStage(screens[0] ? { kind: 'screen', id: screens[0].id } : null)
   }, [screensApi.screens, stage])
 
@@ -217,11 +260,19 @@ export default function App() {
     }
     const go = () => flushSync(() => setChatState(to))
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (document.startViewTransition && !calm) {
+    // the orb and the window morph into each other themselves (ChatDock)
+    const docking = to !== 'full' && chatRef.current !== 'full'
+    if (document.startViewTransition && !calm && !docking) {
+      // the button grows into the window (and back) differently from full ⇄ window: see globals.css
+      const root = document.documentElement
+      const morph = to === 'button' ? 'orb-close' : chatRef.current === 'button' ? 'orb-open' : 'panel'
+      root.dataset.morph = morph
       // a quick second change skips the first one's animation; that's fine
       const t = document.startViewTransition(go)
       t.ready.catch(() => {})
-      t.finished.catch(() => {})
+      t.finished.catch(() => {}).finally(() => {
+        if (root.dataset.morph === morph) delete root.dataset.morph
+      })
     } else go()
   }, [])
 
@@ -234,6 +285,30 @@ export default function App() {
     [setChat],
   )
   const openScreen = useCallback((id: string) => showStage({ kind: 'screen', id }), [showStage])
+  const openScreenSettings = (id: string) => showStage({ kind: 'screen-settings', id })
+
+  // ---- back and forward through where the person's been ------------------------------
+
+  const place = useMemo(() => (stage ? { stage, market: marketKind } : null), [stage, marketKind])
+  const goTo = (p: Place) => {
+    if (p.stage.kind === 'market') setMarketKind(p.market)
+    showStage(p.stage)
+  }
+  const stillThere = (p: Place) => (p.stage.kind === 'screen' || p.stage.kind === 'screen-settings' ? screens.some((s) => s.id === (p.stage as { id: string }).id) : true)
+  const nav = useNavigation(place, goTo, stillThere)
+  const navRef = useRef(nav)
+  navRef.current = nav
+  useEffect(() => {
+    // a mouse's own back and forward buttons
+    const onMouse = (e: MouseEvent) => {
+      if ((e.button !== 3 && e.button !== 4) || confirmShowing() || explorerOpen.current) return
+      e.preventDefault()
+      if (e.button === 3) navRef.current.back()
+      else navRef.current.forward()
+    }
+    window.addEventListener('mouseup', onMouse)
+    return () => window.removeEventListener('mouseup', onMouse)
+  }, [])
   const currentScreen = stage?.kind === 'screen' ? screens.find((s) => s.id === stage.id) : undefined
   /** Where a widget goes when no screen is named: the one showing, else the last one used. */
   const targetScreen = () => currentScreen ?? screens.find((s) => s.id === lastScreen.current) ?? screens[0] ?? null
@@ -307,6 +382,269 @@ export default function App() {
     const undo = () => screensApi.setItems(screenId, [...(screensApi.latest.current.find((x) => x.id === screenId)?.items ?? []), gone])
     return { gone, title, undo }
   }
+
+  // ---- deleting things: the person says so first ---------------------------------
+
+  /** Take a widget off a screen, once the person says so. null if they kept it. */
+  const takeOff = async (screenId: string, itemId: string, from?: RunFrom) => {
+    const s = screens.find((x) => x.id === screenId)
+    const it = s?.items.find((i) => i.id === itemId)
+    if (!s || !it) return null
+    const title = widgetById(it.widget)?.title ?? 'that widget'
+    const yes = await sure({ title: `Take ${title} off ${s.name}?`, body: 'Its data stays, and you can add it back from the marketplace.', yes: 'Take it off' }, from)
+    return yes ? removeFromScreen(screenId, itemId) : null
+  }
+
+  const screenAsk = (s: Screen): ConfirmAsk => ({
+    title: `Delete ${s.name}?`,
+    body: !s.items.length
+      ? 'It’s empty, so nothing else goes with it.'
+      : s.items.length === 1
+        ? 'The widget on it comes off with it. Its data stays.'
+        : `The ${s.items.length} widgets on it come off with it. Their data stays.`,
+    yes: 'Delete',
+  })
+
+  /** Delete a screen, once the person says so. null if they kept it. */
+  const deleteScreen = async (id: string, from?: RunFrom) => {
+    const s = screens.find((x) => x.id === id)
+    if (!s) throw new Error('There’s no screen like that.')
+    if (!(await sure(screenAsk(s), from))) return null
+    const on = (allConns?.connections ?? []).filter((c) => c.screens.includes(s.id)).map((c) => c.id)
+    const back = screensApi.remove(s.id)
+    void window.mine.connections.forgetScreen(s.id)
+    forgetIn('screen', s.id)
+    const undo = () => {
+      back()
+      for (const id of on) void window.mine.connections.attach(id, s.id)
+    }
+    return { s, undo }
+  }
+
+  // ---- a screen's own folder and theme, switched to when it opens --------------------
+
+  const goToFolder = async (name: string, folder: string) => {
+    if (folder === settings?.workdir) return null
+    const r = await window.mine.settings.useWorkdir(folder)
+    if (r.ok) return (setSettings(r.value), null)
+    return `${name}’s folder isn’t there any more, so mine stayed where it was.`
+  }
+  const switchTheme = async (name: string, id: string) => {
+    const t = themes.find((x) => x.id === id)
+    if (!t || t.error) return `${name}’s theme isn’t in your themes any more.`
+    if (look && sameLook(themeOf(t), look)) return null
+    return window.mine.themes.apply(t.id)
+  }
+  const applyScreen = async (s: Pick<Screen, 'name' | 'folder' | 'theme'>) => {
+    const notes = [s.folder && (await goToFolder(s.name, s.folder)), s.theme && (await switchTheme(s.name, s.theme))].filter(Boolean)
+    if (notes.length) say(notes.join(' '))
+  }
+  const appliedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (stage?.kind !== 'screen' || !settings || !look || !themesReady.current || appliedFor.current === stage.id) return
+    const s = screens.find((x) => x.id === stage.id)
+    if (!s) return
+    appliedFor.current = s.id
+    void applyScreen(s)
+  }, [stage, settings, look, themes, screens])
+
+  /** Set what a screen switches to, and switch now if it's the screen in use. */
+  const setScreenFolder = async (s: Screen, folder: string | null) => {
+    screensApi.setDefaults(s.id, { folder })
+    if (folder && lastScreen.current === s.id) await applyScreen({ name: s.name, folder })
+  }
+  const setScreenTheme = async (s: Screen, theme: string | null) => {
+    screensApi.setDefaults(s.id, { theme })
+    if (theme && lastScreen.current === s.id) await applyScreen({ name: s.name, theme })
+  }
+  const chooseScreenFolder = async (s: Screen) => {
+    const folder = await window.mine.settings.pickFolder(s.folder ?? settings?.workdir)
+    if (folder) await setScreenFolder(s, folder)
+    return folder
+  }
+
+  const deleteTheme = async (t: ThemeInfo, from?: RunFrom) => {
+    const yes = await sure({ title: `Delete ${t.name}?`, body: 'It comes out of your themes. The look on screen now stays as it is.', yes: 'Delete' }, from)
+    if (!yes) return false
+    await window.mine.themes.remove(t.id)
+    forgetIn('theme', t.id)
+    return true
+  }
+
+  /** Forget what agents may always do, in one folder or everywhere. */
+  const forgetAllowed = async (folder: string | undefined, from?: RunFrom) => {
+    const yes = await sure(
+      folder
+        ? { title: 'Forget what’s allowed here?', body: `Agents will ask again before doing these things in ${folder}.`, yes: 'Forget' }
+        : { title: 'Forget everything you’ve allowed?', body: 'Agents will ask again before running commands, editing files or fetching pages, in every folder.', yes: 'Forget' },
+      from,
+    )
+    if (!yes) return null
+    const left = await window.mine.permissions.forget(folder)
+    setRules(left)
+    return left
+  }
+
+  // ---- collections: sets of things that export as one file -----------------------
+
+  const collections = useCollections()
+  const [imported, setImported] = useState<ImportResult | null>(null)
+  const things: Thing[] = useMemo(
+    () => [
+      ...screens.map((s) => ({ kind: 'screen' as const, id: s.id, name: s.name })),
+      ...widgets.filter((w) => !w.error).map((w) => ({ kind: 'widget' as const, id: w.id, name: w.title, mine: w.source === 'native' })),
+      ...themes.filter((t) => !t.error).map((t) => ({ kind: 'theme' as const, id: t.id, name: t.name, mine: t.source === 'native' })),
+      ...(allConns?.connections ?? []).map((c) => ({ kind: 'connection' as const, id: c.id, name: c.account ? `${c.name} (${c.account})` : c.name })),
+    ],
+    [screens, widgets, themes, allConns],
+  )
+  const openCollections = () => {
+    setMarketKind('collections')
+    showStage({ kind: 'market' })
+  }
+  const collectionOf = (id: string) => {
+    const c = collections.find((x) => x.id === id)
+    if (!c) throw new Error('There’s no collection like that.')
+    return c
+  }
+  const thingOf = (value: string) => {
+    const at = value.indexOf(':')
+    const t = things.find((x) => x.kind === value.slice(0, at) && x.id === value.slice(at + 1))
+    if (!t) throw new Error('There’s nothing like that to put in a collection.')
+    return t
+  }
+
+  const newCollection = async (name?: string) => {
+    const r = await window.mine.collections.create(name?.trim() || 'New collection')
+    if (!r.ok) throw new Error(r.error)
+    return r.value
+  }
+
+  const exportCollection = async (c: Collection) => {
+    const r = await window.mine.collections.exportTo(c.id, screensApi.latest.current)
+    if (!r.ok) throw new Error(r.error)
+    return r.value
+  }
+
+  const importCollection = async () => {
+    const r = await window.mine.collections.importFrom()
+    if (!r.ok) throw new Error(r.error)
+    if (!r.value) return null
+    screensApi.addScreens(r.value.screens)
+    setImported(r.value)
+    openCollections()
+    return r.value
+  }
+
+  /** What deleting a collection's contents would delete, and what stays because it's used elsewhere. */
+  const contentsOf = (c: Collection) => {
+    const ids = (k: CollectionKind) => new Set(c.items.filter((i) => i.kind === k).map((i) => i.id))
+    const gone = screens.filter((s) => ids('screen').has(s.id))
+    const left = screens.filter((s) => !ids('screen').has(s.id))
+    const named = new Set([...ids('widget'), ...gone.flatMap((s) => s.items.map((i) => i.widget))])
+    const yours = widgets.filter((w) => w.source === 'yours' && named.has(w.id))
+    const stillOn = (w: WidgetInfo) => left.find((s) => s.items.some((i) => i.widget === w.id))
+    return {
+      screens: gone,
+      widgets: yours.filter((w) => !stillOn(w)),
+      themes: themes.filter((t) => t.source === 'yours' && ids('theme').has(t.id)),
+      connections: (allConns?.connections ?? []).filter((x) => ids('connection').has(x.id)),
+      staying: yours.flatMap((w) => (stillOn(w) ? [`${w.title} stays, it’s still on ${stillOn(w)!.name}.`] : [])),
+      mine: c.items.some((i) => i.id.endsWith('.native')),
+    }
+  }
+
+  const deleteContents = async (got: ReturnType<typeof contentsOf>) => {
+    for (const s of got.screens) {
+      screensApi.remove(s.id)
+      void window.mine.connections.forgetScreen(s.id)
+      forgetIn('screen', s.id)
+    }
+    for (const w of got.widgets) {
+      await window.mine.widgets.remove(w.name)
+      forgetIn('widget', w.id)
+    }
+    for (const t of got.themes) {
+      await window.mine.themes.remove(t.id)
+      forgetIn('theme', t.id)
+    }
+    for (const x of got.connections) {
+      await window.mine.connections.remove(x.id)
+      forgetIn('connection', x.id)
+    }
+  }
+
+  /** Delete a collection, and if the person ticks it, everything in it. null if they kept it. */
+  const deleteCollection = async (c: Collection, from?: RunFrom, everything?: boolean) => {
+    const got = contentsOf(c)
+    const lines = [
+      ['Screens', got.screens.map((s) => s.name)],
+      ['Widgets', got.widgets.map((w) => w.title)],
+      ['Themes', got.themes.map((t) => t.name)],
+      ['Connections', got.connections.map((x: Connection) => x.name)],
+    ] as const
+    const total = lines.reduce((n, [, l]) => n + l.length, 0)
+    const detail = (
+      <>
+        {lines.map(([label, l]) => (l.length ? <span key={label} className="block">{`${label}: ${l.join(', ')}`}</span> : null))}
+        {got.staying.map((s) => (
+          <span key={s} className="mt-1 block">{s}</span>
+        ))}
+        {got.mine && <span className="mt-1 block">mine’s own widgets and themes stay.</span>}
+      </>
+    )
+    const a = await sure(
+      {
+        title: `Delete ${c.name}?`,
+        body: total ? 'The collection goes. What’s in it stays, unless you tick the box.' : 'The collection goes. Nothing of yours is in it, so nothing else is deleted.',
+        yes: 'Delete',
+        also: total ? { label: 'Also delete everything in it', detail, checked: everything } : undefined,
+      },
+      from,
+    )
+    if (!a) return null
+    await window.mine.collections.remove(c.id)
+    if (a.also) await deleteContents(got)
+    return { all: a.also }
+  }
+
+  const importNotice = imported && (
+    <div role="status" className="mt-5 rounded-xl border border-bloom-deep/40 bg-bloom-wash/40 p-4">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">Imported {imported.collection.name}</p>
+          <div className="mt-1 flex flex-col gap-1 font-serif text-[0.9375rem] leading-snug">
+            {(needsYou(imported.waiting).length ? needsYou(imported.waiting) : ['Everything in it is ready to use.']).map((l) => (
+              <p key={l}>{l}</p>
+            ))}
+            {imported.notes.map((n) => (
+              <p key={n} className="text-muted-foreground">
+                {n}
+              </p>
+            ))}
+          </div>
+          {(imported.waiting.sources > 0 || imported.waiting.connections > 0) && (
+            <button
+              type="button"
+              onClick={() => revealSetupRef.current(true)}
+              className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-full bg-solid px-3.5 text-[0.8125rem] font-semibold text-on-solid hover:bg-solid-hover"
+            >
+              <Plug className="size-3.5" />
+              Open my tools
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setImported(null)}
+          aria-label="Dismiss"
+          className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
+    </div>
+  )
 
   // ---- an agent asking before it does something ---------------------------------
   // Only the person's click answers (see PermissionPrompt). If the conversation is
@@ -471,6 +809,24 @@ export default function App() {
         return { say: 'Stopping everything.', quiet: true }
       },
     },
+    ...(recent.some((c) => c.id !== convo.id)
+      ? [
+          {
+            name: 'open-latest-conversation',
+            title: 'Open the latest conversation',
+            description: 'Go back to the most recent past conversation and carry on with it.',
+            examples: ['open my last conversation', 'go back to the last chat', 'reopen the previous conversation', 'carry on where I was'],
+            params: {},
+            canUndo: false,
+            run: async () => {
+              const last = recent.find((c) => c.id !== convo.id)!
+              if (convo.running) throw new Error('The agent is working; stop it or let it finish first.')
+              if (!(await openConversation(last.id))) throw new Error('That conversation couldn’t be opened.')
+              return { say: `Opened ${last.title}.`, quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     {
       name: 'show-conversations',
       title: 'Past conversations',
@@ -517,6 +873,41 @@ export default function App() {
         const s = await window.mine.settings.pickWorkdir()
         setSettings(s)
         return { say: `Working in ${s.workdir}` }
+      },
+    },
+    {
+      name: 'copy-folder',
+      title: 'Copy the folder path',
+      description: 'Copy the full path of the working folder, the one shown in the middle of the title bar.',
+      examples: ['copy the folder path', 'copy the working directory', 'copy where we’re working'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        return { say: `Copied ${await window.mine.settings.copyWorkdir()}` }
+      },
+    },
+    {
+      name: 'go-back',
+      title: 'Go back',
+      description: 'Go back to the last place the person was in mine: a screen, a screen’s settings, a marketplace tab, Settings or the tools page.',
+      examples: ['go back', 'back', 'take me back', 'previous page'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        if (!navRef.current.back()) throw new Error('There’s nowhere further back.')
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'go-forward',
+      title: 'Go forward',
+      description: 'Go forward again, after going back.',
+      examples: ['go forward', 'forward', 'next page', 'undo going back'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        if (!navRef.current.forward()) throw new Error('There’s nowhere further forward.')
+        return { quiet: true }
       },
     },
     {
@@ -567,7 +958,7 @@ export default function App() {
       title: 'Settings',
       description:
         'Open mine’s settings: the agent and working folder, instant commands, voice, light or dark and the theme, connected tools, what agents can do without asking, and the version.',
-      examples: ['open settings', 'show my connections in settings', 'where do I change the agent', 'open the voice settings'],
+      examples: ['open settings', 'show my connections in settings', 'where do I change the agent', 'show me the keyboard shortcuts'],
       params: {
         section: {
           description: 'Which part of the settings',
@@ -792,17 +1183,85 @@ export default function App() {
             },
           } satisfies AppCommand,
           {
+            name: 'screen-settings',
+            title: 'Screen settings',
+            description: 'Open one screen’s settings: its name, and the working folder and theme mine switches to when it opens.',
+            examples: ['open this screen’s settings', 'screen settings', 'set up the work screen', 'change this screen’s defaults'],
+            params: { screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            canUndo: false,
+            run: ({ screen }: Record<string, string>) => {
+              const s = screens.find((x) => x.id === screen) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              openScreenSettings(s.id)
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'set-screen-folder',
+            title: 'Set a screen’s folder',
+            description: 'Choose the working folder mine switches to whenever a screen opens, or clear it so the screen keeps whatever folder mine is in.',
+            examples: ['work in this folder whenever I open this screen', 'pick a folder for the work screen', 'this screen doesn’t need a folder', 'set the screen’s working directory'],
+            params: {
+              folder: {
+                description: 'Which folder',
+                required: true,
+                options: [
+                  { value: 'current', description: 'The folder mine is working in now' },
+                  { value: 'choose', description: 'Pick one with the folder picker' },
+                  { value: 'none', description: 'None: opening the screen keeps whatever folder mine is in' },
+                ],
+              },
+              screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+            },
+            canUndo: true,
+            run: async ({ folder, screen }: Record<string, string>) => {
+              const s = screens.find((x) => x.id === screen) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              const undo = () => screensApi.setDefaults(s.id, { folder: s.folder ?? null })
+              if (folder === 'none') return (await setScreenFolder(s, null), { say: `${s.name} keeps whatever folder mine is in`, undo })
+              const to = folder === 'choose' ? await chooseScreenFolder(s) : settings?.workdir
+              if (!to) return { say: 'Left it as it was.', quiet: true }
+              if (folder !== 'choose') await setScreenFolder(s, to)
+              return { say: `${s.name} works in ${to}`, undo }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'set-screen-theme',
+            title: 'Set a screen’s theme',
+            description: 'Choose the theme mine switches to whenever a screen opens, or none so the screen keeps the current theme.',
+            examples: ['use harbour on this screen', 'give the work screen its own theme', 'this screen doesn’t need a theme', 'set the screen’s theme'],
+            params: {
+              theme: {
+                description: 'Which theme',
+                required: true,
+                options: [
+                  { value: 'none', description: 'None: opening the screen keeps the current theme' },
+                  ...themes.filter((t) => !t.error).map((t) => ({ value: t.id, description: t.name })),
+                ],
+              },
+              screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+            },
+            canUndo: true,
+            run: async ({ theme, screen }: Record<string, string>) => {
+              const s = screens.find((x) => x.id === screen) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              const t = themes.find((x) => x.id === theme && !x.error)
+              if (theme !== 'none' && !t) throw new Error('There’s no theme like that.')
+              await setScreenTheme(s, t?.id ?? null)
+              return { say: t ? `${s.name} uses ${t.name}` : `${s.name} keeps the current theme`, undo: () => screensApi.setDefaults(s.id, { theme: s.theme ?? null }) }
+            },
+          } satisfies AppCommand,
+          {
             name: 'delete-screen',
             title: 'Delete a screen',
-            description: 'Delete one of the person’s screens and the widgets placed on it. Their data stays.',
+            description: 'Delete one of the person’s screens and the widgets placed on it, after they say yes to it. Their data stays.',
             examples: ['delete this screen', 'get rid of the work screen', 'remove that screen'],
             params: { screen: { description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: true,
-            run: ({ screen }: Record<string, string>) => {
-              const s = screens.find((x) => x.id === screen)
-              if (!s) throw new Error('There’s no screen like that.')
-              const undo = screensApi.remove(s.id)
-              return { say: `Deleted ${s.name}`, undo }
+            run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const r = await deleteScreen(screen, from)
+              if (!r) return kept(screens.find((x) => x.id === screen)?.name ?? 'the screen', from)
+              return { say: `Deleted ${r.s.name}`, undo: r.undo }
             },
           } satisfies AppCommand,
         ]
@@ -862,15 +1321,15 @@ export default function App() {
           {
             name: 'remove-theme',
             title: 'Remove one of my themes',
-            description: 'Take one of the person’s own themes out of the marketplace. It doesn’t change the look on screen.',
-            examples: ['remove that theme', 'delete my old theme'],
+            description: 'Delete one of the person’s own themes from the marketplace, after they say yes to it. It doesn’t change the look on screen.',
+            examples: ['remove that theme', 'delete my old theme', 'get rid of that theme'],
             params: { theme: { description: 'Which of their themes', options: yourThemes.map((t) => ({ value: t.id, description: t.name })) } },
             canUndo: false,
-            run: async ({ theme }: Record<string, string>) => {
+            run: async ({ theme }: Record<string, string>, _said: string, from?: RunFrom) => {
               const t = yourThemes.find((x) => x.id === theme)
               if (!t) throw new Error('That isn’t one of your themes.')
-              await window.mine.themes.remove(t.id)
-              return { say: `Removed ${t.name}` }
+              if (!(await deleteTheme(t, from))) return kept(t.name, from)
+              return { say: `Deleted ${t.name}` }
             },
           } satisfies AppCommand,
         ]
@@ -923,7 +1382,7 @@ export default function App() {
               const s = conns.services.find((x) => x.id === service)
               if (!s) throw new Error('mine doesn’t know that tool yet. Ask your agent to connect it.')
               const existed = conns.connections.some((c) => c.service === s.id)
-              const r = await window.mine.connections.add(s.id)
+              const r = await window.mine.connections.add(s.id, undefined, here)
               if (!r.ok) throw new Error(r.error)
               revealSetupRef.current(true)
               return existed
@@ -962,16 +1421,42 @@ export default function App() {
           {
             name: 'disconnect-tool',
             title: 'Disconnect a tool',
-            description: 'Disconnect one of the person’s tools from mine: forget its sign-in or token, stop its syncs, and take what it synced out of their widgets.',
-            examples: ['disconnect Jira', 'remove the GitHub connection', 'forget my calendar'],
-            params: { connection: { description: 'Which tool', options: conns.connections.map((c) => ({ value: c.id, description: c.name })) } },
+            description:
+              'Take one of the person’s tools off the screen in use, after they say yes to it. If another screen uses it, it stays connected there. If not, mine forgets its sign-in or token, stops its syncs, and takes what it synced out of their widgets.',
+            examples: ['disconnect Jira', 'remove the GitHub connection', 'take Slack off this screen', 'forget my calendar'],
+            params: { connection: { description: 'Which tool', options: conns.connections.map((c) => ({ value: c.id, description: c.account ? `${c.name} (${c.account})` : c.name })) } },
             canUndo: false,
-            run: async ({ connection }: Record<string, string>) => {
+            run: async ({ connection }: Record<string, string>, _said: string, from?: RunFrom) => {
               const c = conns.connections.find((x) => x.id === connection)
-              if (!c) throw new Error('That isn’t connected.')
-              const r = await window.mine.connections.remove(c.id)
+              if (!c) throw new Error('That isn’t connected here.')
+              const stays = c.screens.length > 1
+              if (!(await takeToolOff(c, scope, from === 'agent' ? AGENT_WAIT : undefined))) return kept(c.name, from)
+              return { say: stays ? `Took ${c.name} off ${scope.names[here ?? ''] ?? 'this screen'}` : `Disconnected ${c.name}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(here && elsewhere.length
+      ? [
+          {
+            name: 'use-connection-here',
+            title: 'Use a connection on this screen',
+            description:
+              'Use one of the person’s connections from another screen on the screen in use as well, signed in as the same account, so its data shows here too. For a different account, connect the tool again instead.',
+            examples: ['use my Jira from the other screen here', 'add the Acme GitHub to this screen', 'share Slack with this screen'],
+            params: {
+              connection: {
+                description: 'Which connection',
+                options: elsewhere.map((c) => ({ value: c.id, description: `${c.name}${c.account ? ` (${c.account})` : ''}, ${whereItIs(c, everywhere).toLowerCase()}` })),
+              },
+            },
+            canUndo: true,
+            run: async ({ connection }: Record<string, string>) => {
+              const c = elsewhere.find((x) => x.id === connection)
+              if (!c || !here) throw new Error('There’s no connection like that on another screen.')
+              const r = await window.mine.connections.attach(c.id, here)
               if (!r.ok) throw new Error(r.error)
-              return { say: `Disconnected ${c.name}` }
+              return { say: `${c.name} is on ${scope.names[here] ?? 'this screen'} now`, undo: () => void window.mine.connections.detach(c.id, here) }
             },
           } satisfies AppCommand,
         ]
@@ -1002,19 +1487,150 @@ export default function App() {
           {
             name: 'stop-syncing',
             title: 'Stop a sync',
-            description: 'Stop one of the syncs that pulls data from a connected tool, and take what it brought in out of the widgets. The tool stays connected.',
+            description:
+              'Stop one of the syncs that pulls data from a connected tool, after the person says yes to it, and take what it brought in out of the widgets. The tool stays connected.',
             examples: ['stop syncing my GitHub issues', 'turn off the calendar sync', 'stop pulling Jira issues'],
             params: { source: { description: 'Which sync', options: conns.sources.map((s) => ({ value: s.id, description: s.title })) } },
             canUndo: false,
-            run: async ({ source }: Record<string, string>) => {
+            run: async ({ source }: Record<string, string>, _said: string, from?: RunFrom) => {
               const s = conns.sources.find((x) => x.id === source)
               if (!s) throw new Error('There’s no sync like that.')
+              const owner = conns.connections.find((x) => x.id === s.connection)?.name ?? 'The tool'
+              if (!(await sure(stopSyncAsk(s, owner), from))) return kept(s.title, from)
               const r = await window.mine.connections.removeSource(s.id)
               if (!r.ok) throw new Error(r.error)
               return { say: `Stopped ${s.title}` }
             },
           } satisfies AppCommand,
         ]
+      : []),
+    {
+      name: 'new-collection',
+      title: 'New collection',
+      description:
+        'Make a new collection: a set of the person’s screens, widgets, themes and connections that exports as one file and imports on another computer. Then show it.',
+      examples: ['make a new collection', 'start a collection called work', 'new collection', 'create a collection'],
+      params: { name: { description: 'What to call it (optional)', text: true } },
+      canUndo: false,
+      run: async ({ name }) => {
+        const c = await newCollection(name)
+        openCollections()
+        return { say: `Made ${c.name}` }
+      },
+    },
+    {
+      name: 'import-collection',
+      title: 'Import a collection',
+      description:
+        'Bring in a collection from a file the person picks: its screens, widgets, themes and connections. Widgets and syncs from it wait for their OK, and connections need them to sign in.',
+      examples: ['import a collection', 'open a collection file', 'bring in my setup from a file', 'load a collection'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        const r = await importCollection()
+        if (!r) return { say: 'Nothing imported', quiet: true }
+        return { say: `Imported ${r.collection.name}` }
+      },
+    },
+    ...(collections.length
+      ? ((): AppCommand[] => {
+          const which = { description: 'Which collection', options: collections.map((c) => ({ value: c.id, description: c.name })) }
+          const inside = collections.flatMap((c) => itemsOf(c, things)).filter((t, i, all) => all.findIndex((x) => x.kind === t.kind && x.id === t.id) === i)
+          return [
+            {
+              name: 'export-collection',
+              title: 'Export a collection',
+              description: 'Save one of the person’s collections as a single file, wherever they pick, to import on another computer or give to someone. No tokens or typed-in values go in it.',
+              examples: ['export my work collection', 'save this collection to a file', 'export the collection'],
+              params: { collection: which },
+              canUndo: false,
+              run: async ({ collection }: Record<string, string>) => {
+                const c = collectionOf(collection)
+                const path = await exportCollection(c)
+                return path ? { say: `Saved ${c.name} to ${path}` } : { say: 'Nothing saved', quiet: true }
+              },
+            } satisfies AppCommand,
+            {
+              name: 'rename-collection',
+              title: 'Rename a collection',
+              description: 'Give one of the person’s collections a new name.',
+              examples: ['rename the collection to Work', 'call my collection Mornings'],
+              params: { collection: which, name: { description: 'The new name', text: true, required: true } },
+              canUndo: true,
+              run: async ({ collection, name }: Record<string, string>) => {
+                const c = collectionOf(collection)
+                if (!name?.trim()) throw new Error('Say what to call it.')
+                const r = await window.mine.collections.rename(c.id, name)
+                if (!r.ok) throw new Error(r.error)
+                return { say: `Renamed ${c.name} to ${name.trim()}`, undo: () => void window.mine.collections.rename(c.id, c.name) }
+              },
+            } satisfies AppCommand,
+            {
+              name: 'add-to-collection',
+              title: 'Add to a collection',
+              description: 'Put one of the person’s screens, widgets, themes or connections in a collection, so it goes with it when it’s exported.',
+              examples: ['add this screen to my work collection', 'put the jira connection in the collection', 'add my theme to the collection'],
+              params: {
+                collection: which,
+                thing: { description: 'What to add', options: things.map((t) => ({ value: `${t.kind}:${t.id}`, description: `${t.name} (${t.kind})` })) },
+              },
+              canUndo: true,
+              run: async ({ collection, thing }: Record<string, string>) => {
+                const c = collectionOf(collection)
+                const t = thingOf(thing)
+                const r = await window.mine.collections.add(c.id, [{ kind: t.kind, id: t.id }])
+                if (!r.ok) throw new Error(r.error)
+                return { say: `Added ${t.name} to ${c.name}`, undo: () => void window.mine.collections.drop(c.id, { kind: t.kind, id: t.id }) }
+              },
+            } satisfies AppCommand,
+            ...(inside.length
+              ? [
+                  {
+                    name: 'remove-from-collection',
+                    title: 'Take something out of a collection',
+                    description: 'Take a screen, widget, theme or connection out of one of the person’s collections. The thing itself stays.',
+                    examples: ['take the theme out of the collection', 'remove this screen from my work collection'],
+                    params: {
+                      collection: which,
+                      thing: { description: 'What to take out', options: inside.map((t) => ({ value: `${t.kind}:${t.id}`, description: `${t.name} (${t.kind})` })) },
+                    },
+                    canUndo: true,
+                    run: async ({ collection, thing }: Record<string, string>) => {
+                      const c = collectionOf(collection)
+                      const t = thingOf(thing)
+                      const r = await window.mine.collections.drop(c.id, { kind: t.kind, id: t.id })
+                      if (!r.ok) throw new Error(r.error)
+                      return { say: `Took ${t.name} out of ${c.name}`, undo: () => void window.mine.collections.add(c.id, [{ kind: t.kind, id: t.id }]) }
+                    },
+                  } satisfies AppCommand,
+                ]
+              : []),
+            {
+              name: 'delete-collection',
+              title: 'Delete a collection',
+              description:
+                'Delete one of the person’s collections, after they say yes to it. They choose whether everything in it (screens, their widgets, themes, connections) is deleted too, or stays.',
+              examples: ['delete my work collection', 'delete the collection and everything in it', 'get rid of that collection'],
+              params: {
+                collection: which,
+                contents: {
+                  description: 'What happens to what’s in it (the person confirms)',
+                  options: [
+                    { value: 'keep', description: 'It stays; only the collection goes' },
+                    { value: 'everything', description: 'Delete everything in it too' },
+                  ],
+                },
+              },
+              canUndo: false,
+              run: async ({ collection, contents }: Record<string, string>, _said: string, from?: RunFrom) => {
+                const c = collectionOf(collection)
+                const r = await deleteCollection(c, from, contents === 'everything')
+                if (!r) return kept(c.name, from)
+                return { say: r.all ? `Deleted ${c.name} and everything in it` : `Deleted ${c.name}` }
+              },
+            } satisfies AppCommand,
+          ]
+        })()
       : []),
     {
       name: 'open-marketplace',
@@ -1029,6 +1645,7 @@ export default function App() {
             { value: 'widgets', description: 'Widgets: cards to put on a screen' },
             { value: 'themes', description: 'Themes: whole looks for mine, colours and fonts' },
             { value: 'connections', description: 'Connections: the tools the person uses, to join to mine' },
+            { value: 'collections', description: 'Collections: the person’s sets of screens, widgets, themes and connections, to export and import' },
           ],
         },
         show: {
@@ -1043,7 +1660,7 @@ export default function App() {
       canUndo: false,
       run: ({ show, what }) => {
         setMarket(show === 'native' || show === 'yours' ? show : 'all')
-        setMarketKind(what === 'themes' ? 'themes' : what === 'connections' ? 'connections' : 'widgets')
+        setMarketKind(what === 'themes' || what === 'connections' || what === 'collections' ? what : 'widgets')
         showStage({ kind: 'market' })
         return { quiet: true }
       },
@@ -1080,13 +1697,15 @@ export default function App() {
             {
               name: 'remove-from-screen',
               title: 'Take a widget off the screen',
-              description: `Take a widget off the ${s.name} screen. Its data stays.`,
+              description: `Take a widget off the ${s.name} screen, after the person says yes to it. Its data stays.`,
               examples: ['take the clock off', 'remove the notes from this screen', 'get rid of that widget'],
               params: { item: { description: 'Which widget on the screen', options: items } } as AppCommand['params'],
               canUndo: true,
-              run: ({ item }: Record<string, string>) => {
-                const r = removeFromScreen(s.id, item)
-                if (!r) throw new Error('That widget isn’t on this screen.')
+              run: async ({ item }: Record<string, string>, _said: string, from?: RunFrom) => {
+                const it = s.items.find((i) => i.id === item)
+                if (!it) throw new Error('That widget isn’t on this screen.')
+                const r = await takeOff(s.id, item, from)
+                if (!r) return kept(widgetById(it.widget)?.title ?? 'the widget', from)
                 return { say: `Took ${r.title} off ${s.name}`, undo: r.undo }
               },
             } satisfies AppCommand,
@@ -1149,7 +1768,7 @@ export default function App() {
     {
       name: 'forget-allowed',
       title: 'Forget what’s always allowed',
-      description: 'Forget what the person always allowed agents to do, so they ask again. In the current folder, or everywhere.',
+      description: 'Forget what the person always allowed agents to do, after they say yes to it, so agents ask again. In the current folder, or everywhere.',
       examples: ['forget what I always allowed', 'make the agent ask again', 'reset permissions'],
       params: {
         where: {
@@ -1161,8 +1780,9 @@ export default function App() {
         },
       },
       canUndo: false,
-      run: async ({ where }) => {
-        const left = await window.mine.permissions.forget(where === 'everywhere' ? undefined : settings?.workdir)
+      run: async ({ where }, _said, from) => {
+        const left = await forgetAllowed(where === 'everywhere' ? undefined : settings?.workdir, from)
+        if (!left) return kept('what you’ve allowed', from)
         return { say: where === 'everywhere' ? 'Agents will ask again for everything.' : `Agents will ask again in this folder. ${left.length} kept elsewhere.` }
       },
     },
@@ -1292,8 +1912,9 @@ export default function App() {
       ask: (text) => void routeRef.current(text, 'text'),
       openExplorer: (root, file) => setExplorer({ root, file }),
       addToScreen: (widget, props) => addRef.current(widget, props),
+      screen: here,
     }),
-    [commands, widgets],
+    [commands, widgets, here],
   )
 
   useEffect(() => {
@@ -1311,11 +1932,57 @@ export default function App() {
     setDraft('')
   }
 
+  /** The text box in front of the person now: the window's, or the full conversation's. */
+  const focusTextBox = () => setTimeout(() => (chatRef.current === 'full' ? inputRef : dockInputRef).current?.focus(), 60)
+  /** Bring the conversation up (as the window, if it's the orb) and put the cursor in it. */
+  const typeToMine = () => {
+    if (chatRef.current === 'button') setChat('window')
+    focusTextBox()
+  }
+  const openLatest = async () => {
+    const last = recent.find((c) => c.id !== convo.id)
+    if (!last) return say('There’s no other conversation yet.')
+    if (convo.running) return say('The agent is working. Stop it or let it finish first.')
+    if (!(await openConversation(last.id))) return say('That conversation couldn’t be opened.')
+    typeToMine()
+  }
+  const shortcutRef = useRef((_hit: ShortcutId | number) => {})
+  shortcutRef.current = (hit) => {
+    if (typeof hit === 'number') return screens[hit - 1] && openScreen(screens[hit - 1].id)
+    const c = chatRef.current
+    const acts: Record<ShortcutId, () => unknown> = {
+      'new-conversation': () => (convo.reset(), typeToMine()),
+      'latest-conversation': () => void openLatest(),
+      'past-conversations': () => setHistoryOpen(true),
+      type: typeToMine,
+      'toggle-conversation': () => {
+        setChat(c === 'full' ? docked.current : c === 'button' ? 'window' : 'button')
+        if (c === 'button') focusTextBox()
+      },
+      'full-conversation': () => {
+        setChat(c === 'full' ? (docked.current === 'button' ? 'window' : docked.current) : 'full')
+        focusTextBox()
+      },
+      back: () => navRef.current.back(),
+      forward: () => navRef.current.forward(),
+      'new-screen': () => openScreen(screensApi.create().id),
+      marketplace: () => showStage({ kind: 'market' }),
+      settings: () => openSettingsRef.current(),
+      shortcuts: () => openSettingsRef.current('shortcuts'),
+      'choose-folder': () => void window.mine.settings.pickWorkdir().then(setSettings),
+      explorer: () => settings && setExplorer({ root: settings.workdir }),
+    }
+    if (!inAppRef.current && hit !== 'settings' && hit !== 'shortcuts') return
+    acts[hit]()
+  }
+
   // Space talks, Esc stops (listening first, then whatever's running, from
   // anywhere, even mid-typing), and any letter typed while on the mic slides
   // over to the text box and keeps going.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // a question about deleting something has the keys to itself
+      if (confirmShowing()) return
       // a menu or popover closing on Esc has already used it
       if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
         if (speech.mic === 'listening') {
@@ -1325,22 +1992,23 @@ export default function App() {
           e.preventDefault()
           convo.stop()
           say('Stopped.')
+        } else if (inAppRef.current && !explorerOpen.current) {
+          // nothing to stop: the conversation steps down, full screen to window to the orb
+          const c = chatRef.current
+          if (c === 'button') return
+          e.preventDefault()
+          setChat(c === 'full' ? 'window' : 'button')
+          if (c === 'full') setTimeout(() => dockInputRef.current?.focus(), 60)
+          else (document.activeElement as HTMLElement | null)?.blur()
         }
         return
       }
       if (!harness || setup || explorerOpen.current) return
-      // Ctrl+, opens settings
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+      // the shortcuts in lib/shortcuts.ts, which Settings lists too
+      const hit = shortcutOf(e)
+      if (hit !== null && !e.isComposing) {
         e.preventDefault()
-        openSettingsRef.current()
-        return
-      }
-      // Ctrl+J: the conversation steps aside for the screen, and comes back
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
-        e.preventDefault()
-        const c = chatRef.current
-        setChat(c === 'full' ? docked.current : c === 'button' ? 'window' : 'button')
-        if (c === 'button') setTimeout(() => dockInputRef.current?.focus(), 60)
+        shortcutRef.current(hit)
         return
       }
       if (typingInto(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
@@ -1375,6 +2043,8 @@ export default function App() {
   const ready = harnesses !== null && settings !== null
   const empty = convo.turns.length === 0
   const inApp = ready && !!harness && !setup && screensApi.screens !== null
+  const inAppRef = useRef(inApp)
+  inAppRef.current = inApp
   const full = chat === 'full' || !inApp
   const firstSaid = convo.turns.find((t) => t.kind === 'user')
   const chatTitle = firstSaid?.kind === 'user' ? firstSaid.text.replace(/\s+/g, ' ').trim() : 'Conversation'
@@ -1382,8 +2052,31 @@ export default function App() {
 
   // what sits behind the conversation: a screen, the marketplace, or a way to start
   const backTo = screens.find((s) => s.id === lastScreen.current) ?? screens[0]
+  const editingScreen = stage?.kind === 'screen-settings' ? screens.find((s) => s.id === stage.id) : undefined
   const stageView =
-    stage?.kind === 'settings' && settings ? (
+    editingScreen && settings ? (
+      <ScreenSettings
+        screen={editingScreen}
+        themes={themes}
+        workdir={settings.workdir}
+        onBack={() => openScreen(editingScreen.id)}
+        onRename={(name) => screensApi.rename(editingScreen.id, name)}
+        onChooseFolder={() => void chooseScreenFolder(editingScreen)}
+        onFolder={(folder) => void setScreenFolder(editingScreen, folder)}
+        onTheme={(theme) => void setScreenTheme(editingScreen, theme)}
+        connections={conns?.connections ?? []}
+        elsewhere={elsewhere}
+        names={scope.names}
+        onAddConnection={(c) => void window.mine.connections.attach(c.id, editingScreen.id).then((r) => r.ok && say(`${c.name} is on ${editingScreen.name} now.`))}
+        onRemoveConnection={(c) => void takeToolOff(c, scope)}
+        onConnect={() => {
+          setMarketKind('connections')
+          showStage({ kind: 'market' })
+        }}
+        onDelete={() => void deleteScreen(editingScreen.id).then((r) => r && say(`Deleted ${r.s.name}.`))}
+      />
+    ) : stage?.kind === 'settings' && settings ? (
+      <ScopeContext.Provider value={everywhere}>
       <SettingsPage
         at={settingsAt}
         backTo={backTo?.name ?? null}
@@ -1411,7 +2104,7 @@ export default function App() {
           showStage({ kind: 'market' })
         }}
         onResetLook={() => void window.mine.theme.reset()}
-        connections={conns}
+        connections={allConns}
         onConnect={() => {
           setMarketKind('connections')
           showStage({ kind: 'market' })
@@ -1423,7 +2116,7 @@ export default function App() {
         }}
         rules={rules}
         onStopAllowAll={() => void stopAllowingAll()}
-        onForget={async (folder) => setRules(await window.mine.permissions.forget(folder))}
+        onForget={(folder) => void forgetAllowed(folder)}
         update={update}
         autoUpdate={settings.autoUpdate !== false}
         onAutoUpdate={(on) => void setAndKeep({ autoUpdate: on })}
@@ -1431,6 +2124,7 @@ export default function App() {
         onInstallUpdate={() => void window.mine.updates.install()}
         onDownloadUpdate={() => void window.mine.updates.openRelease()}
       />
+      </ScopeContext.Provider>
     ) : stage?.kind === 'setup' ? (
       <ScreenStart
         name={backTo?.name ?? 'your screen'}
@@ -1469,10 +2163,36 @@ export default function App() {
               const r = await window.mine.themes.saveCurrent()
               say(r.error ? r.error : 'Saved to your themes.')
             }}
-            onRemove={(t) => void window.mine.themes.remove(t.id)}
+            onRemove={(t) => void deleteTheme(t)}
           />
         }
-        connections={conns ? <ServiceShelf state={conns} /> : null}
+        connections={conns ? <ServiceShelf state={conns} elsewhere={elsewhere} /> : null}
+        collections={
+          <CollectionsShelf
+            collections={collections}
+            things={things}
+            notice={importNotice}
+            onNew={async () => {
+              try {
+                return (await newCollection()).id
+              } catch (err) {
+                say((err as Error).message)
+                return null
+              }
+            }}
+            onImport={() => void importCollection().catch((err: Error) => say(err.message))}
+            onRename={(c, name) => void window.mine.collections.rename(c.id, name)}
+            onToggle={(c, t, on) => void (on ? window.mine.collections.add(c.id, [{ kind: t.kind, id: t.id }]) : window.mine.collections.drop(c.id, { kind: t.kind, id: t.id }))}
+            onExport={(c) =>
+              void exportCollection(c).then(
+                (path) => path && say(`Saved ${c.name} to ${path}`),
+                (err: Error) => say(err.message),
+              )
+            }
+            onDelete={(c) => void deleteCollection(c).then((r) => r && say(r.all ? `Deleted ${c.name} and everything in it.` : `Deleted ${c.name}.`))}
+            onOpen={(t) => t.kind === 'screen' && openScreen(t.id)}
+          />
+        }
         onAdd={(widget, screen) => {
           try {
             return addToScreen(widget, screen).screen.id
@@ -1488,7 +2208,7 @@ export default function App() {
         key={currentScreen.id}
         screen={currentScreen}
         onItems={(items) => screensApi.setItems(currentScreen.id, items)}
-        onRemoveItem={(id) => void removeFromScreen(currentScreen.id, id)}
+        onRemoveItem={(id) => void takeOff(currentScreen.id, id)}
         onBrowse={() => showStage({ kind: 'market' })}
         notice={conns && !later ? <SetupNotice state={conns} onOpen={openTools} onLater={() => setLater(true)} /> : null}
         intro={
@@ -1540,8 +2260,10 @@ export default function App() {
 
   return (
     <AbilitiesContext.Provider value={abilities}>
+      <ScopeContext.Provider value={scope}>
       <div className="flex h-full flex-col">
         <ThemeToast />
+        <ConfirmHost />
         {explorer && (
           <Explorer ref={explorerRef} key={explorer.root + (explorer.file ?? '')} root={explorer.root} file={explorer.file} onClose={() => setExplorer(null)} />
         )}
@@ -1555,6 +2277,17 @@ export default function App() {
           settingsOpen={stage?.kind === 'settings' && !full}
           updateWaiting={updateWaiting}
           onReset={convo.reset}
+          nav={inApp ? { canBack: nav.canBack, canForward: nav.canForward, onBack: () => void nav.back(), onForward: () => void nav.forward() } : undefined}
+          folder={
+            inApp && settings ? (
+              <FolderBar
+                folder={settings.workdir}
+                onChoose={async () => setSettings(await window.mine.settings.pickWorkdir())}
+                onBrowse={() => setExplorer({ root: settings.workdir })}
+                onCopy={() => void window.mine.settings.copyWorkdir().then(() => say('Copied the folder path.'))}
+              />
+            ) : undefined
+          }
           screens={
             inApp ? (
               <ScreenSwitcher
@@ -1563,12 +2296,8 @@ export default function App() {
                 showing={!full}
                 onOpen={openScreen}
                 onCreate={() => openScreen(screensApi.create().id)}
-                onRename={screensApi.rename}
-                onDelete={(id) => {
-                  const s = screens.find((x) => x.id === id)
-                  screensApi.remove(id)
-                  if (s) say(`Deleted ${s.name}.`)
-                }}
+                onScreenSettings={openScreenSettings}
+                onDelete={(id) => void deleteScreen(id).then((r) => r && say(`Deleted ${r.s.name}.`))}
                 onMarket={() => showStage({ kind: 'market' })}
                 onSettings={() => openSettings()}
               />
@@ -1767,6 +2496,7 @@ export default function App() {
           </div>
         )}
       </div>
+      </ScopeContext.Provider>
     </AbilitiesContext.Provider>
   )
 }

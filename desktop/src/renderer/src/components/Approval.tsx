@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ShieldQuestion } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAbilities } from '@/lib/abilities'
+import { confirmFirst } from './ConfirmDialog'
 
 /**
  * Something an agent made, waiting for the person's OK. Nothing it contains
@@ -81,9 +82,19 @@ export function Approval({ item, name }: { item: 'command' | 'widget'; name: str
           size="sm"
           disabled={busy}
           className="h-8 rounded-full px-3 text-neutral"
-          onClick={() => act(() => (item === 'command' ? window.mine.commands.remove(name) : window.mine.widgets.remove(name)))}
+          onClick={async () => {
+            const what = widget?.title && widget.title !== name ? widget.title : name
+            const sure = await confirmFirst({
+              title: `Delete ${what}?`,
+              body: `Its files come off this computer. You’d need your agent to make the ${item} again.`,
+              yes: 'Delete',
+            })
+            if (!sure) return
+            await act(() => (item === 'command' ? window.mine.commands.remove(name) : window.mine.widgets.remove(name)))
+            if (item === 'widget') void window.mine.collections.forget({ kind: 'widget', id: name })
+          }}
         >
-          Remove
+          Delete
         </Button>
       </div>
     </section>

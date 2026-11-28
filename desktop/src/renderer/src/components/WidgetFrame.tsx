@@ -41,7 +41,7 @@ export function WidgetFrame({
   onNote?: (text: string) => void
   className?: string
 }) {
-  const { widgets, run, ask, addToScreen } = useAbilities()
+  const { widgets, run, ask, addToScreen, screen } = useAbilities()
   // older conversations refer to the person's widgets by folder name
   const w = widgets.find((x) => x.id === id) ?? widgets.find((x) => x.name === id && x.source === 'yours')
   const ref = useRef<HTMLIFrameElement>(null)
@@ -88,7 +88,7 @@ export function WidgetFrame({
             reply(true, r.value)
             // tell it, the way the real store's watcher would
             if (r.changed) setTimeout(() => post({ mine: 1, event: 'data', collection: r.changed }), 0)
-          } else reply(true, await window.mine.data.call(op, args))
+          } else reply(true, await window.mine.data.call(op, args, screen))
         } else if (m.method === 'run') {
           if (sample) {
             noteRef.current?.(`In a preview, “${String(args[0])}” doesn’t run.`)
@@ -123,7 +123,7 @@ export function WidgetFrame({
       offData()
       offTheme()
     }
-  }, [w, run, ask, sample, store, fill])
+  }, [w, run, ask, sample, store, fill, screen])
 
   if (!w) return <p className="p-3 text-sm text-muted-foreground">There’s no widget called {id} any more.</p>
   if (w.error)

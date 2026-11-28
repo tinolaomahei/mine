@@ -87,6 +87,8 @@
   --color-bloom-deep: var(--bloom-deep);
   --color-bloom-wash: var(--bloom-wash);
   --color-signal: var(--signal);
+  --color-ok: var(--ok);
+  --color-on-ok: var(--on-ok);
   --color-focus: var(--focus);
   --color-code-bg: var(--code-bg);
   --color-code-fg: var(--code-fg);
@@ -635,6 +637,28 @@ html[data-platform='darwin'] .titlebar {
 }
 ::view-transition-group(root) {
   animation-duration: 200ms;
+}
+
+/* button ⇄ window: nothing stretches. Both keep their real size, pinned to the
+   corner they share, and a rounded clip grows out of the orb into the window */
+:root[data-morph^='orb']::view-transition-group(mine-chat) {
+  overflow: clip;
+  border-radius: 1rem;
+  box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.35);
+  animation-duration: 320ms;
+}
+:root[data-morph^='orb']::view-transition-old(mine-chat),
+:root[data-morph^='orb']::view-transition-new(mine-chat) {
+  inset: auto 0 0 auto;
+  width: auto;
+  height: auto;
+}
+/* the orb gets out of the way quickly; the window stays until it's nearly the orb */
+:root[data-morph='orb-open']::view-transition-old(mine-chat) {
+  animation-duration: 140ms;
+}
+:root[data-morph='orb-close']::view-transition-old(mine-chat) {
+  animation-duration: 300ms;
 }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch } from 'node:fs'
-import { extname, join, relative, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { app, ipcMain, net, protocol, shell, type BrowserWindow } from 'electron'
 import { pathToFileURL } from 'node:url'
 import { googleFontsUrl, themeCss } from '@shared/theme'
+import type { PackedFile } from '@shared/collections'
 import { GRID, WIDGET_NAME, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
 import { approve, forget, hashOf, isApproved } from './approvals'
 import { themeState } from './theme'
@@ -295,11 +296,17 @@ function serve(req: Request) {
   const file = resolve(dir, '.' + path)
   if (!file.startsWith(dir + sep)) return respond('Not found', 'text/plain', 404)
   const type = TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream'
+  const missing = () => respond('Not found', 'text/plain', 404)
+  // a widget asking for a file it hasn't got (a logo it tries, say) is a plain 404, not an error in main
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return missing()
   try {
     if (extname(file).toLowerCase() === '.html') return respond(inject(readFileSync(file, 'utf8')), type)
-    return net.fetch(pathToFileURL(file).toString()).then(async (r) => respond(Buffer.from(await r.arrayBuffer()), type, r.status))
+    return net
+      .fetch(pathToFileURL(file).toString())
+      .then(async (r) => respond(Buffer.from(await r.arrayBuffer()), type, r.status))
+      .catch(missing)
   } catch {
-    return respond('Not found', 'text/plain', 404)
+    return missing()
   }
 }
 
@@ -314,6 +321,90 @@ export function removeWidget(name: string) {
   rmSync(join(widgetsDir(), name), { recursive: true, force: true })
   forget('widget', name)
   return reloadWidgets()
+}
+
+// --- collections: a widget's files, out and back in ----------------------------------
+
+const TEXT = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.md'])
+const SAFE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/
+
+type WidgetFile = { path: string; bytes: Buffer }
+
+function readFiles(dir: string): WidgetFile[] {
+  let total = 0
+  return filesOf(dir).map((f) => {
+    const bytes = readFileSync(f)
+    total += bytes.length
+    if (total > MAX_BYTES) throw new Error('Over 5 MB.')
+    return { path: relative(dir, f).split(sep).join('/'), bytes }
+  })
+}
+
+/** One of the person's widgets, every file, for a collection. */
+export function packWidget(name: string): PackedFile[] {
+  if (!WIDGET_NAME.test(name)) throw new Error('Not a widget name.')
+  return readFiles(join(widgetsDir(), name)).map(({ path, bytes }) =>
+    TEXT.has(extname(path).toLowerCase()) ? { path, text: bytes.toString('utf8') } : { path, base64: bytes.toString('base64') },
+  )
+}
+
+function fileFrom(raw: unknown): WidgetFile {
+  const f = (raw ?? {}) as Partial<PackedFile>
+  const path = String(f.path ?? '')
+  if (!SAFE_PATH.test(path) || path.split('/').some((p) => p === '.' || p === '..')) throw new Error(`“${path.slice(0, 80)}” isn’t a file name mine will write.`)
+  if (typeof f.text === 'string') return { path, bytes: Buffer.from(f.text, 'utf8') }
+  if (typeof f.base64 === 'string') return { path, bytes: Buffer.from(f.base64, 'base64') }
+  throw new Error(`${path} has nothing in it.`)
+}
+
+function checkFiles(raw: unknown): WidgetFile[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_FILES) throw new Error(`A widget has 1 to ${MAX_FILES} files.`)
+  const files = raw.map(fileFrom)
+  if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_BYTES) throw new Error('Over 5 MB.')
+  const paths = new Set(files.map((f) => f.path.toLowerCase()))
+  if (paths.size !== files.length) throw new Error('Two files have the same name.')
+  if (!paths.has('widget.json') || !paths.has('index.html')) throw new Error('It needs widget.json and index.html.')
+  return files
+}
+
+function sameFiles(dir: string, files: WidgetFile[]) {
+  try {
+    const have = readFiles(dir)
+    return have.length === files.length && files.every((f) => have.find((h) => h.path === f.path)?.bytes.equals(f.bytes))
+  } catch {
+    return false
+  }
+}
+
+function writeFolder(name: string, files: WidgetFile[]) {
+  const temp = join(widgetsDir(), `.import-${process.pid}-${Date.now()}`)
+  for (const f of files) {
+    const to = join(temp, ...f.path.split('/'))
+    mkdirSync(dirname(to), { recursive: true })
+    writeFileSync(to, f.bytes)
+  }
+  renameSync(temp, join(widgetsDir(), name))
+}
+
+/**
+ * A widget from a collection, written in as one of the person's. It isn't
+ * approved, so it won't run until they OK it. The same files already here are
+ * reused; a different widget with the same name gets a new name.
+ */
+export function unpackWidget(name: string, raw: unknown): { name: string; fresh: boolean } {
+  if (!WIDGET_NAME.test(name)) throw new Error('Not a widget name.')
+  const files = checkFiles(raw)
+  mkdirSync(widgetsDir(), { recursive: true })
+  for (let n = 1; n < 100; n++) {
+    const candidate = n === 1 ? name : `${name.slice(0, 44)}-${n}`
+    const dir = join(widgetsDir(), candidate)
+    if (!existsSync(dir)) {
+      writeFolder(candidate, files)
+      return { name: candidate, fresh: true }
+    }
+    if (sameFiles(dir, files)) return { name: candidate, fresh: false }
+  }
+  throw new Error(`There are too many widgets called ${name}.`)
 }
 
 export function wireWidgets(win: () => BrowserWindow | undefined) {

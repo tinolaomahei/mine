@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { confirmFirst } from './ConfirmDialog'
 
 const DAY = 86_400_000
 
@@ -57,7 +58,6 @@ export function History({
   const setOpen = (o: boolean) => (setOpenProp ?? setOpenState)(o)
   const [list, setList] = useState<ConversationSummary[] | null>(null)
   const [query, setQuery] = useState('')
-  const [confirm, setConfirm] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
   const onOpenChange = (o: boolean) => {
@@ -65,7 +65,6 @@ export function History({
   }
   // fresh list each time it opens, however it was opened
   useEffect(() => {
-    setConfirm(null)
     if (!open) return
     setQuery('')
     void window.mine.conversations.list().then(setList)
@@ -144,9 +143,8 @@ export function History({
                 <ul>
                   {items.map((c) => {
                     const here = c.id === current
-                    const asking = confirm === c.id
                     return (
-                      <li key={c.id} className="group relative" onMouseLeave={() => asking && setConfirm(null)}>
+                      <li key={c.id} className="group relative">
                         <button
                           type="button"
                           disabled={running && !here}
@@ -172,32 +170,25 @@ export function History({
                           </span>
                         </button>
 
-                        {asking ? (
-                          <button
-                            type="button"
-                            autoFocus
-                            onBlur={() => setConfirm(null)}
-                            onClick={async () => {
-                              setConfirm(null)
-                              await window.mine.conversations.remove(c.id)
-                              setList((l) => l?.filter((x) => x.id !== c.id) ?? l)
-                              onDelete(c.id)
-                            }}
-                            className="absolute top-1/2 right-1.5 h-7 -translate-y-1/2 rounded-full bg-signal/10 px-2.5 text-[0.75rem] font-semibold text-signal hover:bg-signal/15"
-                          >
-                            Delete
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={running && here}
-                            onClick={() => setConfirm(c.id)}
-                            aria-label={`Delete “${c.title}”`}
-                            className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-full text-neutral opacity-0 transition-opacity duration-100 group-hover:opacity-100 hover:bg-paper-3 hover:text-ink focus-visible:opacity-100 disabled:hidden"
-                          >
-                            <X className="size-3.5" strokeWidth={2.25} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={running && here}
+                          onClick={async () => {
+                            const sure = await confirmFirst({
+                              title: `Delete “${c.title}”?`,
+                              body: 'The whole conversation goes, what you said and what the agent said. You can’t undo this.',
+                              yes: 'Delete',
+                            })
+                            if (!sure) return
+                            await window.mine.conversations.remove(c.id)
+                            setList((l) => l?.filter((x) => x.id !== c.id) ?? l)
+                            onDelete(c.id)
+                          }}
+                          aria-label={`Delete “${c.title}”`}
+                          className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-full text-neutral opacity-0 transition-opacity duration-100 group-hover:opacity-100 hover:bg-paper-3 hover:text-ink focus-visible:opacity-100 disabled:hidden"
+                        >
+                          <X className="size-3.5" strokeWidth={2.25} />
+                        </button>
                       </li>
                     )
                   })}

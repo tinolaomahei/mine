@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 import { Check, Mic, Plus, X } from 'lucide-react'
 import { googleFontsUrl, TOKEN_NAMES, TOKENS, type Palette, type Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
@@ -64,7 +64,6 @@ function Mock({ t, mode }: { t: Theme; mode: 'light' | 'dark' }) {
 function ThemeCard({ info, current, onApply, onRemove }: { info: ThemeInfo; current: boolean; onApply: () => void; onRemove?: () => void }) {
   const t = themeOf(info)
   useFonts(t)
-  const [confirm, setConfirm] = useState(false)
   const swatches = (['background', 'surface', 'solid', 'accent', 'accent-strong', 'text'] as const).map((k) => t.light[k])
 
   return (
@@ -107,27 +106,16 @@ function ThemeCard({ info, current, onApply, onRemove }: { info: ThemeInfo; curr
               Apply
             </button>
           )}
-          {onRemove &&
-            (confirm ? (
-              <button
-                type="button"
-                autoFocus
-                onBlur={() => setConfirm(false)}
-                onClick={onRemove}
-                className="ml-auto h-7 rounded-full bg-signal/10 px-2.5 text-[0.75rem] font-semibold text-signal hover:bg-signal/15"
-              >
-                Remove
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirm(true)}
-                aria-label={`Remove ${info.name} from your themes`}
-                className="ml-auto grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
-              >
-                <X className="size-3.5" />
-              </button>
-            ))}
+          {onRemove && (
+            <button
+              type="button"
+              onClick={onRemove}
+              aria-label={`Delete ${info.name} from your themes`}
+              className="ml-auto grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </article>

@@ -8,6 +8,7 @@ import type { ConnectionsState } from './connections'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileListing, FilePreview, FileSaved } from './commands'
 import type { Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
+import type { Collection, CollectionItem, ImportResult } from './collections'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -119,6 +120,12 @@ export interface MineApi {
     get(): Promise<Settings>
     set(patch: Partial<Settings>): Promise<Settings>
     pickWorkdir(): Promise<Settings>
+    /** Puts the working folder's path on the clipboard and answers it. */
+    copyWorkdir(): Promise<string>
+    /** The folder picker on its own: answers a folder, or null, and changes nothing. */
+    pickFolder(from?: string): Promise<string | null>
+    /** Work in a folder, if it's still there. */
+    useWorkdir(folder: string): Promise<Answer<Settings>>
     onChange(cb: (s: Settings) => void): Unsubscribe
   }
   conversations: {
@@ -192,7 +199,15 @@ export interface MineApi {
     /** Each of mine's services' logos, by service id, as data URIs. */
     logos(): Promise<Record<string, string>>
     /** Put one of mine's services on the checklist; answers its connection id. */
-    add(service: string, way?: number): Promise<Answer<string>>
+    /** On a screen, a tool gets its own connection there, with its own sign-in. */
+    add(service: string, way?: number, screen?: string | null): Promise<Answer<string>>
+    /** Use a connection on another screen too. */
+    attach(id: string, screen: string): Promise<Answer>
+    /** Take a connection off one screen; it stays on the others. */
+    detach(id: string, screen: string): Promise<Answer>
+    forgetScreen(screen: string): Promise<Answer>
+    /** The screen in view: agents use its connections. */
+    showing(screen: string | null): Promise<void>
     useWay(id: string, way: number): Promise<Answer>
     remove(id: string): Promise<Answer>
     setField(id: string, key: string, value: string): Promise<Answer>
@@ -208,6 +223,24 @@ export interface MineApi {
     sync(connection?: string): Promise<Answer<number>>
     /** Open a link in the browser, if it's to one of the person's services. */
     open(url: string): Promise<boolean>
+  }
+  /** Sets of the person's things that move as one file. Each call answers { ok, value } or { ok: false, error }. */
+  collections: {
+    list(): Promise<Collection[]>
+    create(name: string, items?: CollectionItem[]): Promise<Answer<Collection>>
+    rename(id: string, name: string): Promise<Answer<Collection[]>>
+    add(id: string, items: CollectionItem[]): Promise<Answer<Collection[]>>
+    /** Take one thing out of a collection. The thing itself stays. */
+    drop(id: string, item: CollectionItem): Promise<Answer<Collection[]>>
+    /** Delete the collection. What's in it stays unless the window deletes that too. */
+    remove(id: string): Promise<Answer<Collection[]>>
+    /** Something was deleted: take it out of every collection. */
+    forget(item: CollectionItem): Promise<Answer<Collection[]>>
+    /** Save it as a file, where the person picks. The path, or null if they cancelled. */
+    exportTo(id: string, screens: Screen[]): Promise<Answer<string | null>>
+    /** Bring one in from a file the person picks. null if they cancelled. */
+    importFrom(): Promise<Answer<ImportResult | null>>
+    onChange(cb: (c: Collection[]) => void): Unsubscribe
   }
   screens: {
     list(): Promise<Screen[]>
@@ -227,7 +260,8 @@ export interface MineApi {
   /** Keys mine takes over from the default menu (Ctrl+W closes a tab, not the window, in the explorer). */
   onShortcut(cb: (name: 'close-tab') => void): Unsubscribe
   data: {
-    call(method: 'collections' | 'list' | 'get' | 'put' | 'patch' | 'remove', args: unknown[]): Promise<unknown>
+    /** With a screen, what other screens' connections synced stays out of it. */
+    call(method: 'collections' | 'list' | 'get' | 'put' | 'patch' | 'remove', args: unknown[], screen?: string | null): Promise<unknown>
     onChange(cb: (collection: string) => void): Unsubscribe
   }
   decisions: {

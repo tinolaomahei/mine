@@ -1,7 +1,9 @@
-import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Maximize2, Mic, Minus, Square, X } from 'lucide-react'
 import type { Turn } from '@/lib/useConversation'
 import type { MicLook } from '@/lib/useSpeech'
+import { calm, morphOrb, ORB } from '@/lib/orbMorph'
+import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
 // The conversation when a screen is showing: either a small window in the
@@ -161,6 +163,64 @@ export function ChatDock({
   composer: ReactNode
 }) {
   const peek = peekOf(turns, harness)
+  // what's drawn: the window stays while it shrinks back into the orb
+  const [face, setFace] = useState<DockState>(state)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const boxRef = useRef<HTMLElement>(null)
+  const skinRef = useRef<HTMLDivElement>(null)
+  const markRef = useRef<SVGSVGElement>(null)
+  const anims = useRef<Animation[]>([])
+  const opening = useRef(false)
+  const parts = () => {
+    const [shell, box, skin, mark] = [shellRef.current, boxRef.current, skinRef.current, markRef.current]
+    return shell && box && skin && mark ? { shell, box, skin, mark } : null
+  }
+  const stop = () => {
+    anims.current.forEach((a) => a.cancel())
+    anims.current = []
+  }
+
+  useEffect(() => {
+    if (state === 'window') {
+      stop()
+      if (face === 'button') {
+        opening.current = !calm()
+        setFace('window')
+      }
+      return
+    }
+    if (face !== 'window') return
+    const p = parts()
+    if (!p || calm()) return setFace('button')
+    stop()
+    const run = morphOrb(p, 'close')
+    anims.current = run
+    Promise.all(run.map((a) => a.finished)).then(
+      () => {
+        anims.current = []
+        setFace('button')
+      },
+      () => {},
+    )
+  }, [state])
+
+  useLayoutEffect(() => {
+    if (face !== 'window' || !opening.current) return
+    opening.current = false
+    const p = parts()
+    if (!p) return
+    const run = morphOrb(p, 'open')
+    anims.current = run
+    // once it's open, it's just the window again: no clip, its own shadow
+    Promise.all(run.map((a) => a.finished)).then(
+      () => {
+        run.forEach((a) => a.cancel())
+        if (anims.current === run) anims.current = []
+      },
+      () => {},
+    )
+  }, [face])
+
   const [shown, setShown] = useState<string | null>(null)
   const [unread, setUnread] = useState(false)
   const seen = useRef(peek?.key)
@@ -184,7 +244,7 @@ export function ChatDock({
     return () => clearTimeout(t)
   }, [shown, running])
 
-  if (state === 'button') {
+  if (face === 'button') {
     const bubble = flash ?? (shown && peek ? peek.text : null)
     const listening = mic === 'listening'
     return (
@@ -216,8 +276,8 @@ export function ChatDock({
           <button
             type="button"
             onClick={() => onState('window')}
-            aria-label={`Open the conversation${unread ? ', something new' : ''} (Ctrl+J)`}
-            title="Conversation (Ctrl+J)"
+            aria-label={`Open the conversation${unread ? ', something new' : ''} (${keysFor('toggle-conversation')})`}
+            title={`Conversation (${keysFor('toggle-conversation')})`}
             className="relative grid size-14 place-items-center rounded-full bg-solid text-bloom transition-[background-color,transform] duration-150 hover:bg-solid-hover active:scale-95"
           >
             <svg viewBox="0 0 32 32" className="size-7" aria-hidden="true">
@@ -232,47 +292,61 @@ export function ChatDock({
   }
 
   return (
-    <section
-      aria-label="Conversation"
-      className="dock-window fixed right-4 bottom-4 z-40 flex flex-col overflow-hidden rounded-2xl border border-rule bg-paper shadow-[0_24px_60px_-24px_rgb(0_0_0/0.35)]"
-      style={{
-        width: 'min(27rem, calc(100vw - 2rem))',
-        height: 'min(40rem, calc(100vh - var(--titlebar) - 2rem))',
-        viewTransitionName: 'mine-chat',
-      }}
-    >
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-rule/70 pr-1.5 pl-4">
-        <span className={cn('size-1.5 shrink-0 rounded-full bg-bloom-deep', running && 'animate-pulse')} aria-hidden="true" />
-        <p className="min-w-0 flex-1 truncate text-[0.875rem] font-semibold">{title}</p>
-        <button
-          type="button"
-          onClick={onFull}
-          aria-label="Make the conversation full screen"
-          title="Full screen"
-          className="grid size-8 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+    <div ref={shellRef} className="fixed right-4 bottom-4 z-40">
+      <section
+        ref={boxRef}
+        aria-label="Conversation"
+        className="dock-window relative flex flex-col overflow-hidden rounded-2xl border border-rule bg-paper shadow-[0_24px_60px_-24px_rgb(0_0_0/0.35)]"
+        style={{
+          width: 'min(27rem, calc(100vw - 2rem))',
+          height: 'min(40rem, calc(100vh - var(--titlebar) - 2rem))',
+          viewTransitionName: 'mine-chat',
+        }}
+      >
+        <header className="flex h-11 shrink-0 items-center gap-2 border-b border-rule/70 pr-1.5 pl-4">
+          <span className={cn('size-1.5 shrink-0 rounded-full bg-bloom-deep', running && 'animate-pulse')} aria-hidden="true" />
+          <p className="min-w-0 flex-1 truncate text-[0.875rem] font-semibold">{title}</p>
+          <button
+            type="button"
+            onClick={onFull}
+            aria-label="Make the conversation full screen"
+            title="Full screen"
+            className="grid size-8 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+          >
+            <Maximize2 className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onState('button')}
+            aria-label={`Minimise the conversation (${keysFor('toggle-conversation')})`}
+            title={`Minimise (${keysFor('toggle-conversation')})`}
+            className="grid size-8 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+          >
+            <Minus className="size-4" />
+          </button>
+        </header>
+        {turns.length ? (
+          conversation
+        ) : (
+          <div className="grid flex-1 place-items-center px-8 text-center">
+            <p className="font-serif text-[1.0625rem] text-muted-foreground">
+              Say what you want, or type it. {harness} is here while you work on your screen.
+            </p>
+          </div>
+        )}
+        {composer}
+        <div ref={skinRef} aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 bg-solid opacity-0" />
+        <svg
+          ref={markRef}
+          viewBox="0 0 32 32"
+          aria-hidden="true"
+          className="pointer-events-none absolute z-10 size-7 text-bloom opacity-0"
+          style={{ right: ORB.inset + 14 - 1, bottom: ORB.inset + 14 - 1 }}
         >
-          <Maximize2 className="size-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onState('button')}
-          aria-label="Minimise the conversation (Ctrl+J)"
-          title="Minimise (Ctrl+J)"
-          className="grid size-8 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
-        >
-          <Minus className="size-4" />
-        </button>
-      </header>
-      {turns.length ? (
-        conversation
-      ) : (
-        <div className="grid flex-1 place-items-center px-8 text-center">
-          <p className="font-serif text-[1.0625rem] text-muted-foreground">
-            Say what you want, or type it. {harness} is here while you work on your screen.
-          </p>
-        </div>
-      )}
-      {composer}
-    </section>
+          <circle cx="16" cy="16" r="9.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+          <circle cx="16" cy="16" r="5" fill="currentColor" />
+        </svg>
+      </section>
+    </div>
   )
 }

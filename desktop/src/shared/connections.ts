@@ -131,6 +131,10 @@ export type Connection = {
   /** Steps the person ticked off. */
   done: string[]
   opens?: string[]
+  /** Its logo, as a small data: image, for one that isn't in mine's catalogue (those ship their own). */
+  logo?: string
+  /** The screens it's on. Elsewhere, it and what it syncs don't show. */
+  screens: string[]
   by: 'agent' | 'person'
   createdAt: number
   connectedAt?: number
@@ -151,6 +155,8 @@ export type Pick = {
   fields?: Record<string, string>
 }
 
+export type SourceAuthor = 'agent' | 'person' | 'import'
+
 /** Pulls data from a connection into a collection, every so often. The person approves each one. */
 export type SourceDef = {
   id: string
@@ -167,7 +173,8 @@ export type SourceDef = {
 
 export type SourceInfo = SourceDef & {
   approved: boolean
-  by: 'agent' | 'person'
+  /** import: it came in with a collection, so it waits for the person like an agent's. */
+  by: SourceAuthor
   /** For MCP tools: whether the server says the tool only reads. null when it doesn't say. */
   readOnly?: boolean | null
   lastRun?: number
