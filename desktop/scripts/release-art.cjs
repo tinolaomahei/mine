@@ -16,7 +16,8 @@ const CY = 330
 const version = process.argv.find((a) => /^\d+\.\d+\.\d+$/.test(a))
 if (!version) throw new Error('Pass a version, like 0.1.0')
 const [major, minor] = version.split('.').map(Number)
-const tree = JSON.parse(readFileSync(join(ROOT, 'releases', 'trees.json'), 'utf8'))[String(major)]
+const trees = JSON.parse(readFileSync(join(ROOT, 'releases', 'trees.json'), 'utf8'))
+const tree = trees[String(major)]
 if (!tree) throw new Error(`releases/trees.json has no tree for major version ${major}`)
 
 function seeded(text) {
@@ -60,9 +61,11 @@ const emblem = (EMBLEMS[tree.emblem] ?? (() => `<circle cx="${CX}" cy="${CY}" r=
 
 const FIRST = 92
 const STEP = 42
-const majors = Array.from({ length: major + 1 }, (_, i) => FIRST + i * STEP)
-const growth = Array.from({ length: minor }, (_, i) => majors[major] - STEP + ((i + 1) * STEP) / (minor + 1)).filter((r) => r > 60)
-const faint = Array.from({ length: 16 }, (_, i) => majors[major] + (i + 1) * STEP)
+const rings = Object.keys(trees).filter((k) => Number(k) <= major).length
+const majors = Array.from({ length: rings }, (_, i) => FIRST + i * STEP)
+const outer = majors[rings - 1]
+const growth = Array.from({ length: minor }, (_, i) => outer - STEP + ((i + 1) * STEP) / (minor + 1)).filter((r) => r > 60)
+const faint = Array.from({ length: 16 }, (_, i) => outer + (i + 1) * STEP)
 
 const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
   ${faint.map((r, i) => `<path d="${ring(r)}" fill="none" stroke="var(--faint)" stroke-width="2" opacity="${Math.max(0.18, 0.75 - i * 0.04).toFixed(2)}" />`).join('')}
@@ -103,9 +106,21 @@ app.whenReady().then(async () => {
   await win.loadFile(page)
   await win.webContents.executeJavaScript('document.fonts.ready.then(() => true)')
   await new Promise((r) => setTimeout(r, 300))
-  const image = await win.webContents.capturePage({ x: 0, y: 0, width: W * SCALE, height: H * SCALE })
+  // capturePage fails on some GPUs (UnknownVizError), so take the next frame the offscreen renderer paints.
+  const image = await new Promise((resolve) => {
+    const onPaint = (_event, _dirty, frame) => {
+      if (frame.getSize().width < W * SCALE) return win.webContents.invalidate()
+      win.webContents.off('paint', onPaint)
+      resolve(frame)
+    }
+    win.webContents.on('paint', onPaint)
+    win.webContents.invalidate()
+  })
   const out = join(ROOT, 'releases', `${version}.png`)
   writeFileSync(out, image.toPNG())
   console.log(`${out} (${image.getSize().width}x${image.getSize().height})`)
   app.quit()
+}).catch((error) => {
+  console.error(error)
+  app.exit(1)
 })
