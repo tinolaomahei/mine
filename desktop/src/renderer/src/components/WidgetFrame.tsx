@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LayoutDashboard, RotateCw } from 'lucide-react'
+import { LayoutDashboard, RotateCw, Wrench } from 'lucide-react'
 import type { WidgetMock, WidgetPlace } from '@shared/widgets'
 import { useAbilities } from '@/lib/abilities'
 import { mockStore } from '@/lib/mockStore'
@@ -41,7 +41,7 @@ export function WidgetFrame({
   onNote?: (text: string) => void
   className?: string
 }) {
-  const { widgets, run, ask, addToScreen, screen } = useAbilities()
+  const { widgets, run, ask, addToScreen, screen, widgetError, fixWidget } = useAbilities()
   // older conversations refer to the person's widgets by folder name
   const w = widgets.find((x) => x.id === id) ?? widgets.find((x) => x.name === id && x.source === 'yours')
   const ref = useRef<HTMLIFrameElement>(null)
@@ -52,6 +52,16 @@ export function WidgetFrame({
   const noteRef = useRef(onNote)
   noteRef.current = onNote
   const fill = place !== 'conversation'
+
+  // a changed widget needs approving again and then loads fresh, so an error from the old one no longer applies
+  useEffect(() => setError(null), [w?.id, w?.approved, reloadKey])
+  // tell the app, so the error can be handed to the agent (only the person's own widgets, never a preview's)
+  const reports = !sample && w?.source === 'yours'
+  useEffect(() => {
+    if (!reports || !w) return
+    widgetError(w.id, error)
+    return () => widgetError(w.id, null)
+  }, [reports, w?.id, error, widgetError])
 
   // previews: fetch the sample data once; each preview gets its own copy
   useEffect(() => {
@@ -126,10 +136,25 @@ export function WidgetFrame({
   }, [w, run, ask, sample, store, fill, screen])
 
   if (!w) return <p className="p-3 text-sm text-muted-foreground">There’s no widget called {id} any more.</p>
+  // a way to hand an error to the agent, beside the error itself
+  const fix = (problem: string) =>
+    !sample &&
+    w.source === 'yours' && (
+      <button
+        type="button"
+        onClick={() => fixWidget(w.id, problem)}
+        className="ml-2 inline-flex items-center gap-1 rounded-full border border-rule px-2 py-0.5 font-sans text-[11px] text-ink hover:bg-paper-2"
+      >
+        <Wrench className="size-3" aria-hidden="true" />
+        Ask the agent to fix it
+      </button>
+    )
+
   if (w.error)
     return (
       <p className="p-3 font-mono text-[11.5px] text-signal">
         Widget {w.title} is broken: {w.error}
+        {fix(w.error)}
       </p>
     )
   if (!w.approved)
@@ -167,7 +192,10 @@ export function WidgetFrame({
       <div className={cn('relative h-full', className)}>
         {iframe}
         {error && (
-          <p className="absolute inset-x-0 bottom-0 border-t border-rule/70 bg-surface px-3 py-1.5 font-mono text-[11px] text-signal">{error}</p>
+          <p className="absolute inset-x-0 bottom-0 border-t border-rule/70 bg-surface px-3 py-1.5 font-mono text-[11px] text-signal">
+            {error}
+            {fix(error)}
+          </p>
         )}
       </div>
     )
@@ -198,7 +226,12 @@ export function WidgetFrame({
         </button>
       </div>
       {iframe}
-      {error && <p className="border-t border-rule/70 px-3.5 py-2 font-mono text-[11px] text-signal">{error}</p>}
+      {error && (
+        <p className="border-t border-rule/70 px-3.5 py-2 font-mono text-[11px] text-signal">
+          {error}
+          {fix(error)}
+        </p>
+      )}
     </figure>
   )
 }

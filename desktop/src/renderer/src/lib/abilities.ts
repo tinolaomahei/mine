@@ -76,6 +76,10 @@ export type Abilities = {
   addToScreen: (widget: string, props?: Record<string, unknown>) => void
   /** The screen in use. Widgets see only the data its connections sync. */
   screen: string | null
+  /** A widget hit an error while running (null once it clears), so it can be handed to the agent. */
+  widgetError: (id: string, error: string | null) => void
+  /** Hand a broken widget and its error straight to the agent to fix. */
+  fixWidget: (id: string, error?: string) => void
 }
 
 export const AbilitiesContext = createContext<Abilities>({
@@ -86,6 +90,8 @@ export const AbilitiesContext = createContext<Abilities>({
   openExplorer: () => {},
   addToScreen: () => {},
   screen: null,
+  widgetError: () => {},
+  fixWidget: () => {},
 })
 
 export const useAbilities = () => useContext(AbilitiesContext)

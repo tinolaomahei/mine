@@ -165,6 +165,32 @@ export default function App() {
     const b = window.mine.widgets.onChange(setWidgets)
     return () => (a(), b())
   }, [])
+  // errors the person's widgets hit while running, by widget id, so they can go to the agent
+  const [widgetErrors, setWidgetErrors] = useState<Record<string, string>>({})
+  const widgetError = useCallback(
+    (id: string, error: string | null) =>
+      setWidgetErrors((e) => {
+        if ((e[id] ?? null) === error) return e
+        const next = { ...e }
+        if (error) next[id] = error
+        else delete next[id]
+        return next
+      }),
+    [],
+  )
+  // straight to the agent, past the decisions model (set once the conversation exists, below)
+  const toAgentRef = useRef((_text: string) => {})
+  const fixWidget = (id: string, error?: string) => {
+    const w = widgets.find((x) => x.id === id)
+    const problem = error ?? widgetErrors[id] ?? w?.error
+    if (!w || !problem) return false
+    toAgentRef.current(
+      `My “${w.title}” widget (${w.id}, in ${w.dir}) isn’t working. It shows this error:\n\n${problem}\n\nCan you work out why and fix it, then show it to me so I can approve the change.`,
+    )
+    return true
+  }
+  const fixWidgetRef = useRef(fixWidget)
+  fixWidgetRef.current = fixWidget
   // a command an agent made and that isn't approved yet gets a card in the conversation
   useEffect(() => {
     for (const p of commands?.pending ?? []) convo.askApproval('command', p.name)
@@ -1734,6 +1760,29 @@ export default function App() {
         return { quiet: true }
       },
     },
+    ...(widgets.some((w) => w.source === 'yours' && (w.error || widgetErrors[w.id]))
+      ? [
+          {
+            name: 'fix-widget',
+            title: 'Fix a broken widget',
+            description: 'Hand a widget that’s showing an error to the agent, with the error, so it can work out what’s wrong and fix it.',
+            examples: ['fix that widget', 'the widget’s broken, sort it out', 'get the agent to fix the error', 'why is that widget erroring'],
+            params: {
+              widget: {
+                description: 'Which widget',
+                options: widgets
+                  .filter((w) => w.source === 'yours' && (w.error || widgetErrors[w.id]))
+                  .map((w) => ({ value: w.id, description: `${w.title}: ${(widgetErrors[w.id] ?? w.error ?? '').slice(0, 120)}` })),
+              },
+            },
+            canUndo: false,
+            run: ({ widget }: Record<string, string>) => {
+              if (!fixWidget(widget)) throw new Error('That widget isn’t showing an error any more.')
+              return { say: 'Asked the agent to fix it.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(widgets.some((w) => w.approved && !w.error)
       ? [
           {
@@ -1949,6 +1998,11 @@ export default function App() {
   }
   const routeRef = useRef(route)
   routeRef.current = route
+  toAgentRef.current = (text) => {
+    if (convo.running) say('Got it. That’s next.')
+    window.mine.events.emit('message.sent', { via: 'text', to: 'agent' })
+    void convo.send(text, 'text')
+  }
   const speech = useSpeech(voiceRef, (text) => void route(text, 'voice'), !!settings?.handsFree)
   speechRef.current = speech
 
@@ -1987,8 +2041,10 @@ export default function App() {
       openExplorer: (root, file) => setExplorer({ root, file }),
       addToScreen: (widget, props) => addRef.current(widget, props),
       screen: here,
+      widgetError,
+      fixWidget: (id, error) => void fixWidgetRef.current(id, error),
     }),
-    [commands, widgets, here],
+    [commands, widgets, here, widgetError],
   )
 
   useEffect(() => {
