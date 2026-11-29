@@ -25,25 +25,36 @@ export type AppSpec = {
   /** The ui:// resource the page came from. */
   resource: string
   /**
-   * Sites the page says it needs (its _meta.ui.csp). mine keeps widgets
-   * offline, so these stay blocked; they're kept to tell the person.
+   * Sites the page says it needs (its _meta.ui.csp), as https origins. Every
+   * other widget is offline; an app may reach these and only these, because
+   * they're part of what the person approves.
    */
-  wants?: string[]
+  sites?: AppSites
 }
 
-/** The sites a resource's _meta.ui.csp asks for, as hosts. */
-export function domainsWanted(meta: unknown): string[] {
-  const csp = ((meta as { ui?: { csp?: Record<string, unknown> } } | undefined)?.ui?.csp ?? {}) as Record<string, unknown>
-  const all = ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'].flatMap((k) => (Array.isArray(csp[k]) ? (csp[k] as unknown[]).map(String) : []))
-  const host = (d: string) => {
-    try {
-      return new URL(d.includes('://') ? d : `https://${d}`).host
-    } catch {
-      return ''
-    }
-  }
-  return [...new Set(all.map(host).filter(Boolean))].slice(0, 20)
+/** resource: where scripts, styles, fonts, images and media load from. connect: what fetch and sockets may reach. */
+export type AppSites = { resource: string[]; connect: string[] }
+
+/** An https origin a content policy can name safely: https://host, https://*.host, an optional port. */
+const ORIGIN = /^https:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/
+
+function origins(list: unknown): string[] {
+  if (!Array.isArray(list)) return []
+  const out = list
+    .map((d) => String(d).trim().toLowerCase().replace(/\/+$/, ''))
+    .map((d) => (d.includes('://') ? d : `https://${d}`))
+    .filter((d) => ORIGIN.test(d))
+  return [...new Set(out)].slice(0, 20)
 }
+
+/** The sites a resource's _meta.ui.csp asks for. Frames and base addresses aren't offered, so those stay out. */
+export function sitesWanted(meta: unknown): AppSites {
+  const csp = ((meta as { ui?: { csp?: Record<string, unknown> } } | undefined)?.ui?.csp ?? {}) as Record<string, unknown>
+  return { resource: origins(csp.resourceDomains), connect: origins(csp.connectDomains) }
+}
+
+/** Every host an app reaches, for telling the person. */
+export const siteHosts = (s: AppSites | undefined) => [...new Set([...(s?.resource ?? []), ...(s?.connect ?? [])].map((o) => o.replace(/^https:\/\//, '')))]
 
 type ToolMeta = { _meta?: Record<string, unknown> }
 
@@ -73,8 +84,35 @@ export function readAppSpec(raw: unknown): AppSpec | null {
     tool: a.tool,
     args: a.args && typeof a.args === 'object' && !Array.isArray(a.args) ? (a.args as Record<string, unknown>) : {},
     resource: a.resource,
-    ...(Array.isArray(a.wants) && a.wants.length ? { wants: a.wants.map(String).slice(0, 20) } : {}),
+    ...(() => {
+      const s = (a.sites ?? {}) as Record<string, unknown>
+      const sites = { resource: origins(s.resource), connect: origins(s.connect) }
+      return sites.resource.length || sites.connect.length ? { sites } : {}
+    })(),
   }
+}
+
+/**
+ * The content policy for an app's page: mine's offline policy, opened only to
+ * the sites in its approved widget.json.
+ */
+export function appCsp(scheme: string, sites: AppSites | undefined) {
+  const r = (sites?.resource ?? []).join(' ')
+  const c = (sites?.connect ?? []).join(' ')
+  const with_ = (base: string, extra: string) => (extra ? `${base} ${extra}` : base)
+  return [
+    "default-src 'none'",
+    with_(`script-src 'unsafe-inline' ${scheme}:`, r),
+    with_(`style-src 'unsafe-inline' ${scheme}: https://fonts.googleapis.com`, r),
+    with_(`font-src ${scheme}: data: https://fonts.gstatic.com`, r),
+    with_(`img-src ${scheme}: data: blob:`, r),
+    with_(`media-src ${scheme}: data: blob:`, r),
+    c ? `connect-src ${c}` : "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join('; ')
 }
 
 /**

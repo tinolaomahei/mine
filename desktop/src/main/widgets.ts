@@ -4,13 +4,14 @@ import { app, ipcMain, net, protocol, shell, type BrowserWindow } from 'electron
 import { pathToFileURL } from 'node:url'
 import { googleFontsUrl, themeCss } from '@shared/theme'
 import type { PackedFile } from '@shared/collections'
-import { readAppSpec } from '@shared/mcp-apps'
+import { appCsp, readAppSpec } from '@shared/mcp-apps'
 import { GRID, WIDGET_NAME, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
 import { approve, forget, hashOf, isApproved } from './approvals'
 import { themeState } from './theme'
 
 // Widgets are served over mine-widget:// with a strict content policy: inline
-// code runs, nothing reaches the network. mine's own (native) widgets ship in
+// code runs, nothing reaches the network. The one exception is an MCP App,
+// which may reach the sites its approved widget.json names (see appCsp). mine's own (native) widgets ship in
 // resources/widgets and are served as <name>.native. The person's live in
 // userData/widgets/<name>/ and aren't served until they approve the folder's
 // exact contents.
@@ -268,20 +269,20 @@ const BRIDGE = `(() => {
 })()
 `
 
-const respond = (body: string | Buffer, type: string, status = 200) =>
-  new Response(typeof body === 'string' ? body : new Uint8Array(body), { status, headers: { 'content-type': type, 'content-security-policy': CSP, 'cache-control': 'no-store' } })
+const respond = (body: string | Buffer, type: string, status = 200, csp = CSP) =>
+  new Response(typeof body === 'string' ? body : new Uint8Array(body), { status, headers: { 'content-type': type, 'content-security-policy': csp, 'cache-control': 'no-store' } })
 
 function inject(html: string) {
   const head = `<meta charset="utf-8"><link id="mine-base" rel="stylesheet" href="${SCHEME}://_/base.css"><script src="${SCHEME}://_/bridge.js"></script>`
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + head) : head + html
 }
 
-/** Whether a folder holds an MCP App, read from its widget.json now. */
-function isApp(dir: string) {
+/** The MCP App a folder holds, if it is one, read from its widget.json now. */
+function appIn(dir: string) {
   try {
-    return !!readAppSpec(JSON.parse(readFileSync(join(dir, 'widget.json'), 'utf8')).app)
+    return readAppSpec(JSON.parse(readFileSync(join(dir, 'widget.json'), 'utf8')).app)
   } catch {
-    return false
+    return null
   }
 }
 
@@ -315,9 +316,11 @@ function serve(req: Request) {
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return missing()
   try {
     if (extname(file).toLowerCase() === '.html') {
-      // an MCP App brings its own bridge and takes mine's look from its host context
+      // an MCP App brings its own bridge and takes mine's look from its host context. It may
+      // reach the sites its approved widget.json names, and nothing else.
       const html = readFileSync(file, 'utf8')
-      return respond(!at.native && isApp(dir) ? html : inject(html), type)
+      const app = at.native ? null : appIn(dir)
+      return app ? respond(html, type, 200, appCsp(SCHEME, app.sites)) : respond(inject(html), type)
     }
     return net
       .fetch(pathToFileURL(file).toString())

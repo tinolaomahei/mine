@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ShieldQuestion } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAbilities } from '@/lib/abilities'
+import { siteHosts } from '@shared/mcp-apps'
 import { confirmFirst } from './ConfirmDialog'
 
 const appHost = (url: string) => {
@@ -57,8 +58,10 @@ export function Approval({ item, name }: { item: 'command' | 'widget'; name: str
         {item === 'command'
           ? 'It runs code on this computer, with your access to files and programs. Approve it only if you asked for it.'
           : widget?.app
-            ? `An app from ${appHost(widget.app.server)}. It runs in a sandbox with no internet, and shows what its ${widget.app.tool} tool answers through your connection there. Anything it asks for that might change something in your account asks you first.${
-                widget.app.wants?.length ? ` It says it loads from ${widget.app.wants.join(', ')}, which mine blocks, so parts of it may not work.` : ''
+            ? `An app from ${appHost(widget.app.server)}. It shows what its ${widget.app.tool} tool answers through your connection there, and anything it asks for that might change something in your account asks you first. ${
+                siteHosts(widget.app.sites).length
+                  ? `It runs in a sandbox that can reach ${siteHosts(widget.app.sites).join(', ')} and nowhere else. Approving it lets it load from there.`
+                  : 'It runs in a sandbox with no internet.'
               }`
             : widget?.data.length
             ? `It runs in a sandbox with no internet. It can read and change your ${widget.data.join(', ')} data.`

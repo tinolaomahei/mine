@@ -203,7 +203,7 @@ You never see what the person types into a secret field, and you can't fill one 
   },
   {
     name: 'save_app_widget',
-    description: `Make a widget of an MCP App: a view an MCP server ships with one of its tools (connection_tools marks those tools with "app", their ui:// page). mine fetches the page from the person's connection and keeps it as one of their widgets, so it goes on screens and in the marketplace like any other. Each time it shows, mine calls the tool with args and hands the view its result; the view can call that server's other tools too. Calls that might change something in the person's account ask them first. It runs sandboxed and offline, and takes mine's theme from its host context.
+    description: `Make a widget of an MCP App: a view an MCP server ships with one of its tools (connection_tools marks those tools with "app", their ui:// page). mine fetches the page from the person's connection and keeps it as one of their widgets, so it goes on screens and in the marketplace like any other. Each time it shows, mine calls the tool with args and hands the view its result; the view can call that server's other tools too. Calls that might change something in the person's account ask them first. It runs sandboxed, able to reach only the sites its page declares (shown to the person when they approve it), and takes mine's theme from its host context.
 
 Try the tool with connection_call first to see its result. mock is { toolResult }: a realistic, made-up result in the tool's own shape ({ content: [...], structuredContent?: {...} }) that the marketplace preview shows instead of calling the tool. Never the person's real data.
 
@@ -426,7 +426,7 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       const r = await app<{ name: string; title: string; resource: string; wants: string[]; error?: string }>('saveAppWidget', input, 60_000)
       if (r.error) return { text: `Saved ${r.name}, but it doesn’t load: ${r.error}`, isError: true }
       const blocked = r.wants.length
-        ? ` Its page says it loads from ${r.wants.join(', ')}. mine keeps widgets offline, so those are blocked and parts of it may not work; tell the person.`
+        ? ` Its page loads from ${r.wants.join(', ')}. It may reach those sites and no others, and the approval card tells the person so.`
         : ''
       return {
         text: `Saved ${r.title} as widget ${r.name}, from ${r.resource}. mine is asking the person to approve it; it won’t show until they do. Then show it with show_widget or add it to their screen.${blocked}`,

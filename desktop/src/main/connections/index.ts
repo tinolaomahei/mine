@@ -29,7 +29,7 @@ import {
   type WayInfo,
 } from '@shared/connections'
 import type { PackedConnection, PackedSource } from '@shared/collections'
-import { APP_MIME, domainsWanted, uiResourceOf, visibilityOf, type AppSpec } from '@shared/mcp-apps'
+import { APP_MIME, siteHosts, sitesWanted, uiResourceOf, visibilityOf, type AppSites, type AppSpec } from '@shared/mcp-apps'
 import { widgets, writeWidget } from '../widgets'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
@@ -894,7 +894,7 @@ function appConnection(spec: AppSpec, screen: string | null): Connection {
 }
 
 /** The HTML page an app's tool shows its result in, and the sites it says it needs. */
-async function appPage(c: Connection, uri: string): Promise<{ html: string; wants: string[] }> {
+async function appPage(c: Connection, uri: string): Promise<{ html: string; sites: AppSites }> {
   const contents = await withSignIn(c, (m) => m.readResource(uri))
   const item = contents.find((x) => x.uri === uri) ?? contents[0]
   if (!item) throw new Error(`${c.name} sent nothing for ${uri}.`)
@@ -904,7 +904,7 @@ async function appPage(c: Connection, uri: string): Promise<{ html: string; want
   if (!html.trim()) throw new Error(`${uri} is empty.`)
   if (html.length > MAX_PAGE) throw new Error(`${uri} is over 4 MB.`)
   // the csp can sit on the item read, or on the resource as listed
-  return { html, wants: domainsWanted(item._meta) }
+  return { html, sites: sitesWanted(item._meta) }
 }
 
 const plain = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
@@ -921,8 +921,9 @@ async function saveAppWidget(req: Record<string, any>) {
   const mock = plain(req.mock)
   if (mock.toolResult === undefined)
     throw new Error('Give mock: { toolResult }, a realistic, made-up result of the tool in its own shape (content, and structuredContent if it has one), for the marketplace preview. Never the person’s real data.')
-  const { html, wants } = await appPage(c, resource)
-  const spec: AppSpec = { connection: c.id, server: c.way.url, tool: tool.name, args: plain(req.args), resource, ...(wants.length ? { wants } : {}) }
+  const { html, sites } = await appPage(c, resource)
+  const wants = siteHosts(sites)
+  const spec: AppSpec = { connection: c.id, server: c.way.url, tool: tool.name, args: plain(req.args), resource, ...(wants.length ? { sites } : {}) }
   const meta = {
     title: String(req.title ?? tool.title ?? tool.name).slice(0, 80),
     description: String(req.description ?? tool.description ?? '').slice(0, 800),
