@@ -19,4 +19,5 @@ shot splash 1920 1080 1
 shot welcome 1200 420 2
 shot rules 1200 420 2
 shot help 1200 420 2
+shot readme 1280 440 2
 ls -la "$OUT"

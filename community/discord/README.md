@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/readme.png" alt="mine: the mine community on Discord" width="100%" />
+</p>
+
 # mine on Discord
 
 Sets up the mine community server: roles, channels, forums, onboarding, AutoMod, the welcome and rules messages, custom emoji, the GitHub feeds and all the artwork. The whole layout lives in `server.mjs`. Change it there and run the script again; it updates what's already there instead of making duplicates.
@@ -35,4 +39,5 @@ When it's done you can kick the bot, or keep it for re-running the script later.
 | `banner.png` | Server banner, at boost level 2 |
 | `welcome.png`, `rules.png` | Headers on the posts in #welcome and #rules |
 | `help.png` | Spare header for a pinned post in #help |
+| `readme.png` | The banner at the top of this README |
 | `emoji-mark.png`, `emoji-m.png` | `:mine:` and `:mine_m:` |
