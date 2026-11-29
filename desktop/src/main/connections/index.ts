@@ -808,6 +808,20 @@ export function agentView() {
   }
 }
 
+/** A line or two per connection for the start of every agent run, so it knows what the person's own data already holds. */
+export function dataBrief(): string {
+  const v = agentView()
+  const lines = v.connections
+    .filter((c) => c.status === 'connected')
+    .map((c) => {
+      const srcs = v.sources.filter((s) => s.connection === c.id && s.approved)
+      const syncing = srcs.map((s) => `${s.title} into "${s.into}"${s.count != null ? ` (${s.count} items` : ' ('}${s.lastRun ? `, last synced ${new Date(s.lastRun).toISOString()}` : ', not synced yet'})`)
+      return `- ${c.name}${c.account ? ` (${c.account})` : ''}: ${syncing.length ? `syncing ${syncing.join('; ')}` : 'connected, nothing syncing; ask it live with connection_call'}`
+    })
+  if (!lines.length) return ''
+  return `What the person's own data holds right now${v.screen ? ` (screen ${v.screen.split('.')[0]})` : ''}:\n${lines.join('\n')}`
+}
+
 type Ask = (tool: string, input: unknown, run?: string, outside?: string) => Promise<{ allow: boolean; message?: string }>
 
 async function agentCommand(c: Connection, req: Record<string, unknown>, ask: Ask) {

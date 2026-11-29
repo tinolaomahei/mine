@@ -14,7 +14,7 @@ import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './wid
 import { wireScreens } from './screens'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, hiddenSources, wireConnections } from './connections'
+import { connectionsPipe, dataBrief, hiddenSources, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { adapter } from './harness/registry'
@@ -153,7 +153,17 @@ function wireIpc() {
     const { harness, workdir } = getSettings()
     if (!harness) throw new Error('Pick a harness first.')
     runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
-    void runAgent(harness, workdir, ctx, req, (ev) => {
+    // what's syncing changes between runs, so each run is told afresh
+    let brief = ''
+    try {
+      brief = dataBrief()
+    } catch {
+      /* no brief is better than no run */
+    }
+    const run = brief
+      ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${brief}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${brief}` } }
+      : ctx
+    void runAgent(harness, workdir, run, req, (ev) => {
       if (!e.sender.isDestroyed()) e.sender.send('agent:event', ev)
     }).finally(() => {
       // whatever it was still asking the person about no longer matters
