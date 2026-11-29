@@ -10,7 +10,7 @@ import type { Collection, CollectionKind, ImportResult } from '@shared/collectio
 import type { Connection } from '@shared/connections'
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
-import { ChatDock, DockComposer, type DockState } from '@/components/ChatDock'
+import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
 import { Conversation } from '@/components/Conversation'
 import { Marketplace, type MarketFilter, type MarketKind } from '@/components/Marketplace'
 import { ThemeShelf } from '@/components/ThemeShelf'
@@ -55,6 +55,9 @@ function typingInto(target: EventTarget | null) {
 const MODES: Record<ThemePref, string> = { light: 'light mode', dark: 'dark mode', system: 'the system’s light or dark setting' }
 
 type ChatState = 'full' | DockState
+
+/** A remembered conversation state, read safely. The panel was once a window in the corner. */
+const asChat = (v: string): ChatState => (v === 'full' || v === 'button' ? v : v === 'panel' || v === 'window' ? 'panel' : 'full')
 
 /** Small things remembered between launches (where you were, how the conversation sat). */
 function remembered<T>(key: string, fallback: T): T {
@@ -217,11 +220,14 @@ export default function App() {
   )
   // ---- screens, the marketplace, and where the conversation sits ---------------
   // A screen is a page of widgets. When one is showing, the conversation
-  // steps aside: a small window in the corner, or just a button there.
+  // steps aside: a panel down the right side, or just a button in the corner.
 
   const screensApi = useScreens()
   const screens = useMemo(() => screensApi.screens ?? [], [screensApi.screens])
-  const [chat, setChatState] = useState<ChatState>(() => remembered<ChatState>('mine.chat', 'full'))
+  // the panel used to be a window in the corner; a remembered 'window' is the panel now
+  const [chat, setChatState] = useState<ChatState>(() => asChat(remembered<string>('mine.chat', 'full')))
+  const [panelWidth, setPanelWidth] = useState(() => clampPanel(remembered<number>('mine.panel', PANEL.width)))
+  useEffect(() => remember('mine.panel', panelWidth), [panelWidth])
   const [stage, setStage] = useState<Stage | null>(() => remembered<Stage | null>('mine.stage', null))
   const [market, setMarket] = useState<MarketFilter>('all')
   const [marketKind, setMarketKind] = useState<MarketKind>('widgets')
@@ -250,7 +256,7 @@ export default function App() {
   // "Later" on a screen's setup notice, until something new needs doing
   const [later, setLater] = useState(false)
   const startRef = useRef<HTMLTextAreaElement>(null)
-  const docked = useRef<DockState>(remembered<DockState>('mine.dock', 'button'))
+  const docked = useRef<DockState>(asChat(remembered<string>('mine.dock', 'button')) === 'panel' ? 'panel' : 'button')
   const chatRef = useRef(chat)
   chatRef.current = chat
   const lastScreen = useRef<string | null>(stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? stage.id : null)
@@ -277,7 +283,7 @@ export default function App() {
     setStage(screens[0] ? { kind: 'screen', id: screens[0].id } : null)
   }, [screensApi.screens, stage])
 
-  /** Full screen, a window in the corner, or a button there. The change morphs. */
+  /** Full screen, a panel down the right side, or a button in the corner. The change morphs. */
   const setChat = useCallback((to: ChatState) => {
     if (to === chatRef.current) return
     if (to !== 'full') {
@@ -380,7 +386,7 @@ export default function App() {
   const revealSetupRef = useRef((_asked: boolean) => {})
   revealSetupRef.current = (asked) => {
     setLater(false)
-    if (chatRef.current === 'full') setChat('window')
+    if (chatRef.current === 'full') setChat('panel')
     if (stage?.kind === 'setup' || (stage?.kind === 'market' && marketKind === 'connections')) return
     if (!screens.length) return openScreen(screensApi.create().id)
     const s = targetScreen()
@@ -403,7 +409,7 @@ export default function App() {
 
   /** From an empty screen: what the person does, straight to their agent. */
   const tellMine = (text: string) => {
-    if (chatRef.current !== 'window') setChat('window')
+    if (chatRef.current !== 'panel') setChat('panel')
     void convo.send(text, 'text')
   }
 
@@ -718,7 +724,7 @@ export default function App() {
     void window.mine.permissions.list().then(setAsks)
     const a = window.mine.permissions.onAsk((ask) => {
       setAsks((l) => [...l.filter((x) => x.id !== ask.id), ask])
-      if (chatRef.current === 'button') setChat('window')
+      if (chatRef.current === 'button') setChat('panel')
     })
     const b = window.mine.permissions.onDrop((id) => setAsks((l) => l.filter((x) => x.id !== id)))
     return () => (a(), b())
@@ -1252,21 +1258,21 @@ export default function App() {
       name: 'show-conversation',
       title: 'Conversation size',
       description:
-        'Change how the conversation shows: full screen, as a small window in the corner over the screen of widgets, or tucked away as a button in the corner.',
-      examples: ['minimise the chat', 'open the chat window', 'make the conversation full screen', 'hide the conversation'],
+        'Change how the conversation shows: full screen, as a panel down the right side beside the screen of widgets, or tucked away as a button in the corner.',
+      examples: ['minimise the chat', 'open the chat panel', 'make the conversation full screen', 'hide the conversation', 'put the chat in the sidebar'],
       params: {
         size: {
           description: 'How the conversation shows',
           options: [
             { value: 'full', description: 'Full screen, covering the screen of widgets' },
-            { value: 'window', description: 'A small window in the corner, over the screen' },
+            { value: 'panel', description: 'A panel down the right side, with the screen beside it' },
             { value: 'button', description: 'Just a button in the corner, out of the way' },
           ],
         },
       },
       canUndo: false,
       run: ({ size }) => {
-        if (size !== 'full' && size !== 'window' && size !== 'button') throw new Error('Size is full, window or button.')
+        if (size !== 'full' && size !== 'panel' && size !== 'button') throw new Error('Size is full, panel or button.')
         setChat(size)
         return { quiet: true }
       },
@@ -2110,7 +2116,7 @@ export default function App() {
   const focusTextBox = () => setTimeout(() => (chatRef.current === 'full' ? inputRef : dockInputRef).current?.focus(), 60)
   /** Bring the conversation up (as the window, if it's the orb) and put the cursor in it. */
   const typeToMine = () => {
-    if (chatRef.current === 'button') setChat('window')
+    if (chatRef.current === 'button') setChat('panel')
     focusTextBox()
   }
   const openLatest = async () => {
@@ -2130,11 +2136,11 @@ export default function App() {
       'past-conversations': () => setHistoryOpen(true),
       type: typeToMine,
       'toggle-conversation': () => {
-        setChat(c === 'full' ? docked.current : c === 'button' ? 'window' : 'button')
+        setChat(c === 'full' ? docked.current : c === 'button' ? 'panel' : 'button')
         if (c === 'button') focusTextBox()
       },
       'full-conversation': () => {
-        setChat(c === 'full' ? (docked.current === 'button' ? 'window' : docked.current) : 'full')
+        setChat(c === 'full' ? (docked.current === 'button' ? 'panel' : docked.current) : 'full')
         focusTextBox()
       },
       back: () => navRef.current.back(),
@@ -2171,7 +2177,7 @@ export default function App() {
           const c = chatRef.current
           if (c === 'button') return
           e.preventDefault()
-          setChat(c === 'full' ? 'window' : 'button')
+          setChat(c === 'full' ? 'panel' : 'button')
           if (c === 'full') setTimeout(() => dockInputRef.current?.focus(), 60)
           else (document.activeElement as HTMLElement | null)?.blur()
         }
@@ -2195,7 +2201,7 @@ export default function App() {
         } else if (e.key.length === 1 && e.key !== ' ' && speech.mic !== 'listening') {
           e.preventDefault()
           setDraft((d) => d + e.key)
-          if (chatRef.current === 'button') setChat('window')
+          if (chatRef.current === 'button') setChat('panel')
           setTimeout(() => dockInputRef.current?.focus(), 60)
         }
         return
@@ -2536,7 +2542,12 @@ export default function App() {
           <div className="relative min-h-0 flex-1">
             {/* the screen stays alive behind a full conversation, so widgets keep their state */}
             {(stage || !full) && inApp && (
-              <div className={cn('absolute inset-0', full && 'invisible')} inert={full}>
+              // with the panel open, the screen makes room for it rather than sitting under it
+              <div
+                className={cn('stage-pane absolute inset-y-0 left-0', full && 'invisible')}
+                style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
+                inert={full}
+              >
                 {stageView}
               </div>
             )}
@@ -2544,6 +2555,8 @@ export default function App() {
               <ChatDock
                 state={chat as DockState}
                 onState={setChat}
+                width={panelWidth}
+                onWidth={setPanelWidth}
                 onFull={() => setChat('full')}
                 turns={convo.turns}
                 title={chatTitle}

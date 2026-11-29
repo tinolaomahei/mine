@@ -1,22 +1,27 @@
-// The orb in the corner becoming the conversation window, and back: one shape
-// that changes, rather than one thing fading out while another fades in. The
-// window's outline is clipped down to exactly where the orb sits, then let out
-// to its full size while the orb's colour gives way to the window underneath.
-// Nothing is scaled, so neither the orb nor the writing ever stretches.
+// The orb in the corner becoming the conversation panel down the right side,
+// and back: one shape that changes, rather than one thing fading out while
+// another fades in. The panel's outline is clipped down to exactly where the
+// orb sits, then let out to its full size while the orb's colour gives way to
+// the panel underneath. Nothing is scaled, so neither the orb nor the writing
+// ever stretches.
 
 export type MorphParts = {
   /** Carries the shadow, which the clip would otherwise cut off. */
   shell: Element
-  /** The window itself, clipped. */
+  /** The panel itself, clipped. */
   box: Element
-  /** The orb's colour, laid over the window. */
+  /** The orb's colour, laid over the panel. */
   skin: Element
   /** The orb's mark, where it sits on the orb. */
   mark: Element
 }
 
-/** Where the orb sits inside the window: its size and how far it is in from the window's corner. */
-export const ORB = { size: 56, inset: 4 }
+/**
+ * Where the orb sits inside the panel: its size and how far it is in from the
+ * panel's bottom-right corner, which is the window's (the orb is 20px in from
+ * that corner too).
+ */
+export const ORB = { size: 56, inset: 20 }
 
 const EASE = { open: 'cubic-bezier(0.32, 0.72, 0, 1)', close: 'cubic-bezier(0.4, 0, 0.2, 1)' }
 const TIME = { open: 420, close: 320 }
@@ -27,7 +32,8 @@ function clips(box: Element) {
   const far = ORB.size + ORB.inset
   return {
     orb: `inset(${height - far}px ${ORB.inset}px ${ORB.inset}px ${width - far}px round ${ORB.size / 2}px)`,
-    window: `inset(0px 0px 0px 0px round 16px)`,
+    // the panel runs edge to edge, so its corners are square
+    window: `inset(0px 0px 0px 0px round 0px)`,
   }
 }
 

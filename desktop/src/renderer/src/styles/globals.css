@@ -625,7 +625,40 @@ html[data-platform='darwin'] .titlebar {
 
 /* ── the conversation, docked over a screen ─────────────────────────────── */
 
-/* full ⇄ window ⇄ button morph into each other (View Transitions) */
+/* the screen makes room for the panel, easing as it opens and closes; not while its edge is dragged */
+.stage-pane {
+  transition: right 320ms var(--ease-out);
+}
+:root[data-resizing] .stage-pane {
+  transition: none;
+}
+:root[data-resizing],
+:root[data-resizing] * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+/* the panel's edge: a hairline that shows itself when you reach for it */
+.dock-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 1px;
+  background: var(--bloom-deep);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.dock-resize:hover::after,
+.dock-resize:focus-visible::after,
+:root[data-resizing] .dock-resize::after {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-pane {
+    transition: none;
+  }
+}
+
+/* full ⇄ panel ⇄ button morph into each other (View Transitions) */
 ::view-transition-group(mine-chat) {
   animation-duration: 360ms;
   animation-timing-function: var(--ease-out);

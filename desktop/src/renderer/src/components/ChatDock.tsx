@@ -1,17 +1,24 @@
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Maximize2, Mic, Minus, Square, X } from 'lucide-react'
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { ArrowUp, Maximize2, Mic, PanelRightClose, Square, X } from 'lucide-react'
 import type { Turn } from '@/lib/useConversation'
 import type { MicLook } from '@/lib/useSpeech'
 import { calm, morphOrb, ORB } from '@/lib/orbMorph'
 import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
-// The conversation when a screen is showing: either a small window in the
-// bottom-right corner (still fully usable) or just a button there. The button
-// peeks at what's happening: what mine just did, or the agent's reply as it
-// comes in.
+// The conversation when a screen is showing: either a panel down the right
+// side (still fully usable, with the screen making room beside it) or just a
+// button in the bottom-right corner. The panel's left edge drags to make it
+// wider or narrower. The button peeks at what's happening: what mine just
+// did, or the agent's reply as it comes in.
 
-export type DockState = 'window' | 'button'
+export type DockState = 'panel' | 'button'
+
+/** The panel's width in pixels: where it starts, and how narrow or wide it can go. */
+export const PANEL = { width: 400, min: 320, max: 720 }
+/** A width the panel can be, leaving the screen beside it at least half the window. */
+export const clampPanel = (w: number) =>
+  Math.round(Math.max(PANEL.min, Math.min(PANEL.max, Math.min(window.innerWidth / 2, Number(w) || PANEL.width))))
 
 const plain = (md: string) =>
   md
@@ -137,6 +144,8 @@ export const DockComposer = forwardRef<
 export function ChatDock({
   state,
   onState,
+  width,
+  onWidth,
   onFull,
   turns,
   title,
@@ -150,6 +159,9 @@ export function ChatDock({
 }: {
   state: DockState
   onState: (s: DockState) => void
+  /** The panel's width, in pixels; dragging its edge changes it. */
+  width: number
+  onWidth: (w: number) => void
   onFull: () => void
   turns: Turn[]
   title: string
@@ -158,12 +170,55 @@ export function ChatDock({
   mic: MicLook
   flash: string | null
   voiceRef: RefObject<HTMLDivElement | null>
-  /** The conversation itself, for the window. */
+  /** The conversation itself, for the panel. */
   conversation: ReactNode
   composer: ReactNode
 }) {
   const peek = peekOf(turns, harness)
-  // what's drawn: the window stays while it shrinks back into the orb
+
+  // the window got narrower: the panel keeps half of it for the screen
+  useEffect(() => {
+    const fit = () => {
+      const w = clampPanel(width)
+      if (w !== width) onWidth(w)
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [width, onWidth])
+
+  /** Drag the panel's left edge. The screen beside it follows without easing while you do. */
+  const startResize = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const from = e.clientX
+    const start = width
+    const root = document.documentElement
+    root.dataset.resizing = 'panel'
+    const move = (m: globalThis.PointerEvent) => onWidth(clampPanel(start + (from - m.clientX)))
+    const end = () => {
+      delete root.dataset.resizing
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', end)
+      el.removeEventListener('pointercancel', end)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', end)
+    el.addEventListener('pointercancel', end)
+  }
+  const nudge = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 64 : 16
+    if (e.key === 'ArrowLeft') onWidth(clampPanel(width + step))
+    else if (e.key === 'ArrowRight') onWidth(clampPanel(width - step))
+    else if (e.key === 'Home') onWidth(clampPanel(PANEL.max))
+    else if (e.key === 'End') onWidth(clampPanel(PANEL.min))
+    else return
+    e.preventDefault()
+  }
+
+  // what's drawn: the panel stays while it shrinks back into the orb
   const [face, setFace] = useState<DockState>(state)
   const shellRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLElement>(null)
@@ -181,15 +236,15 @@ export function ChatDock({
   }
 
   useEffect(() => {
-    if (state === 'window') {
+    if (state === 'panel') {
       stop()
       if (face === 'button') {
         opening.current = !calm()
-        setFace('window')
+        setFace('panel')
       }
       return
     }
-    if (face !== 'window') return
+    if (face !== 'panel') return
     const p = parts()
     if (!p || calm()) return setFace('button')
     stop()
@@ -205,13 +260,13 @@ export function ChatDock({
   }, [state])
 
   useLayoutEffect(() => {
-    if (face !== 'window' || !opening.current) return
+    if (face !== 'panel' || !opening.current) return
     opening.current = false
     const p = parts()
     if (!p) return
     const run = morphOrb(p, 'open')
     anims.current = run
-    // once it's open, it's just the window again: no clip, its own shadow
+    // once it's open, it's just the panel again: no clip, no shadow
     Promise.all(run.map((a) => a.finished)).then(
       () => {
         run.forEach((a) => a.cancel())
@@ -251,7 +306,7 @@ export function ChatDock({
       <div className="fixed right-5 bottom-5 z-40 flex items-end gap-3">
         {bubble && (
           <div className="dock-peek flex max-w-[min(22rem,calc(100vw-7rem))] items-start gap-1 rounded-2xl rounded-br-md border border-rule bg-surface py-2 pr-1.5 pl-3.5 shadow-[0_12px_32px_-14px_rgb(0_0_0/0.3)]">
-            <button type="button" onClick={() => onState('window')} className="min-w-0 py-0.5 text-left">
+            <button type="button" onClick={() => onState('panel')} className="min-w-0 py-0.5 text-left">
               {!flash && peek && <span className="block font-mono text-[10px] text-neutral uppercase">{peek.who}</span>}
               <span className="line-clamp-3 text-[0.875rem] leading-snug">{bubble}</span>
             </button>
@@ -275,7 +330,7 @@ export function ChatDock({
         >
           <button
             type="button"
-            onClick={() => onState('window')}
+            onClick={() => onState('panel')}
             aria-label={`Open the conversation${unread ? ', something new' : ''} (${keysFor('toggle-conversation')})`}
             title={`Conversation (${keysFor('toggle-conversation')})`}
             className="relative grid size-14 place-items-center rounded-full bg-solid text-bloom transition-[background-color,transform] duration-150 hover:bg-solid-hover active:scale-95"
@@ -292,16 +347,26 @@ export function ChatDock({
   }
 
   return (
-    <div ref={shellRef} className="fixed right-4 bottom-4 z-40">
+    <div ref={shellRef} className="absolute inset-y-0 right-0 z-40" style={{ width }}>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the conversation panel"
+        aria-valuenow={width}
+        aria-valuemin={PANEL.min}
+        aria-valuemax={PANEL.max}
+        tabIndex={0}
+        onPointerDown={startResize}
+        onKeyDown={nudge}
+        onDoubleClick={() => onWidth(clampPanel(PANEL.width))}
+        title="Drag to resize · double-click to reset"
+        className="dock-resize absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize outline-none"
+      />
       <section
         ref={boxRef}
         aria-label="Conversation"
-        className="dock-window relative flex flex-col overflow-hidden rounded-2xl border border-rule bg-paper shadow-[0_24px_60px_-24px_rgb(0_0_0/0.35)]"
-        style={{
-          width: 'min(27rem, calc(100vw - 2rem))',
-          height: 'min(40rem, calc(100vh - var(--titlebar) - 2rem))',
-          viewTransitionName: 'mine-chat',
-        }}
+        className="dock-panel relative flex h-full flex-col overflow-hidden border-l border-rule bg-paper"
+        style={{ viewTransitionName: 'mine-chat' }}
       >
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-rule/70 pr-1.5 pl-4">
           <span className={cn('size-1.5 shrink-0 rounded-full bg-bloom-deep', running && 'animate-pulse')} aria-hidden="true" />
@@ -318,11 +383,11 @@ export function ChatDock({
           <button
             type="button"
             onClick={() => onState('button')}
-            aria-label={`Minimise the conversation (${keysFor('toggle-conversation')})`}
-            title={`Minimise (${keysFor('toggle-conversation')})`}
+            aria-label={`Close the panel (${keysFor('toggle-conversation')})`}
+            title={`Close the panel (${keysFor('toggle-conversation')})`}
             className="grid size-8 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
           >
-            <Minus className="size-4" />
+            <PanelRightClose className="size-4" />
           </button>
         </header>
         {turns.length ? (

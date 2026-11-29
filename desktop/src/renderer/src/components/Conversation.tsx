@@ -48,7 +48,7 @@ export function Conversation({
   onSetView,
   compact,
 }: {
-  /** Tighter, for the small window over a screen. */
+  /** Tighter, for the panel beside a screen. */
   compact?: boolean
   turns: Turn[]
   harness: string
