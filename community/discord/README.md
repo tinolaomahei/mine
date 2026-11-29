@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme.png" alt="mine: the mine community on Discord" width="100%" />
+  <img src="assets/readme-banner.png" alt="mine: the mine community on Discord" width="100%" />
 </p>
 
 # mine on Discord
@@ -14,6 +14,7 @@ Sets up the mine community server: roles, channels, forums, onboarding, AutoMod,
 4. In Discord, turn on **User Settings → Advanced → Developer Mode**, then right-click the server icon, **Copy Server ID**, and paste it after `DISCORD_GUILD_ID=`.
 5. On **OAuth2** in the developer portal, copy the **Client ID**, then open this link with it filled in and add the bot to the server:
    `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot&permissions=8`
+6. In **Server Settings → Roles**, drag the bot's role to the top. A bot can only arrange roles below its own, so the script needs this to put the roles in order.
 
 ## Run it
 
@@ -39,5 +40,5 @@ When it's done you can kick the bot, or keep it for re-running the script later.
 | `banner.png` | Server banner, at boost level 2 |
 | `welcome.png`, `rules.png` | Headers on the posts in #welcome and #rules |
 | `help.png` | Spare header for a pinned post in #help |
-| `readme.png` | The banner at the top of this README |
+| `readme-banner.png` | The banner at the top of this README |
 | `emoji-mark.png`, `emoji-m.png` | `:mine:` and `:mine_m:` |

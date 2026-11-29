@@ -121,10 +121,13 @@ async function setupRoles() {
   const now = await api("GET", `/guilds/${GUILD}/roles`);
   const botTop = Math.max(0, ...now.filter((r) => member.roles.includes(r.id)).map((r) => r.position));
   const ours = S.ROLES.map((s) => roles[s.key]);
-  const others = now.filter((r) => r.id !== GUILD && !ours.includes(r.id) && r.position < botTop).sort((a, b) => a.position - b.position);
-  const order = [...others.map((r) => r.id), ...[...ours].reverse()];
-  await api("PATCH", `/guilds/${GUILD}/roles`, order.map((id, i) => ({ id, position: i + 1 })));
-  if (botTop > 0) say("  (the bot's own role sits above these; drag it down or kick the bot when you're done)");
+  // A bot can only place roles below its own, so ours go directly under it.
+  if (botTop <= ours.length) {
+    warn("Role order: in Server Settings → Roles, drag the bot's \"mine\" role to the top, then run this again so the roles stack in order");
+    return;
+  }
+  await api("PATCH", `/guilds/${GUILD}/roles`, ours.map((id, i) => ({ id, position: botTop - 1 - i })));
+  say("  stacked in order under the bot's role (drag it down or kick the bot when you're done)");
 }
 
 function overwritesFor(access) {
@@ -290,6 +293,9 @@ async function setupAutomod() {
   for (const r of rules) {
     const body = { ...r, event_type: 1, enabled: true, exempt_roles: exempt };
     const old = have.find((h) => h.name === r.name) ?? have.find((h) => h.trigger_type === r.trigger_type && r.trigger_type !== 1);
+    // Discord's own built-in rules (like Block Mention Spam) can't be edited by a bot; keep them.
+    const me = state.appId ??= (await api("GET", `/users/@me`)).id;
+    if (old && old.creator_id !== me) { say(`  ${r.name}: Discord's own "${old.name}" rule is already on, kept it`); continue; }
     try {
       if (old) { const { trigger_type, ...rest } = body; await api("PATCH", `/guilds/${GUILD}/auto-moderation/rules/${old.id}`, rest); }
       else await api("POST", `/guilds/${GUILD}/auto-moderation/rules`, body);
