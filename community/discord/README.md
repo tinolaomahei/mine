@@ -14,7 +14,7 @@ Sets up the mine community server: roles, channels, forums, onboarding, AutoMod,
 4. In Discord, turn on **User Settings → Advanced → Developer Mode**, then right-click the server icon, **Copy Server ID**, and paste it after `DISCORD_GUILD_ID=`.
 5. On **OAuth2** in the developer portal, copy the **Client ID**, then open this link with it filled in and add the bot to the server:
    `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot&permissions=8`
-6. In **Server Settings → Roles**, drag the bot's role to the top. A bot can only arrange roles below its own, so the script needs this to put the roles in order.
+6. After the first run, open **Server Settings → Roles** and drag the roles into order: the bot's role, maintainer, moderator, contributor, release pings, event pings. Discord makes every new role level with the bot's, even though the list doesn't show it, and a bot can only move roles strictly below its own. Once you've dragged them, Discord renumbers them and later runs can keep them in order.
 
 ## Run it
 

@@ -123,7 +123,7 @@ async function setupRoles() {
   const ours = S.ROLES.map((s) => roles[s.key]);
   // A bot can only place roles below its own, so ours go directly under it.
   if (botTop <= ours.length) {
-    warn("Role order: in Server Settings → Roles, drag the bot's \"mine\" role to the top, then run this again so the roles stack in order");
+    warn("Role order: Discord has all the roles level, so the bot can't sort them. In Server Settings → Roles, drag them into order yourself (the bot's role, maintainer, moderator, contributor, release pings, event pings). Any drag makes Discord renumber them, and later runs can sort them from then on");
     return;
   }
   await api("PATCH", `/guilds/${GUILD}/roles`, ours.map((id, i) => ({ id, position: botTop - 1 - i })));
