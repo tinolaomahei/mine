@@ -1,9 +1,14 @@
+# Monthly, grouped updates. New versions wait a week before Dependabot offers them, so a compromised
+# release has time to be caught and pulled first. Security updates skip the wait.
+# Major versions come as their own PRs: read the breaking changes and run the app before merging.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ['*']
@@ -11,17 +16,28 @@ updates:
   - package-ecosystem: npm
     directory: /desktop
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Keep the Node types on the Node we run (24), not the newest.
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: npm
     directory: /landing
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
