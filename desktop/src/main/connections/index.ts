@@ -959,10 +959,42 @@ async function appCall(widget: string, screen: string | null, tool: string | nul
   const input = tool === null ? w.app.args : plain(args)
   // anything that might change something in their account is the person's call
   if (t.annotations?.readOnlyHint !== true) {
-    const r = await ask(`${c.name}: ${name}`, input, undefined, c.name)
+    // it's the widget asking, not the agent, so the card says so
+    const r = await ask(`${c.name}: ${name}`, input, undefined, c.name, `The ${w.title} widget`)
     if (!r.allow) throw new Error(r.message ?? 'The person said no.')
   }
   return withSignIn(c, (m) => m.call(name, input))
+}
+
+/** A host's site: example.com for app.example.com, example.co.nz for app.example.co.nz. */
+function siteOf(host: string) {
+  const parts = host.toLowerCase().split(':')[0].split('.')
+  const n = parts.length >= 3 && parts.at(-1)!.length === 2 && /^(co|com|org|net|ac|gov|govt|edu|school)$/.test(parts.at(-2)!) ? 3 : 2
+  return parts.slice(-n).join('.')
+}
+
+/**
+ * A link an app widget asks mine to open (ui/open-link): to its own server's
+ * site (an app at mcp.excalidraw.com may open excalidraw.com), or anywhere
+ * any widget may open one. https only, in the browser.
+ */
+function appOpen(widget: string, url: string) {
+  const w = widgets().find((x) => x.id === widget)
+  if (!w?.app || !w.approved) return false
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'https:') return false
+  const site = siteOf(new URL(w.app.server).host)
+  const host = u.host.toLowerCase()
+  if (host === site || host.endsWith(`.${site}`)) {
+    void shell.openExternal(u.toString())
+    return true
+  }
+  return openLink(u.toString())
 }
 
 /** The window's way in for app widgets. Needs the same ask as agents, so it's wired with it. */
@@ -974,6 +1006,7 @@ export function wireAppCalls(ask: Ask) {
       return { ok: false, error: (err as Error).message }
     }
   })
+  ipcMain.handle('connections:app-open', (_e, widget: string, url: string) => appOpen(String(widget), String(url)))
 }
 
 // --- for agents -------------------------------------------------------------------------
@@ -1023,7 +1056,8 @@ export function dataBrief(): string {
   return `What the person's own data holds right now${v.screen ? ` (screen ${v.screen.split('.')[0]})` : ''}:\n${lines.join('\n')}`
 }
 
-type Ask = (tool: string, input: unknown, run?: string, outside?: string) => Promise<{ allow: boolean; message?: string }>
+/** who: what the card says is asking, when it isn't the agent (an app widget). */
+type Ask = (tool: string, input: unknown, run?: string, outside?: string, who?: string) => Promise<{ allow: boolean; message?: string }>
 
 async function agentCommand(c: Connection, req: Record<string, unknown>, ask: Ask) {
   const call = checkCommand(req)

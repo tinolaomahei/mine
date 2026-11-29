@@ -92,6 +92,7 @@ const api: MineApi = {
     sync: (connection) => ipcRenderer.invoke('connections:sync', connection),
     open: (url) => ipcRenderer.invoke('connections:open', url),
     appCall: (widget, screen, tool, args) => ipcRenderer.invoke('connections:app-call', widget, screen, tool, args),
+    appOpen: (widget, url) => ipcRenderer.invoke('connections:app-open', widget, url),
   },
   collections: {
     list: () => ipcRenderer.invoke('collections:list'),

@@ -130,8 +130,8 @@ export function useMcpAppHost({
             note.current?.('In a preview, links don’t open.')
             return { isError: true }
           }
-          // only to the person's own services, like any widget
-          return (await window.mine.connections.open(String(p.url ?? ''))) ? {} : { isError: true }
+          // to the app's own site, or the person's own services like any widget
+          return (await window.mine.connections.appOpen(widget.id, String(p.url ?? ''))) ? {} : { isError: true }
         }
         case 'ui/message': {
           const text = (Array.isArray(p.content) ? p.content : [])

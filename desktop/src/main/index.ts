@@ -97,10 +97,10 @@ function createWindow() {
 const runs = new Map<string, { folder: string; agent: string }>()
 
 /** Ask the person, in the window, whether an agent may do something. Only their click answers. */
-function ask(tool: string, input: unknown, runId?: string, outside?: string) {
+function ask(tool: string, input: unknown, runId?: string, outside?: string, who?: string) {
   const run = runs.get(runId ?? '')
   const s = getSettings()
-  return askPermission({ tool, input, runId, outside, folder: run?.folder ?? s.workdir, agent: run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
+  return askPermission({ tool, input, runId, outside, folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
 }
 
 function wireIpc() {

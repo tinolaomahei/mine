@@ -231,6 +231,8 @@ export interface MineApi {
      * null), or a tool its view asks for. Answers the raw tool result.
      */
     appCall(widget: string, screen: string | null, tool: string | null, args?: Record<string, unknown>): Promise<Answer<unknown>>
+    /** Open a link an approved MCP App widget asks for: to its own server's site, or wherever any widget may. */
+    appOpen(widget: string, url: string): Promise<boolean>
   }
   /** Sets of the person's things that move as one file. Each call answers { ok, value } or { ok: false, error }. */
   collections: {
