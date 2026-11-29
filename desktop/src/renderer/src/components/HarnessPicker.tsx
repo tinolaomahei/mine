@@ -16,10 +16,13 @@ export function HarnessPicker({
   harnesses,
   onPick,
   onRescan,
+  voiceBytes,
 }: {
   harnesses: HarnessInfo[]
   onPick: (id: HarnessId) => void
   onRescan: () => Promise<void>
+  /** The voice model's size while it isn't downloaded: picking an agent starts the download. */
+  voiceBytes?: number
 }) {
   const found = harnesses.filter((h) => h.found)
   const missing = harnesses.filter((h) => !h.found)
@@ -108,6 +111,12 @@ export function HarnessPicker({
             Search again
           </Button>
         </div>
+        {chosen && voiceBytes !== undefined && (
+          <p className="mt-3 font-mono text-[10.5px] leading-5 text-neutral">
+            This also gets your voice ready: mine downloads Parakeet ({Math.round(voiceBytes / 1e6)} MB) in the background. It
+            runs on this computer.
+          </p>
+        )}
 
         {missing.length > 0 && (
           <p className="mt-8 border-t border-rule pt-4 font-mono text-[10.5px] leading-5 text-neutral">

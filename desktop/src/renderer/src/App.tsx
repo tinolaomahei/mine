@@ -57,6 +57,9 @@ function typingInto(target: EventTarget | null) {
 
 const MODES: Record<ThemePref, string> = { light: 'light mode', dark: 'dark mode', system: 'the system’s light or dark setting' }
 
+/** Shown on the empty conversation until the person has had one. The last builds something, which is mine's point. */
+const FIRST_TRIES = ['What can you do?', 'Give mine a warmer look', 'Make me a widget that counts down to Friday']
+
 type ChatState = 'full' | DockState
 
 /** A remembered conversation state, read safely. The panel was once a window in the corner. */
@@ -903,8 +906,20 @@ export default function App() {
   }
 
   const [recent, setRecent] = useState<ConversationSummary[]>([])
+  // null until the list has loaded, so the first-run suggestions never flash for someone with history
+  const [hasHistory, setHasHistory] = useState<boolean | null>(null)
   useEffect(() => {
-    const t = setTimeout(() => void window.mine.conversations.list().then((l) => setRecent(l.slice(0, 20))), 1200)
+    void window.mine.conversations.list().then((l) => setHasHistory((h) => h || l.length > 0))
+  }, [])
+  useEffect(() => {
+    const t = setTimeout(
+      () =>
+        void window.mine.conversations.list().then((l) => {
+          setRecent(l.slice(0, 20))
+          setHasHistory((h) => h || l.length > 0)
+        }),
+      1200,
+    )
     return () => clearTimeout(t)
   }, [convo.id, convo.turns.length, convo.live.length])
 
@@ -954,7 +969,13 @@ export default function App() {
   }
 
   const rescan = useCallback(async () => setHarnesses(await window.mine.harness.detect()), [])
-  const pick = useCallback(async (id: HarnessId) => setSettings(await window.mine.settings.set({ harness: id })), [])
+  const pick = useCallback(async (id: HarnessId) => {
+    // the picker says so: picking also starts the voice download, so it's ready by the first message
+    void window.mine.speech.status().then((s) => {
+      if (s.state === 'missing') void window.mine.speech.prepare()
+    })
+    setSettings(await window.mine.settings.set({ harness: id }))
+  }, [])
 
   // speech is created further down (it routes through the commands defined here)
   const speechRef = useRef<{ cancel: () => Promise<void> | void } | null>(null)
@@ -3026,7 +3047,12 @@ export default function App() {
         {!ready ? (
           <div className="flex-1" />
         ) : !harness ? (
-          <HarnessPicker harnesses={harnesses} onPick={pick} onRescan={rescan} />
+          <HarnessPicker
+            harnesses={harnesses}
+            onPick={pick}
+            onRescan={rescan}
+            voiceBytes={speech.status?.state === 'missing' ? speech.status.bytes : undefined}
+          />
         ) : setup ? (
           <DecisionsSetup
             harness={harness.name}
@@ -3139,6 +3165,25 @@ export default function App() {
                 <p className="mt-3 font-serif text-[1.125rem] text-muted-foreground">
                   Say what you want, or type it. mine hands it to {harness.name}.
                 </p>
+                {hasHistory === false && (
+                  <div className="mt-6 flex flex-col items-center gap-2.5" aria-labelledby="try-title">
+                    <p id="try-title" className="font-mono text-[10.5px] text-neutral uppercase">
+                      Try one
+                    </p>
+                    <div className="flex max-w-[40rem] flex-wrap justify-center gap-2">
+                      {FIRST_TRIES.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => void route(t, 'text')}
+                          className="h-9 rounded-full border-[1.5px] border-rule bg-surface px-4 text-[0.9375rem] transition-[border-color,box-shadow] duration-150 ease-out hover:border-neutral focus-visible:border-ink focus-visible:shadow-[0_0_0_3px_var(--bloom-wash)] focus-visible:outline-none"
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <Conversation
