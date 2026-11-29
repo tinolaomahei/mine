@@ -1,0 +1,69 @@
+# Every pull request needs evidence of the problem and the fix: an image, a video or a Mermaid diagram
+# in the Evidence section of its description. See CONTRIBUTING.md. Runs again whenever the description changes.
+name: PR evidence
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: PR evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Look for evidence in the description
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          node --input-type=module <<'EOF'
+          const body = process.env.BODY ?? ''
+          const labels = JSON.parse(process.env.LABELS || '[]')
+
+          if (process.env.AUTHOR === 'dependabot[bot]') {
+            console.log('Dependabot update, no evidence needed.')
+            process.exit(0)
+          }
+          if (labels.includes('evidence-waived')) {
+            console.log('The evidence-waived label is on this PR.')
+            process.exit(0)
+          }
+
+          // The template's guidance sits in HTML comments, including an example diagram, so it never counts.
+          const text = body.replace(/<!--[\s\S]*?-->/g, '')
+          const start = text.search(/^#{2,3}\s*Evidence\b.*$/im)
+          if (start < 0) {
+            fail('There is no "## Evidence" section in the PR description. Use the pull request template.')
+          }
+          const rest = text.slice(start).replace(/^.*$/m, '')
+          const end = rest.search(/^#{1,2}\s/m)
+          const section = end < 0 ? rest : rest.slice(0, end)
+
+          const kinds = [
+            ['image', /!\[[^\]]*\]\([^)\s]+[^)]*\)|<img\s[^>]*src=/i],
+            ['video', /<video[\s>]|\.(mp4|mov|webm)\b/i],
+            ['upload', /https:\/\/(github\.com\/user-attachments\/assets|private-user-images\.githubusercontent\.com|user-images\.githubusercontent\.com)\/\S+/i],
+            ['image link', /https?:\/\/\S+\.(png|jpe?g|gif|webp|svg)\b/i],
+            ['recording', /https?:\/\/(www\.)?(loom\.com|youtube\.com|youtu\.be|vimeo\.com)\/\S+/i],
+            ['Mermaid diagram', /```\s*mermaid\s*\n[\s\S]*?\S[\s\S]*?```/i],
+          ]
+          const found = kinds.filter(([, re]) => re.test(section)).map(([name]) => name)
+          if (!found.length) {
+            fail('The Evidence section has no screenshot, video, GIF or Mermaid diagram yet. Drag one into the description to upload it.')
+          }
+          console.log(`Evidence found: ${found.join(', ')}.`)
+
+          function fail(message) {
+            console.log(`::error title=Evidence needed::${message} See CONTRIBUTING.md.`)
+            process.exit(1)
+          }
+          EOF

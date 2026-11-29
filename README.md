@@ -40,6 +40,12 @@ npm run dev
 
 The landing page works the same way from `landing/`.
 
+## Contributing
+
+I'd love some help with mine. Bug reports, ideas and pull requests are all welcome, and issues labelled `good first issue` are a good place to start.
+
+The one thing I ask that's a bit different: every pull request needs evidence. A video, screenshots or a diagram that shows the problem and how your change fixes it. A check on each PR looks for it. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the PR process and what I look at in review, and everyone taking part agrees to the [code of conduct](CODE_OF_CONDUCT.md). Security problems go through [SECURITY.md](SECURITY.md), not issues.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).

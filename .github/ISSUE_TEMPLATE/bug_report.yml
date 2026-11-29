@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in mine isn't working the way it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. If it's a security problem, please don't file it here. See SECURITY.md instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open mine
+        2. Say "open the explorer"
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or a recording
+      description: Drag images or videos in here. A short recording is often the quickest way to show it. Please trim anything private out first.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: mine version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: Which agent mine was running, if it's relevant.
+      placeholder: Claude Code, Pi, ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Anything from the dev tools console or terminal. This gets formatted as code.
+      render: text

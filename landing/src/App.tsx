@@ -7,6 +7,7 @@ import { Arrange } from './components/Arrange'
 import { Team } from './components/Team'
 import { Engine } from './components/Engine'
 import { Download } from './components/Download'
+import { Contribute } from './components/Contribute'
 import { REPO } from './lib/download'
 
 function GitHubMark() {
@@ -30,6 +31,7 @@ export default function App() {
         <div className="edge-links">
           <a href="#learns">How it learns</a>
           <a href="#engine">Under the hood</a>
+          <a href="#contribute">Contribute</a>
           <a href={REPO} className="edge-github" aria-label="mine on GitHub">
             <GitHubMark />
             <span>GitHub</span>
@@ -50,6 +52,7 @@ export default function App() {
         <Team />
         <Engine />
         <Download />
+        <Contribute />
       </main>
 
       <footer className="footer">
@@ -63,6 +66,7 @@ export default function App() {
               <GitHubMark />
               github.com/tinolaomahei/mine
             </a>
+            <a href={`${REPO}/blob/main/CONTRIBUTING.md`}>Contribute</a>
           </p>
           <p className="mono">© 2026 mine</p>
         </div>
