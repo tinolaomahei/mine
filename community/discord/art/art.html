@@ -79,6 +79,9 @@
   if (heroes[which]) {
     const h = heroes[which];
     document.getElementById("hero").style.display = "block";
+    // Images shown in READMEs and posts get rounded corners like .github/banner.png.
+    // Discord crops the server banner and invite background itself, so those stay square.
+    if (!["banner", "splash"].includes(which)) document.getElementById("hero").style.borderRadius = W * 0.0195 + "px";
     const unit = Math.min(W, H * 2.2);
     const w = document.getElementById("w");
     w.style.fontSize = unit * h.word + "px";
