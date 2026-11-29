@@ -4,6 +4,7 @@ import { app, ipcMain, net, protocol, shell, type BrowserWindow } from 'electron
 import { pathToFileURL } from 'node:url'
 import { googleFontsUrl, themeCss } from '@shared/theme'
 import type { PackedFile } from '@shared/collections'
+import { readAppSpec } from '@shared/mcp-apps'
 import { GRID, WIDGET_NAME, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
 import { approve, forget, hashOf, isApproved } from './approvals'
 import { themeState } from './theme'
@@ -116,8 +117,12 @@ function readWidget(name: string, source: WidgetInfo['source']): WidgetInfo {
     const data = Array.isArray(meta.data) ? meta.data.map(String) : []
     const size = cells(meta.size, base.size)
     const min = cells(meta.minSize, base.minSize)
+    // an MCP App: only the person's, never one of mine's own
+    const app = source === 'yours' && meta.app !== undefined ? readAppSpec(meta.app) : null
+    if (meta.app !== undefined && !app) throw new Error('Its "app" in widget.json isn’t a connection, tool and ui:// resource.')
     return {
       ...base,
+      ...(app ? { app } : {}),
       title: String(meta.title ?? name),
       description: String(meta.description ?? ''),
       examples: Array.isArray(meta.examples) ? meta.examples.map(String).slice(0, 8) : [],
@@ -160,7 +165,7 @@ export function widgetMock(id: string): WidgetMock {
     const file = join(at.dir, 'mock.json')
     if (statSync(file).size > 1024 * 1024) return {}
     const m = JSON.parse(readFileSync(file, 'utf8'))
-    return m && typeof m === 'object' ? { props: m.props ?? {}, data: m.data ?? {} } : {}
+    return m && typeof m === 'object' ? { props: m.props ?? {}, data: m.data ?? {}, ...(m.toolResult !== undefined ? { toolResult: m.toolResult } : {}) } : {}
   } catch {
     return {}
   }
@@ -271,6 +276,15 @@ function inject(html: string) {
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + head) : head + html
 }
 
+/** Whether a folder holds an MCP App, read from its widget.json now. */
+function isApp(dir: string) {
+  try {
+    return !!readAppSpec(JSON.parse(readFileSync(join(dir, 'widget.json'), 'utf8')).app)
+  } catch {
+    return false
+  }
+}
+
 function serve(req: Request) {
   const url = new URL(req.url)
   const host = url.hostname
@@ -300,7 +314,11 @@ function serve(req: Request) {
   // a widget asking for a file it hasn't got (a logo it tries, say) is a plain 404, not an error in main
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return missing()
   try {
-    if (extname(file).toLowerCase() === '.html') return respond(inject(readFileSync(file, 'utf8')), type)
+    if (extname(file).toLowerCase() === '.html') {
+      // an MCP App brings its own bridge and takes mine's look from its host context
+      const html = readFileSync(file, 'utf8')
+      return respond(!at.native && isApp(dir) ? html : inject(html), type)
+    }
     return net
       .fetch(pathToFileURL(file).toString())
       .then(async (r) => respond(Buffer.from(await r.arrayBuffer()), type, r.status))
@@ -384,6 +402,19 @@ function writeFolder(name: string, files: WidgetFile[]) {
     writeFileSync(to, f.bytes)
   }
   renameSync(temp, join(widgetsDir(), name))
+}
+
+/**
+ * One of the person's widgets, written whole by main (an MCP App fetched from
+ * a connection). Like any change, it waits for their OK before it runs.
+ */
+export function writeWidget(name: string, files: { path: string; text: string }[]) {
+  if (!WIDGET_NAME.test(name)) throw new Error('name must be lowercase-with-dashes, like figma-board.')
+  const checked = checkFiles(files)
+  mkdirSync(widgetsDir(), { recursive: true })
+  rmSync(join(widgetsDir(), name), { recursive: true, force: true })
+  writeFolder(name, checked)
+  return reloadWidgets().find((w) => w.id === name)
 }
 
 /**

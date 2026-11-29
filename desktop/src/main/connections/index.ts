@@ -29,6 +29,8 @@ import {
   type WayInfo,
 } from '@shared/connections'
 import type { PackedConnection, PackedSource } from '@shared/collections'
+import { APP_MIME, domainsWanted, uiResourceOf, visibilityOf, type AppSpec } from '@shared/mcp-apps'
+import { widgets, writeWidget } from '../widgets'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
 import { loadScreens } from '../screens'
@@ -838,6 +840,141 @@ export function unpackConnection(p: PackedConnection, screens: string[]): { conn
   return { connection: c, sources, skipped }
 }
 
+// --- MCP Apps ---------------------------------------------------------------------------
+//
+// A tool can name a ui:// page that shows its result (an MCP App). mine keeps
+// the page as one of the person's widgets, approved like any other, and calls
+// the tool through the connection it came from. The page runs offline; every
+// call it makes comes through here, and one that might change something in
+// the person's account asks them first.
+
+const MAX_PAGE = 4 * 1024 * 1024
+
+async function toolsOf(c: Connection) {
+  if (!toolCache.has(c.id)) toolCache.set(c.id, await mcpFor(c).tools())
+  return toolCache.get(c.id)!
+}
+
+/** An MCP request, signing in again once if the sign-in has run out. */
+async function withSignIn<T>(c: Connection, fn: (m: McpClient) => Promise<T>): Promise<T> {
+  try {
+    return await fn(mcpFor(c))
+  } catch (err) {
+    if (!(err instanceof Unauthorized)) throw err
+    if (c.way.auth === 'oauth' && tokensOf(c)?.refresh) {
+      try {
+        await headersFor(c, true)
+        return await fn(mcpFor(c))
+      } catch {
+        /* fall through: signed out */
+      }
+    }
+    update(c, { status: 'broken', error: c.way.auth === 'oauth' ? 'Signed out. Sign in again.' : (err as Error).message })
+    throw err
+  }
+}
+
+const sameServer = (a: string, b: string) => {
+  try {
+    const x = new URL(a)
+    const y = new URL(b)
+    return x.host === y.host && x.pathname.replace(/\/+$/, '') === y.pathname.replace(/\/+$/, '')
+  } catch {
+    return false
+  }
+}
+
+/** The connection an app uses on a screen: the one it was made from, else one there that reaches the same server. */
+function appConnection(spec: AppSpec, screen: string | null): Connection {
+  const reaches = (c: Connection) => c.way.kind === 'mcp' && sameServer(c.way.url, spec.server) && onScreen(c, screen)
+  const c = store.connections.find((x) => x.id === spec.connection && reaches(x)) ?? store.connections.find(reaches)
+  if (!c) throw new Error(`None of this screen’s connections reach ${new URL(spec.server).host}. Connect it here to use this app.`)
+  if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet.`)
+  return c
+}
+
+/** The HTML page an app's tool shows its result in, and the sites it says it needs. */
+async function appPage(c: Connection, uri: string): Promise<{ html: string; wants: string[] }> {
+  const contents = await withSignIn(c, (m) => m.readResource(uri))
+  const item = contents.find((x) => x.uri === uri) ?? contents[0]
+  if (!item) throw new Error(`${c.name} sent nothing for ${uri}.`)
+  const mime = String(item.mimeType ?? '').replace(/\s/g, '').toLowerCase()
+  if (mime && !mime.startsWith('text/html')) throw new Error(`${uri} is ${item.mimeType}, not an app’s page (${APP_MIME}).`)
+  const html = typeof item.text === 'string' ? item.text : typeof item.blob === 'string' ? Buffer.from(item.blob, 'base64').toString('utf8') : ''
+  if (!html.trim()) throw new Error(`${uri} is empty.`)
+  if (html.length > MAX_PAGE) throw new Error(`${uri} is over 4 MB.`)
+  // the csp can sit on the item read, or on the resource as listed
+  return { html, wants: domainsWanted(item._meta) }
+}
+
+const plain = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+
+/** An agent making a widget of an MCP App: fetch its page and write it in, waiting for the person's OK. */
+async function saveAppWidget(req: Record<string, any>) {
+  const c = seen(String(req.connection ?? ''))
+  if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet.`)
+  if (c.way.kind !== 'mcp') throw new Error(`${c.name} isn’t an MCP server, so it has no apps.`)
+  const tool = (await toolsOf(c)).find((t) => t.name === String(req.tool ?? ''))
+  if (!tool) throw new Error(`${c.name} has no tool called ${req.tool}. See connection_tools.`)
+  const resource = uiResourceOf(tool)
+  if (!resource) throw new Error(`${tool.name} has no app. connection_tools shows an "app" for the tools that do.`)
+  const mock = plain(req.mock)
+  if (mock.toolResult === undefined)
+    throw new Error('Give mock: { toolResult }, a realistic, made-up result of the tool in its own shape (content, and structuredContent if it has one), for the marketplace preview. Never the person’s real data.')
+  const { html, wants } = await appPage(c, resource)
+  const spec: AppSpec = { connection: c.id, server: c.way.url, tool: tool.name, args: plain(req.args), resource, ...(wants.length ? { wants } : {}) }
+  const meta = {
+    title: String(req.title ?? tool.title ?? tool.name).slice(0, 80),
+    description: String(req.description ?? tool.description ?? '').slice(0, 800),
+    examples: Array.isArray(req.examples) ? req.examples.map(String).slice(0, 8) : [],
+    data: [],
+    size: req.size,
+    minSize: req.minSize,
+    app: spec,
+  }
+  const name = String(req.name ?? '')
+  const w = writeWidget(name, [
+    { path: 'widget.json', text: JSON.stringify(meta, null, 2) },
+    { path: 'index.html', text: html },
+    { path: 'mock.json', text: JSON.stringify({ props: {}, toolResult: mock.toolResult }, null, 2) },
+  ])
+  return { name, title: meta.title, resource, wants, ...(w?.error ? { error: w.error } : {}) }
+}
+
+/**
+ * A call from an app widget on a screen: its own tool with its saved arguments
+ * when it loads (tool null), or another tool on the same server that its view
+ * asks for. The window passes these on; only approved app widgets get them.
+ */
+async function appCall(widget: string, screen: string | null, tool: string | null, args: unknown, ask: Ask) {
+  const w = widgets().find((x) => x.id === widget)
+  if (!w?.app || !w.approved) throw new Error('That isn’t an approved app.')
+  const c = appConnection(w.app, screen)
+  const name = tool ?? w.app.tool
+  const t = (await toolsOf(c)).find((x) => x.name === name)
+  if (!t) throw new Error(`${c.name} has no tool called ${name} any more.`)
+  // a view may only call its server's tools that are open to apps
+  if (tool !== null && !visibilityOf(t).includes('app')) throw new Error(`${c.name} doesn’t let its apps call ${name}.`)
+  const input = tool === null ? w.app.args : plain(args)
+  // anything that might change something in their account is the person's call
+  if (t.annotations?.readOnlyHint !== true) {
+    const r = await ask(`${c.name}: ${name}`, input, undefined, c.name)
+    if (!r.allow) throw new Error(r.message ?? 'The person said no.')
+  }
+  return withSignIn(c, (m) => m.call(name, input))
+}
+
+/** The window's way in for app widgets. Needs the same ask as agents, so it's wired with it. */
+export function wireAppCalls(ask: Ask) {
+  ipcMain.handle('connections:app-call', async (_e, widget: string, screen: string | null, tool: string | null, args: unknown) => {
+    try {
+      return { ok: true, value: await appCall(String(widget), typeof screen === 'string' && screen ? screen : null, typeof tool === 'string' ? tool : null, args, ask) }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  })
+}
+
 // --- for agents -------------------------------------------------------------------------
 
 function reachedBy(w: Way) {
@@ -903,7 +1040,7 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
     const tool = String(req.tool ?? '')
     if (!toolCache.has(c.id)) toolCache.set(c.id, await mcpFor(c).tools())
     const t = toolCache.get(c.id)!.find((x) => x.name === tool)
-    if (!t) throw new Error(`${c.name} has no tool called ${tool}. See connection_tools.`)
+    if (!t || !visibilityOf(t).includes('model')) throw new Error(`${c.name} has no tool called ${tool}. See connection_tools.`)
     // anything that might change something in their account is the person's call
     if (t.annotations?.readOnlyHint !== true) {
       const r = await ask(`${c.name}: ${tool}`, req.args ?? {}, req.run ? String(req.run) : undefined, c.name)
@@ -921,7 +1058,12 @@ async function agentTools(req: Record<string, any>) {
     const tools = await mcpFor(c).tools()
     toolCache.set(c.id, tools)
     broadcast()
-    return tools.map((t) => ({ name: t.name, description: t.description?.slice(0, 600), readOnly: t.annotations?.readOnlyHint ?? null, inputSchema: t.inputSchema }))
+    return tools
+      .filter((t) => visibilityOf(t).includes('model'))
+      .map((t) => {
+        const app = uiResourceOf(t)
+        return { name: t.name, description: t.description?.slice(0, 600), readOnly: t.annotations?.readOnlyHint ?? null, inputSchema: t.inputSchema, ...(app ? { app } : {}) }
+      })
   }
   if (c.way.kind === 'local')
     return {
@@ -1049,6 +1191,7 @@ export function connectionsPipe(ask: Ask) {
       return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (cut at 20,000 characters; ask for less)` : text
     },
     saveSource: (req: Record<string, any>) => (seen(String(req.connection ?? '')), saveSource(req, 'agent')),
+    saveAppWidget: (req: Record<string, any>) => saveAppWidget(req),
     removeSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), removeSource(String(req.id ?? ''))),
     syncSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), runSource(String(req.id ?? ''))),
     hiddenSources: () => [...hiddenSources()],

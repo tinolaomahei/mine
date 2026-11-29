@@ -55,6 +55,7 @@ const api: MineApi = {
   permissions: {
     list: () => ipcRenderer.invoke('permissions:list'),
     answer: (id, choice) => ipcRenderer.invoke('permissions:answer', id, choice),
+    reply: (id, answers) => ipcRenderer.invoke('permissions:reply', id, answers),
     rules: () => ipcRenderer.invoke('permissions:rules'),
     forget: (folder) => ipcRenderer.invoke('permissions:forget', folder),
     stopAll: (folder) => ipcRenderer.invoke('permissions:stop-all', folder),
@@ -90,6 +91,7 @@ const api: MineApi = {
     removeSource: (id) => ipcRenderer.invoke('connections:remove-source', id),
     sync: (connection) => ipcRenderer.invoke('connections:sync', connection),
     open: (url) => ipcRenderer.invoke('connections:open', url),
+    appCall: (widget, screen, tool, args) => ipcRenderer.invoke('connections:app-call', widget, screen, tool, args),
   },
   collections: {
     list: () => ipcRenderer.invoke('collections:list'),

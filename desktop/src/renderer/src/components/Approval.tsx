@@ -4,6 +4,14 @@ import { Button } from '@/components/ui/button'
 import { useAbilities } from '@/lib/abilities'
 import { confirmFirst } from './ConfirmDialog'
 
+const appHost = (url: string) => {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
 /**
  * Something an agent made, waiting for the person's OK. Nothing it contains
  * runs until they approve; any later change to it asks again.
@@ -48,7 +56,11 @@ export function Approval({ item, name }: { item: 'command' | 'widget'; name: str
       <p className="mt-1 font-serif text-[1rem] leading-snug text-muted-foreground">
         {item === 'command'
           ? 'It runs code on this computer, with your access to files and programs. Approve it only if you asked for it.'
-          : widget?.data.length
+          : widget?.app
+            ? `An app from ${appHost(widget.app.server)}. It runs in a sandbox with no internet, and shows what its ${widget.app.tool} tool answers through your connection there. Anything it asks for that might change something in your account asks you first.${
+                widget.app.wants?.length ? ` It says it loads from ${widget.app.wants.join(', ')}, which mine blocks, so parts of it may not work.` : ''
+              }`
+            : widget?.data.length
             ? `It runs in a sandbox with no internet. It can read and change your ${widget.data.join(', ')} data.`
             : 'It runs in a sandbox with no internet and no access to your data.'}
         {widget?.description ? ` ${widget.description}` : ''}

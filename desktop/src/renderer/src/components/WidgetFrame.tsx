@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { LayoutDashboard, RotateCw, Wrench } from 'lucide-react'
 import type { WidgetMock, WidgetPlace } from '@shared/widgets'
 import { useAbilities } from '@/lib/abilities'
+import { useMcpAppHost } from '@/lib/mcpAppHost'
 import { mockStore } from '@/lib/mockStore'
 import { cn } from '@/lib/utils'
 import { Approval } from './Approval'
@@ -77,7 +78,8 @@ export function WidgetFrame({
   const post = (m: unknown) => ref.current?.contentWindow?.postMessage(m, '*')
 
   useEffect(() => {
-    if (!w?.approved || (sample && !store)) return
+    // an MCP App speaks its own protocol (useMcpAppHost, below)
+    if (!w?.approved || w.app || (sample && !store)) return
     const allowed = new Set(w.data)
     const onMessage = async (e: MessageEvent) => {
       if (!ref.current || e.source !== ref.current.contentWindow) return
@@ -134,6 +136,8 @@ export function WidgetFrame({
       offTheme()
     }
   }, [w, run, ask, sample, store, fill, screen])
+
+  useMcpAppHost({ frame: ref, widget: w, place, sample, mock, screen, reload: `${nonce}.${reloadKey}`, ask, note: noteRef, setHeight, setError })
 
   if (!w) return <p className="p-3 text-sm text-muted-foreground">There’s no widget called {id} any more.</p>
   // a way to hand an error to the agent, beside the error itself

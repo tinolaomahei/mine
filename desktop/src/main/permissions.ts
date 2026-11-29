@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { app, ipcMain, type BrowserWindow } from 'electron'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from '@shared/permissions'
-import { ALL, describeRule, ruleFor } from '@shared/permissions'
+import { ALL, QUESTION_TOOL, describeRule, questionsOf, ruleFor } from '@shared/permissions'
 
 // When an agent wants to do something it needs the person's OK for (run
 // `git fetch`, edit a file, fetch a page), Claude Code asks mine's MCP server,
@@ -15,7 +15,9 @@ const file = () => join(app.getPath('userData'), 'permissions.json')
 const key = (folder: string) => resolve(folder).toLowerCase()
 
 let getWin: () => BrowserWindow | undefined = () => undefined
-const pending = new Map<string, { ask: PermissionAsk; answer: (r: { allow: boolean; message?: string }) => void }>()
+/** updatedInput replaces the tool's input: how a question's answers get back to the agent. */
+export type PermissionAnswer = { allow: boolean; message?: string; updatedInput?: unknown }
+const pending = new Map<string, { ask: PermissionAsk; answer: (r: PermissionAnswer) => void }>()
 
 function loadRules(): PermissionRule[] {
   try {
@@ -55,8 +57,11 @@ function covered(tool: string, input: unknown, folder: string, outside?: string)
  * Ask the person. Resolves when they click, or denies when the run ends first.
  * Anything a remembered rule covers goes straight through.
  */
-export function askPermission(req: { tool: string; input: unknown; runId?: string; folder: string; agent: string; outside?: string }) {
-  if (covered(req.tool, req.input, req.folder, req.outside)) return Promise.resolve({ allow: true })
+export function askPermission(req: { tool: string; input: unknown; runId?: string; folder: string; agent: string; outside?: string }): Promise<PermissionAnswer> {
+  const question = req.tool === QUESTION_TOOL
+  // only the person can answer a question, so no rule lets one through
+  if (!question && covered(req.tool, req.input, req.folder, req.outside)) return Promise.resolve({ allow: true })
+  if (question && !questionsOf(req.input).length) return Promise.resolve({ allow: false, message: 'There was no question in it to ask.' })
   const rule = ruleFor(req.tool, req.input, req.folder)
   const ask: PermissionAsk = {
     id: randomUUID(),
@@ -69,7 +74,7 @@ export function askPermission(req: { tool: string; input: unknown; runId?: strin
     ...(req.outside ? { outside: req.outside } : {}),
     at: Date.now(),
   }
-  return new Promise<{ allow: boolean; message?: string }>((answer) => {
+  return new Promise<PermissionAnswer>((answer) => {
     pending.set(ask.id, { ask, answer })
     send('permissions:ask', ask)
     // it's waiting on the person: get their attention if they're elsewhere
@@ -95,7 +100,15 @@ export function wirePermissions(win: () => BrowserWindow | undefined) {
   ipcMain.handle('permissions:answer', (_e, id: string, choice: PermissionChoice) => {
     const p = pending.get(String(id))
     if (!p) return false
+    // a question is answered with its answers (permissions:reply), or dismissed
+    if (p.ask.tool === QUESTION_TOOL && choice !== 'deny') return false
     pending.delete(p.ask.id)
+    if (p.ask.tool === QUESTION_TOOL) {
+      p.answer({ allow: false, message: 'The person dismissed the question without answering. Ask them in your reply instead, or carry on with your best judgement and say what you chose.' })
+      send('permissions:drop', p.ask.id)
+      win()?.flashFrame(false)
+      return true
+    }
     if (choice === 'always') {
       const rule = ruleFor(p.ask.tool, p.ask.input, p.ask.folder)
       if (rule && !covered(p.ask.tool, p.ask.input, p.ask.folder, p.ask.outside)) saveRules([...loadRules(), rule])
@@ -106,7 +119,7 @@ export function wirePermissions(win: () => BrowserWindow | undefined) {
       if (!loadRules().some((r) => r.tool === ALL && key(r.folder) === key(folder))) saveRules([...loadRules(), { folder, tool: ALL }])
       // everything else already waiting in that folder goes through too
       for (const [other, q] of pending)
-        if (other !== p.ask.id && !q.ask.outside && key(q.ask.folder) === key(folder)) {
+        if (other !== p.ask.id && !q.ask.outside && q.ask.tool !== QUESTION_TOOL && key(q.ask.folder) === key(folder)) {
           pending.delete(other)
           q.answer({ allow: true })
           send('permissions:drop', other)
@@ -114,6 +127,26 @@ export function wirePermissions(win: () => BrowserWindow | undefined) {
     }
     const allow = choice !== 'deny'
     p.answer(allow ? { allow } : { allow, message: 'The person said no. Ask them what they’d like instead, or find another way.' })
+    send('permissions:drop', p.ask.id)
+    win()?.flashFrame(false)
+    return true
+  })
+  // only ever from the window: the person answering an agent's question
+  ipcMain.handle('permissions:reply', (_e, id: string, answers: unknown) => {
+    const p = pending.get(String(id))
+    if (!p || p.ask.tool !== QUESTION_TOOL) return false
+    const qs = questionsOf(p.ask.input)
+    const given = (answers && typeof answers === 'object' ? answers : {}) as Record<string, unknown>
+    // keyed by each question's own text, as the agent expects; every one needs an answer
+    const out: Record<string, string> = {}
+    for (const q of qs) {
+      const a = given[q.question]
+      if (typeof a !== 'string' || !a.trim()) return false
+      out[q.question] = a.trim().slice(0, 2000)
+    }
+    pending.delete(p.ask.id)
+    const input = p.ask.input && typeof p.ask.input === 'object' ? (p.ask.input as Record<string, unknown>) : {}
+    p.answer({ allow: true, updatedInput: { ...input, answers: out } })
     send('permissions:drop', p.ask.id)
     win()?.flashFrame(false)
     return true

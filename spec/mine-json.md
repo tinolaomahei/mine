@@ -98,6 +98,7 @@ A widget is an HTML card that runs sandboxed and **offline**: no network, no rem
 - `files`: from 2 to 60 files, 5 MB in all. Text files go in as `text`, anything else as `base64`. Paths use `/` and never `..`.
 - `widget.json` and `index.html` are required. Always include `mock.json`, the sample data a preview runs on.
 - `widget.json` has `title`, `description`, `examples` (ways someone might ask for it), `data` (every collection it uses), `size` and `minSize` in grid cells.
+- A widget that is an [MCP App](https://modelcontextprotocol.io/extensions/apps) also has `app`: `{ "server": "https://…/mcp", "tool": "create_view", "args": {}, "resource": "ui://…", "connection": "…", "wants": ["esm.sh"] }`. `server` is the MCP server the app comes from, `tool` the tool whose result it shows, called with `args`, and `resource` the `ui://` page in `index.html`. `connection` names the connection it was made from on the exporting computer; an importer uses whichever of its own connections reaches `server` instead. `wants` lists sites the page asked for, which an offline host blocks. Its `mock.json` holds `toolResult`, a made-up result of the tool for previews, instead of `data`.
 
 ### Themes
 

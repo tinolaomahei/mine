@@ -6,6 +6,8 @@
 // carries sample data (mock.json) so the marketplace can show it working
 // without touching anything real.
 
+import type { AppSpec } from './mcp-apps'
+
 export const WIDGET_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/
 
 /** Where a widget is showing. Screens and previews give it a box to fill. */
@@ -32,12 +34,16 @@ export type WidgetInfo = {
   dir: string
   /** Set when widget.json or index.html is missing or broken. */
   error?: string
+  /** Set for an MCP App: the connection and tool it shows. See shared/mcp-apps.ts. */
+  app?: AppSpec
 }
 
 /** Sample data a widget is previewed with: its props and a few documents per collection. */
 export type WidgetMock = {
   props?: Record<string, unknown>
   data?: Record<string, Record<string, unknown>[]>
+  /** An MCP App's sample tool result, given to it in previews instead of calling the tool. */
+  toolResult?: unknown
 }
 
 // ---- screens ---------------------------------------------------------------------

@@ -169,6 +169,8 @@ export interface MineApi {
     list(): Promise<PermissionAsk[]>
     /** The person's answer. Only ever from a click. */
     answer(id: string, choice: PermissionChoice): Promise<boolean>
+    /** The person's answers to an agent's question, keyed by each question's text. Only ever from a click. */
+    reply(id: string, answers: Record<string, string>): Promise<boolean>
     /** What's always allowed, by folder. */
     rules(): Promise<PermissionRule[]>
     /** Forget what's always allowed (in one folder, or everywhere). */
@@ -224,6 +226,11 @@ export interface MineApi {
     sync(connection?: string): Promise<Answer<number>>
     /** Open a link in the browser, if it's to one of the person's services. */
     open(url: string): Promise<boolean>
+    /**
+     * A call from an approved MCP App widget: its own tool when it loads (tool
+     * null), or a tool its view asks for. Answers the raw tool result.
+     */
+    appCall(widget: string, screen: string | null, tool: string | null, args?: Record<string, unknown>): Promise<Answer<unknown>>
   }
   /** Sets of the person's things that move as one file. Each call answers { ok, value } or { ok: false, error }. */
   collections: {

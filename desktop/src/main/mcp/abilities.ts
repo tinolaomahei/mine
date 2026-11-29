@@ -183,7 +183,7 @@ You never see what the person types into a secret field, and you can't fill one 
   {
     name: 'connection_tools',
     description:
-      'What you can read from a connected service: an MCP connection’s tools (with whether each only reads), or a web API connection’s base address and mine’s ready-made sources for it.',
+      'What you can read from a connected service: an MCP connection’s tools (with whether each only reads, and "app" for a tool that ships an MCP App view, which save_app_widget turns into a widget), or a web API connection’s base address and mine’s ready-made sources for it.',
     inputSchema: obj({ connection: str }, ['connection']),
   },
   {
@@ -200,6 +200,29 @@ You never see what the person types into a secret field, and you can't fill one 
       cwd: { type: 'string', description: 'Local: the full path to run it in. Defaults to the person’s home folder.' },
       format: { type: 'string', enum: ['json', 'jsonl', 'lines', 'ics'], description: 'Web API: json or ics. Local: json (default; several values in a row are read as pages), jsonl, or lines.' },
     }, ['connection']),
+  },
+  {
+    name: 'save_app_widget',
+    description: `Make a widget of an MCP App: a view an MCP server ships with one of its tools (connection_tools marks those tools with "app", their ui:// page). mine fetches the page from the person's connection and keeps it as one of their widgets, so it goes on screens and in the marketplace like any other. Each time it shows, mine calls the tool with args and hands the view its result; the view can call that server's other tools too. Calls that might change something in the person's account ask them first. It runs sandboxed and offline, and takes mine's theme from its host context.
+
+Try the tool with connection_call first to see its result. mock is { toolResult }: a realistic, made-up result in the tool's own shape ({ content: [...], structuredContent?: {...} }) that the marketplace preview shows instead of calling the tool. Never the person's real data.
+
+The person must approve it before it shows (and again after any change). Then show it with show_widget, or put it on their screen with run_command add-widget.`,
+    inputSchema: obj(
+      {
+        connection: str,
+        tool: { type: 'string', description: 'The tool whose app it is.' },
+        args: { type: 'object', description: 'What mine calls the tool with each time the widget shows.' },
+        name: { type: 'string', description: 'lowercase-with-dashes; the widget’s folder name' },
+        title: str,
+        description: { type: 'string', description: 'What it shows. The decisions model reads this.' },
+        examples: { ...strs, description: '2-5 ways the person might ask to see it.' },
+        size: { type: 'object', description: 'Starting size on a screen in grid cells, { w, h } (12 columns; rows 72px).' },
+        minSize: { type: 'object', description: 'Smallest size it works at, { w, h }.' },
+        mock: { type: 'object', description: '{ toolResult }: a made-up result of the tool for previews.' },
+      },
+      ['connection', 'tool', 'name', 'title', 'description', 'mock'],
+    ),
   },
   {
     name: 'save_source',
@@ -364,14 +387,15 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
     case 'permission_prompt': {
       // the person answers in mine's window; a long wait is fine (they might be away)
       try {
-        const r = await app<{ allow: boolean; message?: string }>(
+        const r = await app<{ allow: boolean; message?: string; updatedInput?: unknown }>(
           'permission',
           { tool: String(input.tool_name ?? ''), input: input.input ?? {}, run: process.env.MINE_RUN_ID ?? '' },
           25 * 60_000,
         )
         return {
           text: JSON.stringify(
-            r.allow ? { behavior: 'allow', updatedInput: input.input ?? {} } : { behavior: 'deny', message: r.message ?? 'The person said no.' },
+            // a question comes back with the person's answers in its input
+            r.allow ? { behavior: 'allow', updatedInput: r.updatedInput ?? input.input ?? {} } : { behavior: 'deny', message: r.message ?? 'The person said no.' },
           ),
         }
       } catch (err) {
@@ -398,6 +422,16 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
     case 'connection_call':
       // it may wait for the person to say yes
       return { text: await app<string>('connectionCall', { ...input, run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000) }
+    case 'save_app_widget': {
+      const r = await app<{ name: string; title: string; resource: string; wants: string[]; error?: string }>('saveAppWidget', input, 60_000)
+      if (r.error) return { text: `Saved ${r.name}, but it doesn’t load: ${r.error}`, isError: true }
+      const blocked = r.wants.length
+        ? ` Its page says it loads from ${r.wants.join(', ')}. mine keeps widgets offline, so those are blocked and parts of it may not work; tell the person.`
+        : ''
+      return {
+        text: `Saved ${r.title} as widget ${r.name}, from ${r.resource}. mine is asking the person to approve it; it won’t show until they do. Then show it with show_widget or add it to their screen.${blocked}`,
+      }
+    }
     case 'save_source': {
       const r = await app<{ id: string }>('saveSource', input)
       return { text: `Saved source ${r.id}. mine is asking the person to approve it; it won’t run until they do. Then sync_source runs it now.` }

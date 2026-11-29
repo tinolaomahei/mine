@@ -14,7 +14,7 @@ import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './wid
 import { wireScreens } from './screens'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, dataBrief, hiddenSources, wireConnections } from './connections'
+import { connectionsPipe, dataBrief, hiddenSources, wireAppCalls, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
@@ -211,6 +211,7 @@ app.whenReady().then(() => {
   wirePermissions(() => win)
   wireThemes(() => win)
   wireConnections(() => win)
+  wireAppCalls(ask)
   wireUpdates(() => win)
   wireCollections(() => win)
   wireEvents(() => win)

@@ -23,6 +23,37 @@ export type PermissionAsk = {
   at: number
 }
 
+// ---- questions ---------------------------------------------------------------------
+// Claude Code's AskUserQuestion comes through the same permission prompt. It
+// isn't asking leave to act: it wants the person's answer, which goes back as
+// `answers` on the tool's input, keyed by each question's text (several
+// choices joined with ", "). Only the person's clicks answer, and no rule
+// ("always", "allow all") ever answers for them.
+
+export const QUESTION_TOOL = 'AskUserQuestion'
+
+export type QuestionOption = { label: string; description?: string }
+export type Question = { question: string; header?: string; options: QuestionOption[]; multiSelect: boolean }
+
+/** The questions in an AskUserQuestion input, cleaned up; empty if there are none. */
+export function questionsOf(input: unknown): Question[] {
+  const raw = inputOf(input).questions
+  if (!Array.isArray(raw)) return []
+  return raw
+    .slice(0, 6)
+    .map((q): Question | null => {
+      const o = inputOf(q)
+      if (typeof o.question !== 'string' || !o.question.trim()) return null
+      const options = (Array.isArray(o.options) ? o.options : [])
+        .slice(0, 8)
+        .map((x) => inputOf(x))
+        .filter((x) => typeof x.label === 'string' && x.label.trim())
+        .map((x) => ({ label: String(x.label), ...(typeof x.description === 'string' && x.description ? { description: x.description } : {}) }))
+      return { question: o.question, ...(typeof o.header === 'string' && o.header ? { header: o.header } : {}), options, multiSelect: o.multiSelect === true }
+    })
+    .filter((q): q is Question => !!q)
+}
+
 /** allow: this once. always: this kind of thing, in this folder. all: anything, in this folder. */
 export type PermissionChoice = 'allow' | 'always' | 'all' | 'deny'
 
@@ -63,6 +94,8 @@ const inputOf = (input: unknown) => (input && typeof input === 'object' ? (input
 
 /** The narrowest sensible "always" rule for a request, or null. */
 export function ruleFor(tool: string, input: unknown, folder: string): PermissionRule | null {
+  // a question wants an answer each time; there's nothing to remember
+  if (tool === QUESTION_TOOL) return null
   const i = inputOf(input)
   if (tool === 'Bash' || tool === 'PowerShell') {
     const prefix = typeof i.command === 'string' ? commandPrefix(i.command) : null

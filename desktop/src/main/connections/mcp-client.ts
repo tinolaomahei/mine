@@ -2,13 +2,20 @@
 // transport): initialise once, list its tools, call them. Answers come back as
 // JSON or as a short event stream; both are read whole.
 
+import { APP_MIME, APPS_EXTENSION } from '@shared/mcp-apps'
+
 export type RemoteTool = {
   name: string
   title?: string
   description?: string
   inputSchema?: unknown
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; title?: string }
+  /** Where an MCP App's view is named (_meta.ui.resourceUri). */
+  _meta?: Record<string, unknown>
 }
+
+/** One item of a resources/read answer. */
+export type ResourceContent = { uri: string; mimeType?: string; text?: string; blob?: string; _meta?: Record<string, unknown> }
 
 export class Unauthorized extends Error {}
 
@@ -75,7 +82,17 @@ export class McpClient {
   private init() {
     this.ready ??= (async () => {
       const r = await this.post(
-        { jsonrpc: '2.0', id: this.next++, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'mine', version: '0.1.0' } } },
+        {
+          jsonrpc: '2.0',
+          id: this.next++,
+          method: 'initialize',
+          params: {
+            protocolVersion: PROTOCOL,
+            // mine shows MCP Apps, so servers can offer the tools that have a view
+            capabilities: { extensions: { [APPS_EXTENSION]: { mimeTypes: [APP_MIME] } } },
+            clientInfo: { name: 'mine', version: '0.1.0' },
+          },
+        },
         true,
       )
       if (r?.protocolVersion) this.protocol = r.protocolVersion
@@ -114,6 +131,12 @@ export class McpClient {
 
   async call(name: string, args: Record<string, unknown> = {}) {
     return this.request('tools/call', { name, arguments: args })
+  }
+
+  /** One resource, e.g. an MCP App's ui:// page. */
+  async readResource(uri: string): Promise<ResourceContent[]> {
+    const r = await this.request('resources/read', { uri })
+    return Array.isArray(r?.contents) ? r.contents : []
   }
 
   /** Forget the session, e.g. after signing in again. */
