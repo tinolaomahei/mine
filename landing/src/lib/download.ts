@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 
 export const REPO = 'https://github.com/tinolaomahei/mine'
 export const RELEASES = `${REPO}/releases/latest`
+export const DISCORD = 'https://discord.gg/rqg5WHhuwx'
 const API = 'https://api.github.com/repos/tinolaomahei/mine/releases/latest'
 
 export type Build = 'windows' | 'mac-arm64' | 'mac-x64' | 'appimage' | 'deb' | 'rpm'

@@ -291,13 +291,13 @@ input {
   background: var(--color-solid-hover);
 }
 
-.edge-github {
+.edge-icon {
   display: inline-flex;
   align-items: center;
   gap: 0.4em;
 }
 
-.edge-github svg {
+.edge-icon svg {
   width: 1.1em;
   height: 1.1em;
 }
@@ -307,11 +307,11 @@ input {
     display: none;
   }
 
-  .edge-links a.edge-github {
+  .edge-links a.edge-icon {
     display: inline-flex;
   }
 
-  .edge-github span {
+  .edge-icon span {
     display: none;
   }
 }
@@ -2131,6 +2131,28 @@ kbd {
 
 .contribute .body {
   margin-top: var(--space-lg);
+}
+
+.contribute-join {
+  margin-top: var(--space-lg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.contribute-join p {
+  color: var(--color-muted);
+}
+
+.btn-discord {
+  gap: 0.55em;
+  text-decoration: none;
+}
+
+.btn-discord svg {
+  width: 1.25em;
+  height: 1.25em;
 }
 
 .contribute-steps {

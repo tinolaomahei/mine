@@ -1,4 +1,5 @@
-import { REPO } from '../lib/download'
+import { DISCORD, REPO } from '../lib/download'
+import { DiscordMark } from '../lib/marks'
 
 const STEPS = [
   { name: 'Find something', note: 'Pick an open issue, or open one to talk through an idea before you build it.' },
@@ -17,6 +18,14 @@ export function Contribute() {
         mine is open source under the MIT licence. I started it for myself, and I’d love help with it, whether that’s a
         bug report, an idea or a pull request.
       </p>
+
+      <div className="contribute-join">
+        <a href={DISCORD} className="btn btn-solid btn-discord">
+          <DiscordMark />
+          Join the Discord
+        </a>
+        <p>Come and say hi, ask for help, or show what you’ve built with mine.</p>
+      </div>
 
       <ol className="contribute-steps">
         {STEPS.map((s, i) => (
