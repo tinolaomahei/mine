@@ -112,6 +112,25 @@ const api: MineApi = {
     list: () => ipcRenderer.invoke('screens:list'),
     save: (screens) => ipcRenderer.invoke('screens:save', screens),
   },
+  computers: {
+    list: () => ipcRenderer.invoke('computers:list'),
+    add: (input) => ipcRenderer.invoke('computers:add', input),
+    rename: (id, name) => ipcRenderer.invoke('computers:rename', id, name),
+    remove: (id) => ipcRenderer.invoke('computers:remove', id),
+    check: (id) => ipcRenderer.invoke('computers:check', id),
+    trust: (id, fingerprints) => ipcRenderer.invoke('computers:trust', id, fingerprints),
+    home: (id) => ipcRenderer.invoke('computers:home', id),
+    onChange: (cb) => listen('computers:changed', cb),
+    onFellBack: (cb) => listen<string>('computers:fell-back', cb),
+  },
+  kits: {
+    list: () => ipcRenderer.invoke('kits:list'),
+    add: (computer, connection, mode) => ipcRenderer.invoke('kits:add', computer, connection, mode),
+    mode: (computer, connection, mode) => ipcRenderer.invoke('kits:mode', computer, connection, mode),
+    remove: (computer, connection) => ipcRenderer.invoke('kits:remove', computer, connection),
+    agent: (computer, token) => ipcRenderer.invoke('kits:agent', computer, token),
+    onChange: (cb) => listen('kits:changed', cb),
+  },
   files: {
     list: (path) => ipcRenderer.invoke('files:list', path),
     read: (path) => ipcRenderer.invoke('files:read', path),
@@ -166,6 +185,9 @@ const api: MineApi = {
     cancel: (runId) => ipcRenderer.invoke('agent:cancel', runId),
     stopTool: (runId, toolId) => ipcRenderer.invoke('agent:stop-tool', runId, toolId),
     onEvent: (cb) => listen<AgentEvent>('agent:event', cb),
+    detached: () => ipcRenderer.invoke('agent:detached'),
+    attach: (runId) => ipcRenderer.invoke('agent:attach', runId),
+    alone: (runId, on) => ipcRenderer.invoke('agent:alone', runId, on),
   },
 }
 

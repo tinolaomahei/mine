@@ -488,6 +488,8 @@ export function wireCommands(
   // only ever from the window: the person clicking Approve
   ipcMain.handle('commands:approve', (_e, name: string) => approveCommand(name))
   ipcMain.handle('commands:reveal', (_e, path?: string) => {
+    // a file on another computer isn't in this computer's file manager
+    if (path?.startsWith('ssh://')) return
     if (path) shell.showItemInFolder(path)
     else void shell.openPath(commandsDir())
   })

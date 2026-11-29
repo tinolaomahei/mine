@@ -10,6 +10,8 @@ import type { Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
 import type { Collection, CollectionItem, ExportPreview, ImportResult } from './collections'
 import type { EventName, EventsState } from './events'
+import type { ComputersState, ComputerStatus } from './computers'
+import type { KitItem, KitMode, KitsState } from './kits'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -34,8 +36,10 @@ export type Settings = {
   harness: HarnessId | null
   /** Follow the OS, or force light or dark. */
   theme: ThemePref
-  /** Folder the harness runs in. Agents read and write files relative to it. */
+  /** Folder the harness runs in. Agents read and write files relative to it. On another computer it's a location: ssh://<computer>/<path>. */
   workdir: string
+  /** The last folder used on each computer ("this" for this one), so switching back lands there. */
+  folders?: Record<string, string>
   /** The fast decisions layer. null (or missing) until the person has been asked. */
   decisions?: DecisionsSettings | null
   /** Always listening: the mic stays on and whatever the person says is picked up when they speak. */
@@ -73,7 +77,14 @@ export type RunRequest = {
   /** The conversation's own agent and folder, so one in the background keeps them. Defaults to settings. */
   harness?: HarnessId
   workdir?: string
+  /** The conversation it's in, so a run on another computer can be found again after mine restarts. */
+  conversationId?: string
+  /** On another computer: allow what needs a yes without asking ("keep going on your own"). Only ever the person's choice. */
+  alone?: boolean
 }
+
+/** A run on another computer that carries on without mine, and what mine knows of it. */
+export type DetachedInfo = { runId: string; conversationId?: string; computer: string; alone: boolean; startedAt: number }
 
 export type AgentEvent = { runId: string } & (
   | { type: 'session'; ref: string }
@@ -85,6 +96,8 @@ export type AgentEvent = { runId: string } & (
   | { type: 'tool-end'; id: string; ok: boolean; output?: string }
   | { type: 'done' }
   | { type: 'error'; message: string }
+  /** A run on another computer went out of reach (it keeps working there), or came back. */
+  | { type: 'away'; away: boolean; computer: string }
 )
 
 export type ThemeState = {
@@ -264,8 +277,37 @@ export interface MineApi {
     /** Save every screen; returns what was kept. */
     save(screens: Screen[]): Promise<Screen[]>
   }
+  /** Other computers mine works on, over SSH. Trusting a host key is only ever a click. */
+  computers: {
+    list(): Promise<ComputersState>
+    add(input: { name?: string; destination: string; port?: number }): Promise<Answer<ComputersState>>
+    rename(id: string, name: string): Promise<ComputersState>
+    remove(id: string): Promise<ComputersState>
+    check(id: string): Promise<ComputerStatus>
+    /** The person compared these fingerprints and clicked Trust. */
+    trust(id: string, fingerprints: string[]): Promise<Answer<ComputerStatus>>
+    /** Its home folder, as a location. */
+    home(id: string): Promise<Answer<string>>
+    onChange(cb: (s: ComputersState) => void): Unsubscribe
+    /** The working folder was on a computer that didn't answer (or has no agents), so mine moved back to this one. */
+    onFellBack(cb: (name: string) => void): Unsubscribe
+  }
+  /**
+   * Each computer's kit: the person's tools an agent there reaches by itself.
+   * Adding, changing and removing are only ever the person's clicks.
+   */
+  kits: {
+    list(): Promise<KitsState>
+    /** Sign in for that computer (or copy what can't be signed in twice) and put it in the kit. */
+    add(computer: string, connection: string, mode: KitMode): Promise<Answer<KitItem>>
+    mode(computer: string, connection: string, mode: KitMode): Promise<Answer<void>>
+    remove(computer: string, connection: string): Promise<Answer<void>>
+    /** Claude Code's own sign-in for that computer (from `claude setup-token`), or null to take it away. */
+    agent(computer: string, token: string | null): Promise<Answer<void>>
+    onChange(cb: (s: KitsState) => void): Unsubscribe
+  }
   files: {
-    /** One folder's contents, folders first. */
+    /** One folder's contents, folders first. Paths may be locations on another computer. */
     list(path: string): Promise<FileListing>
     /** Read a file for preview. */
     read(path: string): Promise<FilePreview>
@@ -336,5 +378,11 @@ export interface MineApi {
     /** Stop one running command and let the agent carry on. False if it couldn't be found. */
     stopTool(runId: string, toolId: string): Promise<boolean>
     onEvent(cb: (e: AgentEvent) => void): Unsubscribe
+    /** Runs on other computers still going (or finished while mine was closed), to pick back up. */
+    detached(): Promise<DetachedInfo[]>
+    /** Pick one back up after a restart: its events arrive again from the start. */
+    attach(runId: string): Promise<void>
+    /** "Keep going on your own" for a run on another computer. Only ever from the person. */
+    alone(runId: string, on: boolean): Promise<Answer<boolean>>
   }
 }

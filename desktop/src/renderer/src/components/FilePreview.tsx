@@ -109,18 +109,23 @@ export function FileHeader({
           {source ? 'Rendered' : 'Source'}
         </button>
       )}
-      <button type="button" onClick={() => void window.mine.files.open(path)} aria-label="Open in its app" title="Open in its app" className={iconButton}>
-        <ExternalLink className="size-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => void window.mine.commands.reveal(path)}
-        aria-label="Show in the file manager"
-        title="Show in the file manager"
-        className={iconButton}
-      >
-        <FolderOpen className="size-3.5" />
-      </button>
+      {/* a file on another computer has no app or file manager here */}
+      {!path.startsWith('ssh://') && (
+        <>
+          <button type="button" onClick={() => void window.mine.files.open(path)} aria-label="Open in its app" title="Open in its app" className={iconButton}>
+            <ExternalLink className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void window.mine.commands.reveal(path)}
+            aria-label="Show in the file manager"
+            title="Show in the file manager"
+            className={iconButton}
+          >
+            <FolderOpen className="size-3.5" />
+          </button>
+        </>
+      )}
       {onExpand && (
         <button type="button" onClick={onExpand} aria-label="Full screen" title="Full screen" className={iconButton}>
           <Maximize2 className="size-3.5" />
@@ -140,9 +145,11 @@ export function FileBody({ path, f, fill }: { path: string; f: Loaded; fill?: bo
     return (
       <p className="px-3.5 py-4 text-[0.9375rem] text-muted-foreground">
         mine can’t show this kind of file.{' '}
-        <button type="button" onClick={() => void window.mine.files.open(path)} className="font-medium text-ink underline underline-offset-2">
-          Open it in its app
-        </button>
+        {!path.startsWith('ssh://') && (
+          <button type="button" onClick={() => void window.mine.files.open(path)} className="font-medium text-ink underline underline-offset-2">
+            Open it in its app
+          </button>
+        )}
       </p>
     )
   if (file.kind === 'image')

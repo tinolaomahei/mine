@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowLeft, Check, Download, FolderOpen, Monitor, Moon, Plus, RefreshCw, RotateCw, ShieldCheck, Sun, Zap } from 'lucide-react'
+import { ArrowLeft, Check, Download, FolderOpen, Laptop, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
 import type { Connection, ConnectionsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
+import { computerOf, type ComputerInfo, type ComputersState } from '@shared/computers'
+import type { Kit, KitMode } from '@shared/kits'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
 import { ConnectionCard } from '@/components/Connections'
 import { entryText, SHORTCUT_GROUPS } from '@/lib/shortcuts'
@@ -13,6 +15,7 @@ import { cn } from '@/lib/utils'
 
 export const SETTINGS_SECTIONS = {
   agent: 'Agent',
+  computers: 'Computers',
   instant: 'Instant commands',
   voice: 'Voice',
   appearance: 'Appearance',
@@ -152,6 +155,370 @@ function AgentSection({
           Change
         </button>
       </Row>
+    </Section>
+  )
+}
+
+// --- computers ---------------------------------------------------------------------------
+
+function statusLine(c: ComputerInfo) {
+  const s = c.status
+  if (s.state === 'checking') return 'Connecting…'
+  if (s.state === 'unknown') return 'Not checked yet.'
+  if (s.state === 'untrusted') return 'New to this computer: check its fingerprint below.'
+  if (s.state === 'error') return s.message
+  return `${s.os || 'Connected'} · ${s.agents.length ? s.agents.join(', ') : 'no agents installed there yet'}`
+}
+
+function ComputerRow({
+  c,
+  here,
+  kit,
+  connections,
+  onUse,
+  onCheck,
+  onTrust,
+  onRemove,
+}: {
+  c: ComputerInfo
+  here: boolean
+  kit: Kit | undefined
+  connections: Connection[]
+  onUse: () => void
+  onCheck: () => void
+  onTrust: (fingerprints: string[]) => void
+  onRemove: () => void
+}) {
+  const s = c.status
+  return (
+    <div className="rounded-xl border border-rule bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-1 basis-[14rem] items-start gap-3">
+          <Server className="mt-0.5 size-4 shrink-0 text-neutral" />
+          <div className="min-w-0">
+            <p className="flex flex-wrap items-baseline gap-x-2 text-[0.9375rem] font-semibold">
+              {c.name}
+              <span className="font-mono text-[10.5px] font-normal text-neutral">
+                {c.destination}
+                {c.port ? `:${c.port}` : ''}
+              </span>
+              {here && <span className="rounded-full bg-paper-2 px-2 py-0.5 font-mono text-[10px] font-normal text-neutral uppercase">Working here</span>}
+            </p>
+            <p className={cn('mt-0.5 text-[0.8125rem] leading-snug break-words', s.state === 'error' ? 'text-ink' : 'text-muted-foreground')}>{statusLine(c)}</p>
+            {s.state === 'error' && s.hint && <p className="mt-1 max-w-[34rem] text-[0.8125rem] leading-snug text-muted-foreground">{s.hint}</p>}
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button type="button" onClick={onCheck} disabled={s.state === 'checking'} className={quiet} aria-label={`Check ${c.name} again`}>
+            <RefreshCw className={cn('size-3.5', s.state === 'checking' && 'animate-spin')} />
+            Check
+          </button>
+          {!here && s.state === 'ok' && (
+            <button type="button" onClick={onUse} className={solid}>
+              Work here
+            </button>
+          )}
+          <button type="button" onClick={onRemove} className={quiet} aria-label={`Remove ${c.name}`} title="Remove">
+            <Trash2 className="size-3.5" />
+          </button>
+        </div>
+      </div>
+      {s.state === 'ok' && <KitPanel c={c} kit={kit} connections={connections} />}
+      {s.state === 'untrusted' && (
+        <div className="mt-3 rounded-lg border border-rule/80 bg-paper-2/60 px-3.5 py-3">
+          <p className="text-[0.875rem] font-semibold">Is this really {c.name}?</p>
+          <p className="mt-1 max-w-[36rem] text-[0.8125rem] leading-snug text-muted-foreground">
+            This computer hasn’t connected to it before. It showed this host key. Check it matches the one on {c.name} itself (run{' '}
+            <code className="font-mono text-[11px]">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> there, or ask whoever runs it). Once you trust it, it goes in your known_hosts,
+            like answering yes in a terminal.
+          </p>
+          <ul className="mt-2 grid gap-1">
+            {s.fingerprints.map((f) => (
+              <li key={f} className="font-mono text-[11px] break-all select-text">
+                {f}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => onTrust(s.fingerprints)} className={solid}>
+              <ShieldCheck className="size-3.5" />
+              It matches, trust it
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// --- a computer's kit: the person's tools an agent there reaches by itself ----------------
+
+const HOW: Record<Kit['items'][number]['how'], string> = {
+  'signed-in': 'its own sign-in',
+  copied: 'a copy of what you pasted',
+  gh: 'the GitHub CLI’s token',
+}
+
+function KitPanel({ c, kit, connections }: { c: ComputerInfo; kit: Kit | undefined; connections: Connection[] }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [pick, setPick] = useState('')
+  const [mode, setMode] = useState<KitMode>('read')
+  const [token, setToken] = useState('')
+  const items = kit?.items ?? []
+  const can = connections.filter((x) => x.status === 'connected' && x.id !== 'mine' && !items.some((i) => i.connection === x.id) && (x.way.kind === 'mcp' || x.way.kind === 'local'))
+  const act = async (label: string, fn: () => Promise<{ ok: boolean; error?: string }>) => {
+    setBusy(label)
+    setError(null)
+    const r = await fn()
+    setBusy(null)
+    if (!r.ok) setError(r.error ?? 'That didn’t work.')
+    return r.ok
+  }
+  const field = 'h-8 rounded-lg border border-rule bg-paper px-2.5 text-[0.8125rem] outline-none focus-visible:border-ink'
+  return (
+    <div className="mt-3 rounded-lg border border-rule/80 bg-paper-2/40 px-3.5 py-3">
+      <p className="text-[0.875rem] font-semibold">Kit</p>
+      <p className="mt-0.5 max-w-[38rem] text-[0.8125rem] leading-snug text-muted-foreground">
+        What an agent on {c.name} reaches by itself, so a task like “build it, then update the ticket” finishes with your laptop shut. Each tool gets a sign-in of {c.name}’s own, which you can revoke on its own. It’s kept there for your user only, so anyone who can log in as you on {c.name} could use it.
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 basis-[14rem] text-[0.8125rem]">
+          <span className="font-semibold">Claude Code’s sign-in</span>
+          <span className="text-muted-foreground">
+            {kit?.agent ? ' is there.' : ' (optional, if it isn’t signed in there): run claude setup-token in a terminal here and paste what it gives you.'}
+          </span>
+        </span>
+        {kit?.agent ? (
+          <button type="button" disabled={!!busy} onClick={() => void act('agent', () => window.mine.kits.agent(c.id, null))} className={quiet}>
+            Take it away
+          </button>
+        ) : (
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void act('agent', () => window.mine.kits.agent(c.id, token)).then((ok) => ok && setToken(''))
+            }}
+          >
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="sk-ant-oat…" autoComplete="off" spellCheck={false} className={cn(field, 'w-44 font-mono')} />
+            <button type="submit" disabled={!token.trim() || !!busy} className={quiet}>
+              Save there
+            </button>
+          </form>
+        )}
+      </div>
+
+      {items.length > 0 && (
+        <ul className="mt-3 grid gap-1.5">
+          {items.map((i) => (
+            <li key={i.connection} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface px-3 py-2">
+              <span className="min-w-0 flex-1 basis-[12rem] text-[0.8125rem]">
+                <span className="font-semibold">{i.name}</span>
+                <span className="text-muted-foreground"> · {HOW[i.how]}</span>
+              </span>
+              <span role="radiogroup" aria-label={`What a run going on its own may do with ${i.name}`} className="flex rounded-full border border-rule p-0.5 text-[0.75rem]">
+                {(['read', 'change'] as KitMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="radio"
+                    aria-checked={i.mode === m}
+                    disabled={!!busy || (i.how === 'gh' && m === 'read')}
+                    onClick={() => i.mode !== m && void act(i.connection, () => window.mine.kits.mode(c.id, i.connection, m))}
+                    className={cn('rounded-full px-2.5 py-1 font-medium disabled:opacity-50', i.mode === m ? 'bg-ink text-paper' : 'text-muted-foreground hover:text-ink')}
+                  >
+                    {m === 'read' ? 'Read only' : 'Read and change'}
+                  </button>
+                ))}
+              </span>
+              <button type="button" disabled={!!busy} onClick={() => void act(i.connection, () => window.mine.kits.remove(c.id, i.connection))} className={quiet} aria-label={`Take ${i.name} out of ${c.name}’s kit`} title="Take it out">
+                <Trash2 className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {can.length > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="A tool to add" className={cn(field, 'min-w-40')}>
+            <option value="">Add a tool…</option>
+            {can.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          <select value={mode} onChange={(e) => setMode(e.target.value as KitMode)} aria-label="While you’re away" className={field}>
+            <option value="read">Read only while you’re away</option>
+            <option value="change">Read and change while you’re away</option>
+          </select>
+          <button
+            type="button"
+            disabled={!pick || !!busy}
+            onClick={() => void act('add', () => window.mine.kits.add(c.id, pick, mode)).then((ok) => ok && setPick(''))}
+            className={solid}
+          >
+            {busy === 'add' ? 'Signing in…' : 'Sign in for ' + c.name}
+          </button>
+        </div>
+      ) : (
+        !items.length && <p className="mt-3 text-[0.8125rem] text-muted-foreground">Connect your tools here first (Settings, Connections), then add them to the kit.</p>
+      )}
+      {error && <p className="mt-2 text-[0.8125rem] text-ink">{error}</p>}
+    </div>
+  )
+}
+
+function AddComputer({ open, onOpen, onAdd }: { open: boolean; onOpen: (open: boolean) => void; onAdd: (input: { name: string; destination: string; port?: number }) => Promise<string | null> }) {
+  const [name, setName] = useState('')
+  const [destination, setDestination] = useState('')
+  const [port, setPort] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const field = 'h-9 w-full rounded-lg border border-rule bg-paper px-3 text-[0.875rem] outline-none focus-visible:border-ink'
+  if (!open)
+    return (
+      <div>
+        <button type="button" onClick={() => onOpen(true)} className={quiet}>
+          <Plus className="size-3.5" />
+          Add a computer
+        </button>
+      </div>
+    )
+  const submit = async () => {
+    setBusy(true)
+    const err = await onAdd({ name, destination: destination.trim(), port: port.trim() ? Number(port) : undefined })
+    setBusy(false)
+    setError(err)
+    if (!err) {
+      onOpen(false)
+      setName('')
+      setDestination('')
+      setPort('')
+    }
+  }
+  return (
+    <form
+      className="grid gap-3 rounded-xl border border-rule bg-surface px-4 py-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit()
+      }}
+    >
+      <p className="max-w-[36rem] text-[0.8125rem] leading-snug text-muted-foreground">
+        mine connects with the ssh already on this computer, using your SSH keys and ~/.ssh/config, never a password. If <code className="font-mono text-[11px]">ssh</code> and the address works in a
+        terminal without asking anything, it works here. The other computer needs Linux or macOS, and an agent like Claude Code installed there.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_6rem]">
+        <label className="grid gap-1 text-[0.8125rem] font-medium">
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Dev box" className={field} />
+        </label>
+        <label className="grid gap-1 text-[0.8125rem] font-medium">
+          Address
+          <input
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+            placeholder="you@devbox.local"
+            autoFocus
+            spellCheck={false}
+            autoCapitalize="off"
+            className={cn(field, 'font-mono text-[12px]')}
+          />
+        </label>
+        <label className="grid gap-1 text-[0.8125rem] font-medium">
+          Port
+          <input value={port} onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ''))} placeholder="22" inputMode="numeric" className={cn(field, 'font-mono text-[12px]')} />
+        </label>
+      </div>
+      {error && <p className="text-[0.8125rem] text-ink">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={busy || !destination.trim()} className={solid}>
+          Add and connect
+        </button>
+        <button type="button" onClick={() => (onOpen(false), setError(null))} className={quiet}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function ComputersSection({
+  state,
+  connections,
+  workdir,
+  adding,
+  onAdding,
+  onUse,
+  onRemove,
+}: {
+  state: ComputersState | null
+  connections: Connection[]
+  workdir: string
+  adding: boolean
+  onAdding: (open: boolean) => void
+  onUse: (id: string | null) => void
+  onRemove: (c: ComputerInfo) => void
+}) {
+  const on = computerOf(workdir)
+  const list = state?.computers ?? []
+  const [kits, setKits] = useState<Record<string, Kit>>({})
+  useEffect(() => {
+    void window.mine.kits.list().then(setKits)
+    return window.mine.kits.onChange(setKits)
+  }, [])
+  return (
+    <Section
+      id="computers"
+      title="Computers"
+      about="Agents can work on another computer: one at home, a friend’s, or a small Linux box in the cloud. mine reaches it over SSH. Your data, widgets and connections stay here."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-rule bg-surface px-4 py-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <Laptop className="mt-0.5 size-4 shrink-0 text-neutral" />
+          <div>
+            <p className="flex items-baseline gap-2 text-[0.9375rem] font-semibold">
+              This computer
+              {!on && <span className="rounded-full bg-paper-2 px-2 py-0.5 font-mono text-[10px] font-normal text-neutral uppercase">Working here</span>}
+            </p>
+            <p className="mt-0.5 text-[0.8125rem] text-muted-foreground">Where mine itself runs.</p>
+          </div>
+        </div>
+        {on && (
+          <button type="button" onClick={() => onUse(null)} className={solid}>
+            Work here
+          </button>
+        )}
+      </div>
+      {list.map((c) => (
+        <ComputerRow
+          key={c.id}
+          c={c}
+          here={on === c.id}
+          kit={kits[c.id]}
+          connections={connections}
+          onUse={() => onUse(c.id)}
+          onCheck={() => void window.mine.computers.check(c.id)}
+          onTrust={(fp) => void window.mine.computers.trust(c.id, fp)}
+          onRemove={() => onRemove(c)}
+        />
+      ))}
+      {state && !state.ssh ? (
+        <Row label="No ssh on this computer" detail="Install OpenSSH to work on other computers. On Windows it’s the optional feature called OpenSSH Client." />
+      ) : (
+        <AddComputer
+          open={adding}
+          onOpen={onAdding}
+          onAdd={async (input) => {
+            const r = await window.mine.computers.add(input)
+            return r.ok ? null : r.error
+          }}
+        />
+      )}
     </Section>
   )
 }
@@ -619,6 +986,14 @@ export type SettingsPageProps = {
   onRescan: () => Promise<void>
   onWorkdir: () => void
   onExplore: () => void
+  computers: ComputersState | null
+  /** Work on that computer (null: this one), in the folder last used there. */
+  onComputer: (id: string | null) => void
+  onRemoveComputer: (c: ComputerInfo) => void
+  addingComputer: boolean
+  onAddingComputer: (open: boolean) => void
+  /** The working folder as the person reads it: devbox:~/code. */
+  folderLabel: string
   decisions: { provider: string | null; model?: string }
   onDecisions: () => void
   speech: SpeechStatus | null
@@ -691,11 +1066,20 @@ export function SettingsPage(p: SettingsPageProps) {
             <AgentSection
               harnesses={p.harnesses}
               current={p.harness}
-              workdir={p.workdir}
+              workdir={p.folderLabel}
               onHarness={p.onHarness}
               onRescan={p.onRescan}
               onWorkdir={p.onWorkdir}
               onExplore={p.onExplore}
+            />
+            <ComputersSection
+              state={p.computers}
+              connections={p.connections?.connections ?? []}
+              workdir={p.workdir}
+              adding={p.addingComputer}
+              onAdding={p.onAddingComputer}
+              onUse={p.onComputer}
+              onRemove={p.onRemoveComputer}
             />
             <InstantSection provider={p.decisions.provider} model={p.decisions.model} onChange={p.onDecisions} />
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />

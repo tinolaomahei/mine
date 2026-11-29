@@ -22,6 +22,12 @@ export type Turn =
       tools: ToolCall[]
       state: 'running' | 'done' | 'error'
       error?: string
+      /** It runs on another computer, on its own: it keeps going when this one sleeps or mine quits. */
+      remote?: boolean
+      /** That computer is out of reach right now (by name). It keeps working there. */
+      away?: string
+      /** "Keep going on your own": what needs a yes is allowed without asking. */
+      alone?: boolean
       /** Widgets and views the agent showed under its reply. */
       views?: CommandView[]
     }
@@ -89,12 +95,18 @@ const toStored = (turns: Turn[]) =>
     return rest
   })
 
-/** Turns as reopened: anything still marked running was cut off when mine closed. */
-function fromStored(turns: unknown[]): Turn[] {
+/**
+ * Turns as reopened: anything still marked running was cut off when mine
+ * closed, except a run on another computer that kept going (`going`), which is
+ * read again from its start.
+ */
+function fromStored(turns: unknown[], going?: string): Turn[] {
   return (turns as Turn[]).map((t) =>
-    t.kind === 'agent' && t.state === 'running'
-      ? { ...t, state: 'error', error: 'mine closed before this finished.', tools: settle(t.tools) }
-      : t,
+    t.kind === 'agent' && t.id === going
+      ? { ...t, state: 'running', text: '', tools: [], error: undefined, away: undefined }
+      : t.kind === 'agent' && t.state === 'running'
+        ? { ...t, state: 'error', error: 'mine closed before this finished.', tools: settle(t.tools) }
+        : t,
   )
 }
 
@@ -250,6 +262,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     }
     const runId = uid()
     const folder = c.workdir ?? workdirRef.current
+    const remote = folder?.startsWith('ssh://') ?? false
     // no session for this harness yet, but there's history: bring it up to speed
     const joining = !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
     const prompt = (joining ? recap(c.turns) : '') + c.preface + said
@@ -263,11 +276,11 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       turns: [
         ...x.turns,
         { id: uid(), kind: 'user', text: said, via },
-        { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running' },
+        { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
     try {
-      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder })
+      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder, conversationId: convId })
     } catch (err) {
       update(convId, (x) => ({
         ...x,
@@ -317,10 +330,12 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
                       : x,
                   ),
                 }
+              case 'away':
+                return { ...t, away: e.away ? e.computer : undefined }
               case 'done':
-                return { ...t, state: 'done', text: t.text.trim(), tools: settle(t.tools) }
+                return { ...t, state: 'done', text: t.text.trim(), tools: settle(t.tools), away: undefined }
               case 'error':
-                return { ...t, state: 'error', error: e.message, tools: settle(t.tools) }
+                return { ...t, state: 'error', error: e.message, tools: settle(t.tools), away: undefined }
             }
           }),
         )
@@ -335,6 +350,27 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       }),
     [],
   )
+
+  // ---- runs on other computers that kept going while mine was closed ----
+  useEffect(() => {
+    void (async () => {
+      for (const d of await window.mine.agent.detached()) {
+        if (!d.conversationId) continue
+        if (!convsRef.current[d.conversationId]) {
+          const got = await window.mine.conversations.get(d.conversationId)
+          if (!got) continue
+          const rec = got.record
+          const turns = fromStored(rec.turns, d.runId)
+          const h = rec.harness ? { id: rec.harness, name: (turns.find((t) => t.id === d.runId) as { harness?: string } | undefined)?.harness ?? rec.harness } : agentNow()
+          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness }
+          convsRef.current = { ...convsRef.current, [c.id]: c }
+          setConvs(convsRef.current)
+        } else update(d.conversationId, (x) => ({ ...x, runId: d.runId, turns: fromStored(x.turns, d.runId) }))
+        setTurnsOf(d.conversationId, (ts) => ts.map((t) => (t.id === d.runId && t.kind === 'agent' ? { ...t, remote: true, alone: d.alone } : t)))
+        void window.mine.agent.attach(d.runId)
+      }
+    })()
+  }, [])
 
   // ---- the agent and folder in settings belong to the conversation on screen ----
   useEffect(() => {
@@ -586,6 +622,16 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     )
   }, [])
 
+  /** "Keep going on your own" for the run on screen, on another computer. Only ever the person's choice. */
+  const setAlone = useCallback(async (on: boolean) => {
+    const c = active()
+    const runId = c?.runId
+    if (!c || !runId) throw new Error('Nothing’s running.')
+    const r = await window.mine.agent.alone(runId, on)
+    if (!r.ok) throw new Error(r.error)
+    setTurnsOf(c.id, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, alone: on } : t)))
+  }, [])
+
   const clearQueued = useCallback(() => update(activeRef.current, (x) => (x.queued ? { ...x, queued: null } : x)), [])
 
   const c = convs[activeId] ?? Object.values(convs)[0]
@@ -626,6 +672,10 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     send,
     stop,
     stopTool,
+    setAlone,
+    /** The run on screen is on another computer, keeping going on its own. */
+    runningThere: current?.kind === 'agent' && !!current.remote,
+    alone: current?.kind === 'agent' && !!current.alone,
     reset,
     open,
     addLocal,

@@ -2,6 +2,8 @@ import { openSync, readSync, closeSync, readdirSync, readFileSync, statSync, wri
 import { dirname, extname, join } from 'node:path'
 import { ipcMain, shell } from 'electron'
 import type { FileEntry, FileListing, FilePreview, FileSaved } from '@shared/commands'
+import { isRemote } from '@shared/computers'
+import * as remote from './remote/files'
 
 // Reading a file for the preview in a file view: text (capped), images as
 // data URLs, and anything binary or huge just described.
@@ -24,13 +26,7 @@ export function previewFile(path: string): FilePreview {
   const st = statSync(path)
   if (st.isDirectory()) return { kind: 'error', path, message: 'That’s a folder.' }
   const ext = extname(path).toLowerCase()
-  const base = { path, size: st.size, modified: st.mtimeMs }
-
-  if (IMAGES[ext]) {
-    if (st.size > IMAGE_MAX) return { kind: 'binary', ...base }
-    return { kind: 'image', ...base, src: `data:${IMAGES[ext]};base64,${readFileSync(path).toString('base64')}` }
-  }
-
+  if (IMAGES[ext]) return previewBytes(path, st.size, st.mtimeMs, st.size > IMAGE_MAX ? undefined : readFileSync(path))
   const n = Math.min(st.size, TEXT_MAX)
   const buf = Buffer.alloc(n)
   const fd = openSync(path, 'r')
@@ -39,12 +35,27 @@ export function previewFile(path: string): FilePreview {
   } finally {
     closeSync(fd)
   }
+  return previewBytes(path, st.size, st.mtimeMs, buf)
+}
+
+/** How many bytes a preview needs: all of an image (if it isn't huge), the start of anything else. */
+export const previewLimit = (path: string, size?: number) => {
+  const image = !!IMAGES[extname(path).toLowerCase()]
+  return image ? (size !== undefined && size > IMAGE_MAX ? 0 : IMAGE_MAX) : TEXT_MAX
+}
+
+/** A preview from a file's first bytes (all of them, for an image). No bytes: too big to show. */
+export function previewBytes(path: string, size: number, modified: number, buf: Buffer | undefined): FilePreview {
+  const ext = extname(path).toLowerCase()
+  const base = { path, size, modified }
+  if (!buf) return { kind: 'binary', ...base }
+  if (IMAGES[ext]) return { kind: 'image', ...base, src: `data:${IMAGES[ext]};base64,${buf.toString('base64')}` }
   // a NUL byte early on means it isn't text
   if (buf.subarray(0, 8192).includes(0)) return { kind: 'binary', ...base }
   let text = buf.toString('utf8')
   const bom = text.charCodeAt(0) === 0xfeff
-  if (st.size > TEXT_MAX) text = text.slice(0, text.lastIndexOf('\n') > 0 ? text.lastIndexOf('\n') : text.length)
-  return { kind: 'text', ...base, text: text.replace(/^﻿/, ''), truncated: st.size > TEXT_MAX, ext, bom }
+  if (size > TEXT_MAX) text = text.slice(0, text.lastIndexOf('\n') > 0 ? text.lastIndexOf('\n') : text.length)
+  return { kind: 'text', ...base, text: text.replace(/^﻿/, ''), truncated: size > TEXT_MAX, ext, bom }
 }
 
 const LIST_MAX = 3000
@@ -94,22 +105,26 @@ export function saveFile(path: string, text: string, expected?: number, force = 
 }
 
 export function wireFiles() {
-  ipcMain.handle('files:write', (_e, path: string, text: string, expected?: number, force?: boolean) =>
-    saveFile(String(path), String(text), expected, force === true),
-  )
-  ipcMain.handle('files:list', (_e, path: string) => {
+  ipcMain.handle('files:write', (_e, path: string, text: string, expected?: number, force?: boolean) => {
+    if (isRemote(path)) return remote.saveFile(String(path), String(text), expected, force === true)
+    return saveFile(String(path), String(text), expected, force === true)
+  })
+  ipcMain.handle('files:list', async (_e, path: string) => {
+    if (isRemote(path)) return remote.listDir(String(path))
     try {
       return listDir(String(path))
     } catch (err) {
       return { path, entries: [], error: (err as NodeJS.ErrnoException).code === 'EPERM' ? 'mine isn’t allowed to read that folder.' : (err as Error).message }
     }
   })
-  ipcMain.handle('files:read', (_e, path: string) => {
+  ipcMain.handle('files:read', async (_e, path: string) => {
+    if (isRemote(path)) return remote.previewFile(String(path))
     try {
       return previewFile(String(path))
     } catch (err) {
       return { kind: 'error', path, message: (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'That file isn’t there any more.' : (err as Error).message }
     }
   })
-  ipcMain.handle('files:open', (_e, path: string) => shell.openPath(String(path)))
+  // a file on another computer has no app here to open it in
+  ipcMain.handle('files:open', (_e, path: string) => (isRemote(path) ? 'That file is on another computer.' : shell.openPath(String(path))))
 }

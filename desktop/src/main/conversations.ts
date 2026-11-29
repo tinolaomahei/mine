@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path'
 import { app, ipcMain } from 'electron'
 import type { ConversationRecord, ConversationSummary } from '@shared/ipc'
+import { computerOf, isRemote } from '@shared/computers'
+import { getComputer } from './remote/computers'
 
 // Saved conversations: one JSON file each in userData/conversations. The list
 // is built once from disk and kept in memory after that.
@@ -70,7 +72,10 @@ export function wireConversations() {
   ipcMain.handle('conversations:list', () => [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt))
   ipcMain.handle('conversations:get', (_e, id: string) => {
     const record = read(fileOf(id))
-    return record ? { record, workdirExists: !!record.workdir && existsSync(record.workdir) } : null
+    if (!record) return null
+    // a folder on another computer is there while mine still knows the computer; checking would wait on the network
+    const there = isRemote(record.workdir) ? !!getComputer(computerOf(record.workdir)!) : !!record.workdir && existsSync(record.workdir)
+    return { record, workdirExists: there }
   })
   ipcMain.handle('conversations:save', (_e, r: ConversationRecord) => save(r))
   ipcMain.handle('conversations:delete', (_e, id: string) => {

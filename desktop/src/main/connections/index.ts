@@ -41,7 +41,7 @@ import { apiGet, fill } from './api'
 import { fetchLogo, isLogo } from './logo'
 import { runCommand } from './command'
 import { McpClient, resultData, Unauthorized, type RemoteTool } from './mcp-client'
-import { cancelSignIn, NeedsClient, refresh, signIn, type OAuthClient, type Tokens } from './oauth'
+import { cancelSignIn, NeedsClient, refresh, signIn, type OAuthClient, type SignInPlan, type Tokens } from './oauth'
 
 // The person's connections to the tools they use, and the sources that pull
 // data from them into collections. See src/shared/connections.ts.
@@ -621,6 +621,34 @@ export async function startSignIn(id: string) {
     const msg = err instanceof NeedsClient ? `${(err as Error).message} Try another way below, if there is one.` : (err as Error).message
     update(c, { status: 'todo', error: msg })
     return { ok: false, error: msg }
+  }
+}
+
+/**
+ * What a computer's kit needs to reach a connection itself (main/remote/kit.ts):
+ * for a sign-in, how to sign in afresh, so the other computer gets a grant of
+ * its own and never this one's tokens; for pasted details, the filled-in
+ * headers, which the person chose to copy there; and which of its tools only
+ * read. Main only.
+ */
+export async function connectionForKit(id: string): Promise<
+  | { kind: 'oauth'; name: string; url: string; plan: SignInPlan; readOnly: string[] }
+  | { kind: 'fields'; name: string; url: string; headers: Record<string, string>; readOnly: string[] }
+  | { kind: 'local'; name: string }
+> {
+  const c = find(id)
+  if (c.way.kind === 'local') return { kind: 'local', name: c.name }
+  if (c.way.kind !== 'mcp') throw new Error(`${c.name} reaches its service through its web API, which an agent on another computer can’t use yet. Connect it through its MCP server instead, if it has one.`)
+  if (c.status !== 'connected') throw new Error(`Connect ${c.name} here first, so mine can see what it can do.`)
+  const readOnly = (await withSignIn(c, (m) => m.tools()).catch(() => [])).filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name)
+  if (c.way.auth === 'fields') return { kind: 'fields', name: c.name, url: c.way.url, headers: await headersFor(c), readOnly }
+  const cfg = oauthConfig()
+  return {
+    kind: 'oauth',
+    name: c.name,
+    url: c.way.url,
+    plan: { kind: 'mcp', url: c.way.url, scopes: c.way.scopes, registered: c.way.client ? cfg.clients[c.way.client] : undefined, cimd: cfg.cimd },
+    readOnly,
   }
 }
 

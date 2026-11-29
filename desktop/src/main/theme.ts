@@ -71,23 +71,12 @@ export function watchTheme(getWin: () => BrowserWindow | undefined) {
 export function agentContext(pipe?: { path: string; token: string }) {
   const d = dir()
   const mcpConfig = join(d, 'mcp.json')
-  writeFileSync(
-    mcpConfig,
-    JSON.stringify(
-      {
-        mcpServers: {
-          mine: {
-            type: 'stdio',
-            command: process.execPath,
-            args: [join(__dirname, 'theme-mcp.js')],
-            env: { ELECTRON_RUN_AS_NODE: '1', MINE_DIR: d, ...(pipe ? { MINE_PIPE: pipe.path, MINE_TOKEN: pipe.token } : {}) },
-          },
-        },
-      },
-      null,
-      2,
-    ),
-  )
+  const mcp = {
+    command: process.execPath,
+    args: [join(__dirname, 'theme-mcp.js')],
+    env: { ELECTRON_RUN_AS_NODE: '1', MINE_DIR: d, ...(pipe ? { MINE_PIPE: pipe.path, MINE_TOKEN: pipe.token } : {}) } as Record<string, string>,
+  }
+  writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { mine: { type: 'stdio', ...mcp } } }, null, 2))
 
   const common = `You are running inside mine, a desktop app. The person talks to you by voice (transcribed, so expect the odd misheard word) or by typing, and reads your replies in a chat view that renders Markdown. Keep replies short and plain.
 
@@ -120,13 +109,27 @@ When the person tells you what they do day to day, or names a tool they use ("I 
 3. Once a connection says connected, look at connection_tools, try a small read with connection_call to see the shape, then save_source to keep it syncing into the collection (the person approves it). Then put the widget on their screen with run_command add-widget.
 Keep it short and practical; the checklist does the explaining.`
 
+  const tools = `Use the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, and for usage events list_events and save_event_route.`
+
+  /** Where you are, for an agent on another computer. */
+  const away = (name: string, withTools: boolean) =>
+    `You are running on ${name}, a different computer from the one mine is on. The person reached it from mine over SSH. Your working folder and everything you run are on ${name}; mine itself, its theme, widgets, data and the person's connections stay on their own computer.${
+      withTools
+        ? ' The mine MCP tools reach back to it, so use them exactly as you would there. set_workdir takes a folder on ' + name + '.'
+        : " mine’s own tools aren’t reachable from here, so you can’t restyle mine or change its abilities from this computer; say so if asked, and suggest running the agent on their own computer for that."
+    }`
+
   return {
+    /** How to start mine's MCP server here (an agent on another computer reaches it through main/mcp/bridge.ts). */
+    mcp,
     claude: {
       mcpConfig,
-      systemPrompt: `${common}\n\nUse the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, and for usage events list_events and save_event_route.`,
+      systemPrompt: `${common}\n\n${tools}`,
     },
     pi: {
-      systemPrompt: `${common}\n\nThe theme lives in ${themeFile(d)} as JSON with optional fields name, light, dark, fonts {display, ui, body, mono, google[]}, radius. light and dark map tokens to CSS colours (#hex, rgb(), hsl(), oklch()). Tokens: ${Object.keys(resolveTheme({}).light).join(', ')}. Write only what differs from the default. The app picks up the file as soon as you save it. To show a mode, set "theme" to "light", "dark" or "system" in ${join(d, 'settings.json')}. To change the working folder, set "workdir" (an absolute path) in the same file.
+      systemPrompt: `${common}
+
+The theme lives in ${themeFile(d)} as JSON with optional fields name, light, dark, fonts {display, ui, body, mono, google[]}, radius. light and dark map tokens to CSS colours (#hex, rgb(), hsl(), oklch()). Tokens: ${Object.keys(resolveTheme({}).light).join(', ')}. Write only what differs from the default. The app picks up the file as soon as you save it. To show a mode, set "theme" to "light", "dark" or "system" in ${join(d, 'settings.json')}. To change the working folder, set "workdir" (an absolute path) in the same file.
 
 Abilities are files too:
 COMMANDS go in ${join(d, 'commands')}.
@@ -137,6 +140,10 @@ ${WIDGET_GUIDE}
 
 DATA is in ${join(d, 'data')}: one file per collection, <collection>.json, shaped { "docs": { "<id>": { "id": "<id>", ...fields } } }. Write the whole file at once.`,
     },
+    /** For a run on another computer: Claude Code gets mine's tools through the bridge; Pi's files are out of reach. */
+    remote: (name: string) => ({
+      claude: { systemPrompt: `${common}\n\n${tools}\n\n${away(name, true)}` },
+      pi: { systemPrompt: `${common}\n\n${away(name, false)}` },
+    }),
   }
 }
-

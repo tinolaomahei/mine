@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import type { FileEntry, FileListing, FilePreview } from '@shared/commands'
+import { isRemote, locationOf, parseLocation } from '@shared/computers'
 import { languageName, languageOf } from '@/lib/highlight'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -64,7 +65,16 @@ const readWidth = () => {
   }
 }
 
-function segments(path: string) {
+function segments(at: string) {
+  // a folder on another computer: its POSIX path, each step kept as a location there
+  if (isRemote(at)) {
+    const { computer, path } = parseLocation(at)
+    return [{ name: '/', path: locationOf(computer, '/') }, ...localSegments(path).map((s) => ({ ...s, path: locationOf(computer, s.path) }))]
+  }
+  return localSegments(at)
+}
+
+function localSegments(path: string) {
   // C:\Users\me\x → C:\, C:\Users, C:\Users\me, C:\Users\me\x
   const sep = path.includes('\\') ? '\\' : '/'
   const parts = path.split(/[\\/]/).filter(Boolean)
@@ -79,8 +89,21 @@ function segments(path: string) {
 
 const parentName = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] ?? ''
 
-export const Explorer = forwardRef<ExplorerHandle, { root: string; file?: string; onClose: () => void }>(function Explorer(
-  { root, file, onClose },
+export const Explorer = forwardRef<
+  ExplorerHandle,
+  {
+    root: string
+    file?: string
+    onClose: () => void
+    /** Where the root is, for the title: "devbox" for a folder on another computer. */
+    computer?: string
+    /** Offer "Work here" on the folder showing, to make it the working folder. */
+    onWorkHere?: (folder: string) => void
+    /** The working folder now, so "Work here" isn't offered on it. */
+    workdir?: string
+  }
+>(function Explorer(
+  { root, file, onClose, computer, onWorkHere, workdir },
   ref,
 ) {
   const [history, setHistory] = useState({ stack: [root], at: 0 })
@@ -424,9 +447,17 @@ export const Explorer = forwardRef<ExplorerHandle, { root: string; file?: string
             <button type="button" onClick={refreshTree} aria-label="Refresh" title="Refresh" className={iconButton}>
               <RotateCw className="size-3.5" />
             </button>
-            <button type="button" onClick={() => void window.mine.commands.reveal(cwd)} aria-label="Show in the file manager" title="Show in the file manager" className={iconButton}>
-              <FolderOpen className="size-3.5" />
-            </button>
+            {computer && <span className="mr-1 shrink-0 rounded-full bg-paper-2 px-2.5 py-0.5 font-mono text-[10.5px] text-neutral">on {computer}</span>}
+            {onWorkHere && cwd !== workdir && (
+              <button type="button" onClick={() => onWorkHere(cwd)} className="mr-1 flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-solid px-3 text-sm font-medium text-on-solid hover:bg-solid-hover" title="Make this the working folder">
+                Work here
+              </button>
+            )}
+            {!isRemote(cwd) && (
+              <button type="button" onClick={() => void window.mine.commands.reveal(cwd)} aria-label="Show in the file manager" title="Show in the file manager" className={iconButton}>
+                <FolderOpen className="size-3.5" />
+              </button>
+            )}
             <Dialog.Close className="ml-1 flex h-8 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2" title="Close (Esc)">
               <Minimize2 className="size-3.5" />
               Close
@@ -734,18 +765,23 @@ function FileBar({
           {tab.dirty ? 'Save' : 'Saved'}
         </Button>
       )}
-      <button type="button" onClick={() => void window.mine.files.open(tab.path)} aria-label="Open in its app" title="Open in its app" className={iconButton}>
-        <ExternalLink className="size-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => void window.mine.commands.reveal(tab.path)}
-        aria-label="Show in the file manager"
-        title="Show in the file manager"
-        className={iconButton}
-      >
-        <FolderOpen className="size-3.5" />
-      </button>
+      {/* a file on another computer has no app or file manager here */}
+      {!isRemote(tab.path) && (
+        <>
+          <button type="button" onClick={() => void window.mine.files.open(tab.path)} aria-label="Open in its app" title="Open in its app" className={iconButton}>
+            <ExternalLink className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void window.mine.commands.reveal(tab.path)}
+            aria-label="Show in the file manager"
+            title="Show in the file manager"
+            className={iconButton}
+          >
+            <FolderOpen className="size-3.5" />
+          </button>
+        </>
+      )}
     </div>
   )
 }

@@ -46,7 +46,11 @@ export const EVENTS = {
     props: { command: 'name', by: BY, ok: 'boolean', ms: 'ms' },
   },
   'message.sent': { what: 'You said or typed something, and whether an instant command or the agent took it. Never what you said.', props: { via: VIA, to: { enum: ['instant', 'agent'] } } },
-  'agent.run': { what: 'An agent started working, and which kind (Claude Code, Codex…).', props: { harness: 'name' } },
+  'agent.run': {
+    what: 'An agent started working, which kind (Claude Code, Codex…), and whether on this computer or another one over SSH. Never which computer.',
+    props: { harness: 'name', on: { enum: ['this', 'ssh'] } },
+  },
+  'computer.added': { what: 'You added another computer for agents to work on. Never its name or address.', props: {} },
   'connection.connected': { what: 'A tool you use got connected: which of mine’s services, or “own”. Never your account.', props: { service: 'name', kind: { enum: ['mcp', 'api', 'local'] } } },
   'ability.approved': { what: 'You approved something an agent made.', props: { kind: { enum: ['command', 'widget', 'source', 'route'] } } },
   'appearance.changed': { what: 'You switched light, dark or system.', props: { mode: { enum: ['light', 'dark', 'system'] } } },

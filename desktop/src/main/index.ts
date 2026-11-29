@@ -1,8 +1,9 @@
 import { isAbsolute, join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, session, shell, type MenuItemConstructorOptions } from 'electron'
-import type { Answer, HarnessId, RunRequest, Settings } from '@shared/ipc'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type MenuItemConstructorOptions } from 'electron'
+import type { Answer, DetachedInfo, HarnessId, RunRequest, Settings } from '@shared/ipc'
 import { detectHarnesses } from './harness/detect'
-import { cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
+import { attachThere, cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
+import { detachedRun, detachedRuns, retryAway, setAlone } from './remote/detached'
 import { getSettings, setSettings } from './settings'
 import { feedSpeech, onHandsFree, onSpeechStatus, prepareSpeech, speechStatus, startListening, stopListening, stopSpeech, transcribe } from './speech/service'
 import { agentContext, frameColors, watchTheme } from './theme'
@@ -21,6 +22,11 @@ import { emit, eventsPipe, stopEvents, wireEvents } from './events'
 import { adapter } from './harness/registry'
 import { dataCall, dataDir } from './data-store'
 import { mkdirSync, statSync, watch } from 'node:fs'
+import { computerOf, isRemote, locationOf, parseLocation } from '@shared/computers'
+import { getComputer, remoteFolder, remoteFolderThere, remoteHarnesses, wireComputers } from './remote/computers'
+import { closeAllSessions } from './remote/ssh'
+import { kitChange, wireKits } from './remote/kit'
+import { stopBridge } from './mcp/bridge'
 
 
 // One place on disk for settings and the speech model, however we're launched.
@@ -125,11 +131,27 @@ const runs = new Map<string, { folder: string; agent: string }>()
 function ask(tool: string, input: unknown, runId?: string, outside?: string, who?: string) {
   const run = runs.get(runId ?? '')
   const s = getSettings()
+  // an agent on another computer changing something through its kit: an account elsewhere, never covered by "allow all"
+  const there = run && computerOf(run.folder)
+  if (!outside && there) outside = kitChange(there, tool)
   return askPermission({ tool, input, runId, outside, folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
 }
 
 function wireIpc() {
-  ipcMain.handle('harness:detect', () => detectHarnesses(true))
+  // the agents on whichever computer the working folder is on
+  ipcMain.handle('harness:detect', async () => {
+    const s = getSettings()
+    const id = computerOf(s.workdir)
+    if (id && getComputer(id)) {
+      const there = await remoteHarnesses(id, true)
+      if (there.some((h) => h.found)) return there
+      // it isn't answering (or has no agents): carry on here rather than strand the person on another computer
+      const back = s.folders?.this && isFolder(s.folders.this) ? s.folders.this : app.getPath('home')
+      win?.webContents.send('settings:changed', setSettings({ workdir: back }))
+      win?.webContents.send('computers:fell-back', getComputer(id)!.name)
+    }
+    return detectHarnesses(true)
+  })
 
   ipcMain.handle('settings:get', () => getSettings())
   ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) => {
@@ -156,15 +178,23 @@ function wireIpc() {
     })
     return res.canceled ? null : (res.filePaths[0] ?? null)
   })
-  ipcMain.handle('settings:use-workdir', (_e, folder: string): Answer<Settings> => {
+  ipcMain.handle('settings:use-workdir', async (_e, folder: string): Promise<Answer<Settings>> => {
+    if (isRemote(folder)) {
+      const id = computerOf(folder)!
+      if (!getComputer(id)) return { ok: false, error: `mine doesn’t know the computer ${id} any more.` }
+      if (!(await remoteFolderThere(folder))) return { ok: false, error: `${folder} isn’t there any more.` }
+      return { ok: true, value: getSettings().workdir === folder ? getSettings() : setSettings({ workdir: folder }) }
+    }
     const there = typeof folder === 'string' && !!folder && !!statSync(folder, { throwIfNoEntry: false })?.isDirectory()
     if (!there) return { ok: false, error: `${folder} isn’t there any more.` }
     return { ok: true, value: getSettings().workdir === folder ? getSettings() : setSettings({ workdir: folder }) }
   })
   ipcMain.handle('settings:copy-workdir', () => {
+    // a folder on another computer copies as its path there, which is what a terminal on it wants
     const { workdir } = getSettings()
-    clipboard.writeText(workdir)
-    return workdir
+    const path = isRemote(workdir) ? parseLocation(workdir).path : workdir
+    clipboard.writeText(path)
+    return path
   })
 
   ipcMain.handle('speech:status', () => speechStatus())
@@ -182,10 +212,10 @@ function wireIpc() {
     const settings = getSettings()
     // a conversation keeps its own agent and folder, while they're still there
     const harness = req.harness && isHarness(req.harness) ? req.harness : settings.harness
-    const workdir = req.workdir && isFolder(req.workdir) ? req.workdir : settings.workdir
+    const workdir = req.workdir && (isFolder(req.workdir) || (isRemote(req.workdir) && !!getComputer(computerOf(req.workdir)!))) ? req.workdir : settings.workdir
     if (!harness) throw new Error('Pick a harness first.')
     runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
-    emit('agent.run', { harness })
+    emit('agent.run', { harness, on: isRemote(workdir) ? 'ssh' : 'this' })
     // what's syncing changes between runs, so each run is told afresh
     let brief = ''
     try {
@@ -196,13 +226,50 @@ function wireIpc() {
     const run = brief
       ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${brief}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${brief}` } }
       : ctx
+    // on another computer: told where it is, with mine's tools reached through the bridge
+    const remote = isRemote(workdir)
+      ? {
+          ctx: (name: string) => {
+            const r = ctx.remote(name)
+            const add = (p: string) => (brief ? `${p}\n\n${brief}` : p)
+            return { claude: { mcpConfig: '', systemPrompt: add(r.claude.systemPrompt) }, pi: { systemPrompt: add(r.pi.systemPrompt) } }
+          },
+          mcp: ctx.mcp,
+          env: {},
+        }
+      : undefined
     void runAgent(harness, workdir, run, req, (ev) => {
       if (!e.sender.isDestroyed()) e.sender.send('agent:event', ev)
-    }).finally(() => {
+    }, remote).finally(() => {
       // whatever it was still asking the person about no longer matters
       runs.delete(req.runId)
       dropPermissions(req.runId)
     })
+  })
+  // runs on other computers that outlived the last mine, to pick back up
+  ipcMain.handle('agent:detached', (): DetachedInfo[] =>
+    detachedRuns().map((r) => ({ runId: r.runId, conversationId: r.conversationId, computer: r.computer, alone: r.alone, startedAt: r.startedAt })),
+  )
+  ipcMain.handle('agent:attach', (e, runId: string) => {
+    const rec = detachedRun(String(runId))
+    if (!rec) return
+    runs.set(rec.runId, { folder: locationOf(rec.computer, rec.dir), agent: rec.agent })
+    attachThere(rec.runId, (ev) => {
+      if (!e.sender.isDestroyed()) e.sender.send('agent:event', ev)
+      if (ev.type === 'done' || ev.type === 'error') {
+        runs.delete(rec.runId)
+        dropPermissions(rec.runId)
+      }
+    }, { ctx: () => ctx, mcp: ctx.mcp, env: {} })
+  })
+  // "keep going on your own": only ever from the window, where the command refuses agents (App.tsx)
+  ipcMain.handle('agent:alone', async (_e, runId: string, on: boolean): Promise<Answer<boolean>> => {
+    try {
+      await setAlone(String(runId), on === true)
+      return { ok: true, value: on === true }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
   })
   ipcMain.handle('agent:cancel', (_e, runId: string) => cancelAgent(runId))
   ipcMain.handle('agent:stop-tool', (_e, runId: string, toolId: string) => stopTool(runId, toolId))
@@ -243,6 +310,11 @@ app.whenReady().then(() => {
   wireUpdates(() => win)
   wireCollections(() => win)
   wireEvents(() => win)
+  wireComputers(() => win)
+  wireKits(() => win)
+  // the laptop opened again: runs on other computers that went out of reach are tried straight away
+  powerMonitor.on('resume', retryAway)
+  powerMonitor.on('unlock-screen', retryAway)
   emit('app.opened', { version: app.getVersion(), os: ['win32', 'darwin', 'linux'].includes(process.platform) ? process.platform : 'other', arch: ['x64', 'arm64'].includes(process.arch) ? process.arch : 'other' })
   const showWidget = (name: string, props: unknown, run?: string) => win?.webContents.send('widgets:show', { name, props, run })
   const pipe = wireCommands(() => win, {
@@ -258,6 +330,14 @@ app.whenReady().then(() => {
       ...connectionsPipe(ask),
       // usage events: what mine sends, and where (see main/events)
       ...eventsPipe(),
+      // set_workdir from an agent on another computer: a folder there
+      remoteWorkdir: async (req) => {
+        const c = getComputer(String(req.computer ?? ''))
+        if (!c) throw new Error('mine doesn’t know that computer any more.')
+        const loc = await remoteFolder(c, String(req.path ?? ''), String(req.from ?? getSettings().workdir))
+        setSettings({ workdir: loc })
+        return loc
+      },
     },
   })
   ctx = agentContext(pipe)
@@ -278,6 +358,8 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   cancelAll()
+  closeAllSessions()
+  stopBridge()
   stopSpeech()
   void stopEvents()
 })

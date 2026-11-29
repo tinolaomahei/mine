@@ -46,6 +46,7 @@ export function Conversation({
   onUndo,
   onHand,
   onSetView,
+  onAlone,
   compact,
 }: {
   /** Tighter, for the panel beside a screen. */
@@ -57,6 +58,8 @@ export function Conversation({
   onHand?: (id: string) => void
   /** A view changed itself, e.g. a file list opening a subfolder. */
   onSetView?: (turnId: string, view: View) => void
+  /** "Keep going on your own" for a run on another computer (the person's click). */
+  onAlone?: (on: boolean) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLOListElement>(null)
@@ -188,6 +191,27 @@ export function Conversation({
                 <div className="prose-agent">
                   {t.text && <Markdown text={t.text} />}
                   {t.state === 'running' && <span className="caret" aria-label="Working" />}
+                </div>
+              )}
+              {t.state === 'running' && t.remote && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[0.8125rem] leading-snug text-muted-foreground">
+                  <span className={cn('size-1.5 shrink-0 rounded-full', t.away ? 'bg-neutral' : 'bg-bloom-deep')} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 basis-[14rem]">
+                    {t.away
+                      ? `${t.away} is out of reach. It keeps working there, and mine catches up when it’s back.`
+                      : t.alone
+                        ? 'Keeping going on its own: anything that needs a yes is allowed. You can close mine or your laptop.'
+                        : 'It runs on its own there, so you can close mine or your laptop. Anything that needs a yes waits for you, or is turned down while you’re away.'}
+                  </span>
+                  {onAlone && t.harness === 'Claude Code' && (
+                    <button
+                      type="button"
+                      onClick={() => onAlone(!t.alone)}
+                      className="h-7 shrink-0 rounded-full border border-rule px-3 text-[0.8125rem] font-medium text-ink hover:bg-paper-2"
+                    >
+                      {t.alone ? 'Ask me again' : 'Keep going on your own'}
+                    </button>
+                  )}
                 </div>
               )}
               {t.state === 'error' &&

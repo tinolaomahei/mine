@@ -4,7 +4,7 @@
 
 import { createInterface } from 'node:readline'
 import { contrastReport, resolveTheme, TOKENS, TOKEN_NAMES, type ThemePatch } from '@shared/theme'
-import { ABILITY_NAMES, ABILITY_TOOLS, abilityCall } from './abilities'
+import { ABILITY_NAMES, ABILITY_TOOLS, abilityCall, app } from './abilities'
 import { history, loadPatch, resetPatch, savePatch, setAppearance, setWorkdir, undoPatch } from '../theme-store'
 
 const DIR = process.env.MINE_DIR
@@ -97,7 +97,7 @@ function report() {
   return { theme, fails, text: `Contrast (${fails.length} failing):\n${lines.join('\n')}` }
 }
 
-function call(name: string, input: Record<string, unknown>): { text: string; isError?: boolean } {
+async function call(name: string, input: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
   switch (name) {
     case 'get_theme': {
       const { theme, text } = report()
@@ -133,6 +133,15 @@ function call(name: string, input: Record<string, unknown>): { text: string; isE
       resetPatch(DIR!)
       return { text: 'Back to Bloom.' }
     case 'set_workdir': {
+      // an agent on another computer: the folder is one there, which mine checks over ssh
+      if (process.env.MINE_COMPUTER) {
+        try {
+          const loc = await app<string>('remoteWorkdir', { computer: process.env.MINE_COMPUTER, path: String(input.path ?? ''), from: process.env.MINE_LOCATION }, 45_000)
+          return { text: `mine now works in ${loc.replace(/^ssh:\/\/[^/]+/, '')} on this computer. This applies from the next message.` }
+        } catch (err) {
+          return { text: (err as Error).message, isError: true }
+        }
+      }
       const res = setWorkdir(DIR!, String(input.path ?? ''))
       if (res.error) return { text: res.error, isError: true }
       return { text: `mine now works in ${res.path}. This applies from the next message.` }
@@ -173,7 +182,7 @@ async function handle(req: Req) {
       const name = String(req.params?.name ?? '')
       const input = (req.params?.arguments ?? {}) as Record<string, unknown>
       try {
-        const res = ABILITY_NAMES.has(name) ? await abilityCall(name, input) : call(name, input)
+        const res = ABILITY_NAMES.has(name) ? await abilityCall(name, input) : await call(name, input)
         return ok({ content: [{ type: 'text', text: res.text }], isError: res.isError ?? false })
       } catch (err) {
         return ok({ content: [{ type: 'text', text: `Failed: ${(err as Error).message}` }], isError: true })

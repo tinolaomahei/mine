@@ -12,7 +12,8 @@ import { ALL, QUESTION_TOOL, describeRule, questionsOf, ruleFor } from '@shared/
 // folder, so the same kind of thing goes through on its own next time.
 
 const file = () => join(app.getPath('userData'), 'permissions.json')
-const key = (folder: string) => resolve(folder).toLowerCase()
+// a folder on another computer is a location (ssh://devbox/home/x), kept exactly as it is
+const key = (folder: string) => (folder.startsWith('ssh://') ? folder.replace(/\/+$/, '') : resolve(folder).toLowerCase())
 
 let getWin: () => BrowserWindow | undefined = () => undefined
 /** updatedInput replaces the tool's input: how a question's answers get back to the agent. */

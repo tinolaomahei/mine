@@ -19,7 +19,7 @@ type Result = { text: string; isError?: boolean }
 const DIR = process.env.MINE_DIR!
 
 /** Ask the running app something over its local pipe. */
-function app<T>(method: string, args: Record<string, unknown> = {}, wait = 20_000): Promise<T> {
+export function app<T>(method: string, args: Record<string, unknown> = {}, wait = 20_000): Promise<T> {
   const path = process.env.MINE_PIPE
   const token = process.env.MINE_TOKEN
   if (!path || !token) return Promise.reject(new Error('mine isn’t reachable from here.'))

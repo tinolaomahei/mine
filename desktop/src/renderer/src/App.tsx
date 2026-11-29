@@ -8,6 +8,8 @@ import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule 
 import { GRID, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
 import type { Connection } from '@shared/connections'
+import { computerOf, isRemote, showLocation, type ComputerInfo, type ComputersState } from '@shared/computers'
+import type { KitMode, KitsState } from '@shared/kits'
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
@@ -30,7 +32,7 @@ import { useScreens } from '@/lib/useScreens'
 import { cn } from '@/lib/utils'
 import { DecisionsSetup } from '@/components/DecisionsSetup'
 import { Explorer, type ExplorerHandle } from '@/components/Explorer'
-import { HarnessPicker } from '@/components/HarnessPicker'
+import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { History } from '@/components/History'
 import { Conversations } from '@/components/Conversations'
@@ -206,6 +208,116 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false)
   // the full-screen file explorer
   const [explorer, setExplorer] = useState<{ root: string; file?: string } | null>(null)
+
+  // ---- other computers agents can work on, over SSH (main/remote) ------------------
+
+  const [computers, setComputers] = useState<ComputersState | null>(null)
+  const [addingComputer, setAddingComputer] = useState(false)
+  const [kits, setKits] = useState<KitsState>({})
+  useEffect(() => {
+    void window.mine.kits.list().then(setKits)
+    return window.mine.kits.onChange(setKits)
+  }, [])
+  useEffect(() => {
+    void window.mine.computers.list().then(setComputers)
+    const a = window.mine.computers.onChange(setComputers)
+    const b = window.mine.computers.onFellBack((name) => say(`${name} isn’t answering, or has no agents yet, so mine is working on this computer.`))
+    return () => (a(), b())
+  }, [])
+  const computerList = computers?.computers ?? []
+  /** A folder as the person reads it: devbox:~/code for one on another computer. */
+  const where = (loc: string) =>
+    showLocation(
+      loc,
+      Object.fromEntries(computerList.map((c) => [c.id, c.name])),
+      Object.fromEntries(computerList.flatMap((c) => (c.status.state === 'ok' ? [[c.id, c.status.home]] : []))),
+    )
+  const computerName = (id: string | null) => (id ? (computerList.find((c) => c.id === id)?.name ?? id) : 'this computer')
+  // each computer has its own agents: look again whenever the folder moves to another one
+  const lastComputer = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (!settings) return
+    const on = computerOf(settings.workdir)
+    if (lastComputer.current === undefined) return void (lastComputer.current = on)
+    if (on === lastComputer.current) return
+    lastComputer.current = on
+    void window.mine.harness.detect().then(setHarnesses)
+  }, [settings?.workdir])
+
+  /** Work on another computer (null: this one), in the folder last used there, with an agent it has. */
+  const workOn = async (id: string | null): Promise<string> => {
+    if (!settings) throw new Error('mine isn’t ready yet.')
+    if (id === computerOf(settings.workdir)) return `Already working on ${computerName(id)}.`
+    let folder: string | undefined
+    if (id) {
+      const c = computerList.find((x) => x.id === id)
+      if (!c) throw new Error('mine doesn’t know that computer.')
+      say(`Connecting to ${c.name}…`)
+      const st = await window.mine.computers.check(id)
+      if (st.state === 'untrusted') {
+        openSettings('computers')
+        throw new Error(`${c.name} is new to this computer. Check its fingerprint in Settings, Computers, first.`)
+      }
+      if (st.state !== 'ok') throw new Error(`Couldn’t reach ${c.name}: ${st.state === 'error' ? st.message : 'it didn’t answer.'}`)
+      if (!st.agents.length) throw new Error(`${c.name} has no agents yet. Install one there (Claude Code, Codex, Pi…), then try again.`)
+      const last = settings.folders?.[id]
+      const home = await window.mine.computers.home(id)
+      folder = last ?? (home.ok ? home.value : undefined)
+      let r = folder ? await window.mine.settings.useWorkdir(folder) : null
+      if (!r?.ok && home.ok) r = await window.mine.settings.useWorkdir(home.value)
+      if (!r?.ok) throw new Error(r ? r.error : `Couldn’t find a folder on ${c.name}.`)
+      setSettings(r.value)
+      folder = r.value.workdir
+    } else {
+      const last = settings.folders?.this
+      const r = last ? await window.mine.settings.useWorkdir(last) : null
+      const s = r?.ok ? r.value : await window.mine.settings.pickWorkdir()
+      if (isRemote(s.workdir)) throw new Error('Pick a folder on this computer to work in.')
+      setSettings(s)
+      folder = s.workdir
+    }
+    lastComputer.current = computerOf(folder)
+    const list = await window.mine.harness.detect()
+    setHarnesses(list)
+    const now = (await window.mine.settings.get()).harness
+    if (!list.some((h) => h.id === now && h.found)) {
+      const next = guessHarness(list)
+      if (next) await setAndKeep({ harness: next.id })
+    }
+    return `Working on ${computerName(id)}, in ${where(folder)}`
+  }
+  const removeComputer = async (c: ComputerInfo, from?: RunFrom) => {
+    const yes = await sure(
+      {
+        title: `Remove ${c.name}?`,
+        body: 'mine stops working on it. Nothing on it changes, and its host key stays in your known_hosts.',
+        yes: 'Remove',
+      },
+      from,
+    )
+    if (!yes) return false
+    if (computerOf(settings?.workdir) === c.id) await workOn(null).catch(() => {})
+    await window.mine.computers.remove(c.id)
+    return true
+  }
+  /**
+   * "Keep going on your own" for the run on screen, on another computer: what
+   * needs a yes is allowed without asking. It's the person's blanket OK, so an
+   * agent can never turn it on (see CLAUDE.md on permissions).
+   */
+  const keepGoingAlone = async (on: boolean, from?: RunFrom): Promise<string> => {
+    if (from === 'agent' && on) throw new Error('Only the person can let an agent keep going on its own.')
+    if (!convo.runningThere) throw new Error('Nothing’s running on another computer in this conversation.')
+    await convo.setAlone(on)
+    return on ? 'It’ll keep going on its own. Anything that needs a yes is allowed until you say otherwise.' : 'It’ll ask you again before doing things.'
+  }
+
+  /** Choosing a folder: the system picker here, or the explorer as a picker on another computer. */
+  const chooseWorkdir = async () => {
+    if (!settings) return
+    if (isRemote(settings.workdir)) return setExplorer({ root: settings.workdir })
+    setSettings(await window.mine.settings.pickWorkdir())
+  }
   const explorerRef = useRef<ExplorerHandle>(null)
   const explorerOpen = useRef(false)
   explorerOpen.current = !!explorer
@@ -1090,9 +1202,195 @@ export default function App() {
       params: {},
       canUndo: false,
       run: async () => {
+        if (settings && isRemote(settings.workdir)) {
+          setExplorer({ root: settings.workdir })
+          return { say: `Pick a folder on ${computerName(computerOf(settings.workdir))}, then Work here.`, quiet: true }
+        }
         const s = await window.mine.settings.pickWorkdir()
         setSettings(s)
         return { say: `Working in ${s.workdir}` }
+      },
+    },
+    ...(computerList.length
+      ? [
+          {
+            name: 'switch-computer',
+            title: 'Work on another computer',
+            description:
+              'Move the agents to another computer mine reaches over SSH (or back to this one). They work there in the folder last used on it; mine itself, its data and connections stay here.',
+            examples: ['work on the dev box', 'switch to my cloud server', 'go back to this computer', 'run the agent on the home server'],
+            params: {
+              computer: {
+                description: 'Which computer',
+                required: true,
+                options: [{ value: 'this', description: 'This computer, where mine runs' }, ...computerList.map((c) => ({ value: c.id, description: `${c.name} (${c.destination})` }))],
+              },
+            },
+            canUndo: true,
+            run: async ({ computer }: Record<string, string>) => {
+              const was = computerOf(settings?.workdir)
+              const said = await workOn(computer === 'this' ? null : computer)
+              return { say: said, undo: () => void workOn(was).catch((e: Error) => say(e.message)) }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'check-computer',
+            title: 'Check a computer',
+            description: 'Connect to one of the other computers again to see that mine can reach it and which agents it has.',
+            examples: ['is the dev box up', 'check my server', 'can you reach the home server', 'which agents are on the cloud box'],
+            params: {
+              computer: { description: 'Which computer (the one in use, if not said)', options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+            },
+            canUndo: false,
+            run: async ({ computer }: Record<string, string>) => {
+              const id = computer || computerOf(settings?.workdir) || computerList[0]?.id
+              const c = computerList.find((x) => x.id === id)
+              if (!c) throw new Error('Which computer?')
+              const st = await window.mine.computers.check(c.id)
+              if (st.state === 'ok') return { say: `${c.name} is up. ${st.agents.length ? `It has ${st.agents.join(', ')}.` : 'It has no agents yet.'}` }
+              if (st.state === 'untrusted') {
+                openSettings('computers')
+                return { say: `${c.name} is new to this computer. Check its fingerprint in Settings.` }
+              }
+              throw new Error(`Couldn’t reach ${c.name}: ${st.state === 'error' ? st.message : 'it didn’t answer.'}`)
+            },
+          } satisfies AppCommand,
+          {
+            name: 'remove-computer',
+            title: 'Remove a computer',
+            description: 'Stop working on one of the other computers and take it off mine’s list. Nothing on it changes.',
+            examples: ['remove the dev box', 'forget my old server', 'take the home server off the list'],
+            params: {
+              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+            },
+            canUndo: false,
+            run: async ({ computer }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const c = computerList.find((x) => x.id === computer)
+              if (!c) throw new Error('mine doesn’t know that computer.')
+              return (await removeComputer(c, from)) ? { say: `Removed ${c.name}.` } : { say: 'Left it as it was.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'keep-going-alone',
+      title: 'Keep going on your own',
+      description:
+        'Let the agent working on another computer carry on without asking: anything that needs a yes (running commands, editing files) is allowed, so it doesn’t stall while the laptop is closed. Or turn that off so it asks again. Only the person can turn it on.',
+      examples: ['keep going on your own', 'don’t wait for me, just finish it', 'carry on while I’m away', 'ask me again before doing things'],
+      params: {
+        state: {
+          description: 'On or off',
+          required: true,
+          options: [
+            { value: 'on', description: 'Keep going without asking' },
+            { value: 'off', description: 'Ask again before doing things' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ state }: Record<string, string>, _said: string, from?: RunFrom) => {
+        const on = state !== 'off'
+        const said = await keepGoingAlone(on, from)
+        return { say: said, undo: () => void keepGoingAlone(!on).catch((e: Error) => say(e.message)) }
+      },
+    },
+    ...(computerList.length
+      ? [
+          {
+            name: 'add-to-kit',
+            title: 'Give a computer one of my tools',
+            description:
+              'Put one of the person’s connected tools (Jira, Linear, GitHub…) in another computer’s kit, so an agent there reaches it by itself with the laptop shut. Opens a sign-in for that computer. Only the person can do this.',
+            examples: ['give the dev box access to Jira', 'let my server use Linear', 'add GitHub to the cloud box’s kit', 'the agent on the dev box needs Notion'],
+            params: {
+              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: {
+                description: 'Which tool',
+                required: true,
+                options: (allConns?.connections ?? []).filter((c) => c.status === 'connected').map((c) => ({ value: c.id, description: c.name })),
+              },
+              mode: {
+                description: 'What a run going on its own may do with it',
+                options: [
+                  { value: 'read', description: 'Only read' },
+                  { value: 'change', description: 'Read and change things' },
+                ],
+              },
+            },
+            canUndo: false,
+            run: async ({ computer, connection, mode }: Record<string, string>, _said: string, from?: RunFrom) => {
+              if (from === 'agent') throw new Error('Only the person can give another computer their tools. Suggest it to them instead.')
+              say('Sign in in your browser, for that computer.')
+              const r = await window.mine.kits.add(computer, connection, mode === 'change' ? 'change' : 'read')
+              if (!r.ok) throw new Error(r.error)
+              return { say: `${computerName(computer)} can use ${r.value.name} now, ${r.value.mode === 'change' ? 'reading and changing' : 'only reading'} while you’re away.` }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'set-kit-mode',
+            title: 'Let a computer change things, or only read',
+            description: 'For a tool in another computer’s kit: whether a run going on its own there may change things in that account, or only read. Only the person can allow changes.',
+            examples: ['let the dev box update Jira tickets', 'the server can only read Linear', 'don’t let the cloud box change anything in Notion'],
+            params: {
+              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: {
+                description: 'Which tool in its kit',
+                required: true,
+                options: Object.values(kits).flatMap((k) => k.items.map((i) => ({ value: i.connection, description: `${i.name} on ${computerName(k.computer)}` }))),
+              },
+              mode: {
+                description: 'Read only, or read and change',
+                required: true,
+                options: [
+                  { value: 'read', description: 'Only read' },
+                  { value: 'change', description: 'Read and change things' },
+                ],
+              },
+            },
+            canUndo: false,
+            run: async ({ computer, connection, mode }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const m: KitMode = mode === 'change' ? 'change' : 'read'
+              if (from === 'agent' && m === 'change') throw new Error('Only the person can let another computer change things in their accounts.')
+              const r = await window.mine.kits.mode(computer, connection, m)
+              if (!r.ok) throw new Error(r.error)
+              return { say: m === 'change' ? 'It can change things there now.' : 'It can only read there now.' }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'remove-from-kit',
+            title: 'Take a tool off a computer',
+            description: 'Take one of the person’s tools out of another computer’s kit: its sign-in there is deleted.',
+            examples: ['take Jira off the dev box', 'the server doesn’t need Linear any more', 'remove GitHub from the cloud box'],
+            params: {
+              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: {
+                description: 'Which tool',
+                required: true,
+                options: Object.values(kits).flatMap((k) => k.items.map((i) => ({ value: i.connection, description: `${i.name} on ${computerName(k.computer)}` }))),
+              },
+            },
+            canUndo: false,
+            run: async ({ computer, connection }: Record<string, string>) => {
+              const r = await window.mine.kits.remove(computer, connection)
+              if (!r.ok) throw new Error(r.error)
+              return { say: `Taken off ${computerName(computer)}. Revoke it in the service’s connected apps too, if you like.` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'add-computer',
+      title: 'Add a computer',
+      description:
+        'Add another computer for agents to work on, reached over SSH: a machine at home, a friend’s, or a Linux server in the cloud. Opens the form in Settings, where the person types its address.',
+      examples: ['add a computer', 'connect to my server over ssh', 'work on a remote machine', 'set up my cloud box'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        setAddingComputer(true)
+        openSettings('computers')
+        return { quiet: true }
       },
     },
     {
@@ -2267,7 +2565,9 @@ export default function App() {
   )
 
   useEffect(() => {
-    void Promise.all([window.mine.harness.detect(), window.mine.settings.get()]).then(([h, s]) => {
+    // settings after the agents: finding none on another computer that's away moves mine back to this one
+    void window.mine.harness.detect().then(async (h) => {
+      const s = await window.mine.settings.get()
       setHarnesses(h)
       setSettings(s)
     })
@@ -2436,8 +2736,14 @@ export default function App() {
         workdir={settings.workdir}
         onHarness={pick}
         onRescan={rescan}
-        onWorkdir={async () => setSettings(await window.mine.settings.pickWorkdir())}
+        onWorkdir={() => void chooseWorkdir()}
         onExplore={() => setExplorer({ root: settings.workdir })}
+        computers={computers}
+        onComputer={(id) => void workOn(id).then(say, (e: Error) => say(e.message))}
+        onRemoveComputer={(c) => void removeComputer(c)}
+        addingComputer={addingComputer}
+        onAddingComputer={setAddingComputer}
+        folderLabel={where(settings.workdir)}
         decisions={{
           provider: !settings.decisions ? null : settings.decisions.provider === 'off' ? 'off' : decisionProvider(settings.decisions.provider).name,
           model: settings.decisions?.model,
@@ -2618,7 +2924,22 @@ export default function App() {
         <ThemeToast />
         <ConfirmHost />
         {explorer && (
-          <Explorer ref={explorerRef} key={explorer.root + (explorer.file ?? '')} root={explorer.root} file={explorer.file} onClose={() => setExplorer(null)} />
+          <Explorer
+            ref={explorerRef}
+            key={explorer.root + (explorer.file ?? '')}
+            root={explorer.root}
+            file={explorer.file}
+            onClose={() => setExplorer(null)}
+            computer={isRemote(explorer.root) ? computerName(computerOf(explorer.root)) : undefined}
+            workdir={settings?.workdir}
+            onWorkHere={async (folder) => {
+              const r = await window.mine.settings.useWorkdir(folder)
+              if (!r.ok) return say(r.error)
+              setSettings(r.value)
+              setExplorer(null)
+              say(`Now working in ${where(folder)}`)
+            }}
+          />
         )}
         <TitleBar
           canReset={!empty}
@@ -2635,7 +2956,13 @@ export default function App() {
             inApp && settings ? (
               <FolderBar
                 folder={settings.workdir}
-                onChoose={async () => setSettings(await window.mine.settings.pickWorkdir())}
+                computers={computerList}
+                onComputer={(id) => void workOn(id).then(say, (e: Error) => say(e.message))}
+                onAddComputer={() => {
+                  setAddingComputer(true)
+                  openSettings('computers')
+                }}
+                onChoose={() => void chooseWorkdir()}
                 onBrowse={() => setExplorer({ root: settings.workdir })}
                 onCopy={() => void window.mine.settings.copyWorkdir().then(() => say('Copied the folder path.'))}
               />
@@ -2745,6 +3072,7 @@ export default function App() {
                     onUndo={(id) => void convo.undoLocal(id)}
                     onHand={(id) => void convo.handToAgent(id)}
                     onSetView={convo.setView}
+                    onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
                   />
                 }
                 composer={
@@ -2820,6 +3148,7 @@ export default function App() {
                 onUndo={(id) => void convo.undoLocal(id)}
                 onHand={(id) => void convo.handToAgent(id)}
                 onSetView={convo.setView}
+                onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
               />
             )}
 

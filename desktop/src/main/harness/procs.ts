@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process'
 // pick it out of the harness's process tree and end just that branch. The
 // harness sees a failed command and carries on.
 
-type Proc = { pid: number; ppid: number; cmd: string }
+export type Proc = { pid: number; ppid: number; cmd: string }
 
 function list(): Promise<Proc[]> {
   return new Promise((resolve) => {
@@ -60,7 +60,14 @@ export function killTree(pid: number) {
  * tool doesn't run a process).
  */
 export async function killCommand(root: number, command: string): Promise<boolean> {
-  const procs = await list()
+  const target = pickProcess(await list(), root, command)
+  if (target === undefined) return false
+  killTree(target)
+  return true
+}
+
+/** Which process under `root` runs `command`, from a list of every process (here, or on another computer). */
+export function pickProcess(procs: Proc[], root: number, command: string): number | undefined {
   const kids = new Map<number, Proc[]>()
   for (const p of procs) kids.set(p.ppid, [...(kids.get(p.ppid) ?? []), p])
 
@@ -73,7 +80,7 @@ export async function killCommand(root: number, command: string): Promise<boolea
     }
   }
   walk(root, 1)
-  if (!under.length) return false
+  if (!under.length) return undefined
 
   // score by distinctive words of the command found in each command line
   const words = [...new Set(command.match(/[A-Za-z0-9_][\w.\-]{2,}/g) ?? [])]
@@ -90,7 +97,5 @@ export async function killCommand(root: number, command: string): Promise<boolea
     const shells = under.filter((p) => p.depth === 1 && /(bash|sh|zsh|pwsh|powershell|cmd)(\.exe)?["\s]/i.test(p.cmd + ' '))
     if (shells.length === 1) target = shells[0]
   }
-  if (!target) return false
-  killTree(target.pid)
-  return true
+  return target?.pid
 }
