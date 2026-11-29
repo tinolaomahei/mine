@@ -16,6 +16,7 @@ import {
 import type { ThemePatch } from '@shared/theme'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { dataCall } from '../data-store'
+import { emit } from '../events'
 import { hiddenSources } from '../connections'
 import { getSettings, reloadSettings, setSettings } from '../settings'
 import { resetPatch, savePatch, setAppearance, setWorkdir, undoPatch } from '../theme-store'
@@ -338,8 +339,12 @@ async function paramOptions(name: string, param: string) {
   return p.options ?? []
 }
 
-export function runCommand(name: string, params: Record<string, string>, said = ''): Promise<CommandResult> {
-  return execute(name, params, said, outerFrame(name))
+export async function runCommand(name: string, params: Record<string, string>, said = '', by: 'person' | 'agent' = 'person'): Promise<CommandResult> {
+  const t0 = Date.now()
+  const r = await execute(name, params, said, outerFrame(name))
+  const own = allCommands().find((c) => c.name === name)?.source !== 'app'
+  emit('command.run', { command: own ? 'own' : name, by, ok: r.ok, ms: Date.now() - t0 })
+  return r
 }
 
 async function execute(name: string, params: Record<string, string>, said: string, frame: Frame): Promise<CommandResult> {
@@ -410,7 +415,7 @@ function servePipe(extra: PipeExtra): Pipe {
         if (req.token !== token) return reply({ error: 'Not allowed.' })
         if (req.method === 'list') return reply({ value: state })
         if (req.method === 'reload') return reply({ value: await reload() })
-        if (req.method === 'run') return reply({ value: await runCommand(String(req.name), req.params ?? {}, String(req.said ?? '')) })
+        if (req.method === 'run') return reply({ value: await runCommand(String(req.name), req.params ?? {}, String(req.said ?? ''), 'agent') })
         if (extra[req.method]) return reply({ value: await extra[req.method](req) })
         return reply({ error: `Unknown method ${req.method}` })
       } catch (err) {

@@ -17,6 +17,7 @@ import { askPermission, dropPermissions, wirePermissions } from './permissions'
 import { connectionsPipe, dataBrief, hiddenSources, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
+import { emit, eventsPipe, stopEvents, wireEvents } from './events'
 import { adapter } from './harness/registry'
 import { dataCall, dataDir } from './data-store'
 import { mkdirSync, statSync, watch } from 'node:fs'
@@ -108,7 +109,10 @@ function wireIpc() {
   ipcMain.handle('settings:get', () => getSettings())
   ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) => {
     const next = setSettings(patch)
-    if (patch.theme) nativeTheme.themeSource = next.theme
+    if (patch.theme) {
+      nativeTheme.themeSource = next.theme
+      emit('appearance.changed', { mode: next.theme })
+    }
     return next
   })
   ipcMain.handle('settings:pick-workdir', async () => {
@@ -153,6 +157,7 @@ function wireIpc() {
     const { harness, workdir } = getSettings()
     if (!harness) throw new Error('Pick a harness first.')
     runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
+    emit('agent.run', { harness })
     // what's syncing changes between runs, so each run is told afresh
     let brief = ''
     try {
@@ -208,6 +213,8 @@ app.whenReady().then(() => {
   wireConnections(() => win)
   wireUpdates(() => win)
   wireCollections(() => win)
+  wireEvents(() => win)
+  emit('app.opened', { version: app.getVersion(), os: ['win32', 'darwin', 'linux'].includes(process.platform) ? process.platform : 'other', arch: ['x64', 'arm64'].includes(process.arch) ? process.arch : 'other' })
   const showWidget = (name: string, props: unknown) => win?.webContents.send('widgets:show', { name, props })
   const pipe = wireCommands(() => win, {
     showWidget,
@@ -220,6 +227,8 @@ app.whenReady().then(() => {
       permission: (req) => ask(String(req.tool ?? ''), req.input, req.run ? String(req.run) : undefined),
       // the tools the person uses every day (see main/connections)
       ...connectionsPipe(ask),
+      // usage events: what mine sends, and where (see main/events)
+      ...eventsPipe(),
     },
   })
   ctx = agentContext(pipe)
@@ -241,4 +250,5 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   cancelAll()
   stopSpeech()
+  void stopEvents()
 })

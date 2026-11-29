@@ -1,0 +1,98 @@
+{
+  "id": "posthog",
+  "name": "PostHog",
+  "what": "Product analytics and web traffic",
+  "group": "Analytics",
+  "colour": "#1D4AFF",
+  "logo": "posthog.svg",
+  "opens": [
+    "us.posthog.com",
+    "eu.posthog.com"
+  ],
+  "ways": [
+    {
+      "kind": "api",
+      "label": "Use a personal API key",
+      "base": "{{host}}/api/projects/{{projectId}}",
+      "hosts": [
+        "{{host}}",
+        "us.i.posthog.com",
+        "eu.i.posthog.com"
+      ],
+      "auth": "fields",
+      "fields": [
+        {
+          "key": "host",
+          "label": "PostHog address",
+          "placeholder": "us.posthog.com",
+          "url": true,
+          "help": "us.posthog.com or eu.posthog.com, or your own if you host PostHog yourself."
+        },
+        {
+          "key": "projectId",
+          "label": "Project ID",
+          "placeholder": "12345",
+          "help": "In Project settings, next to the project's name."
+        },
+        {
+          "key": "projectKey",
+          "label": "Project API key",
+          "placeholder": "phc_…",
+          "help": "In Project settings. It starts with phc_. mine uses it to send its own usage events here, once you say yes in Settings."
+        },
+        {
+          "key": "token",
+          "label": "Personal API key",
+          "secret": true,
+          "help": "Read access to insights, query and project is enough. mine only sends it to your PostHog address."
+        }
+      ],
+      "headers": {
+        "Authorization": "Bearer {{token}}"
+      },
+      "test": {
+        "path": "/",
+        "account": "name"
+      }
+    }
+  ],
+  "steps": {
+    "0": [
+      {
+        "kind": "link",
+        "label": "Make a personal API key",
+        "url": "https://us.posthog.com/settings/user-api-keys",
+        "detail": "Press Create personal API key, give it read access to the project's insights, query and project, then copy it. On EU cloud it's at eu.posthog.com instead."
+      }
+    ]
+  },
+  "sources": {
+    "0": [
+      {
+        "title": "Saved insights",
+        "what": "Your saved PostHog insights and their latest results.",
+        "call": {
+          "path": "/insights/",
+          "query": {
+            "saved": "true",
+            "limit": "50"
+          }
+        },
+        "every": 60,
+        "into": "posthog",
+        "pick": {
+          "items": "results",
+          "id": "short_id",
+          "fields": {
+            "title": "name",
+            "description": "description",
+            "result": "result",
+            "kind": "query.source.kind",
+            "url": "{{@host}}/project/{{@projectId}}/insights/{{short_id}}",
+            "changed": "last_modified_at"
+          }
+        }
+      }
+    ]
+  }
+}

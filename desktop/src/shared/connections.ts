@@ -90,7 +90,7 @@ export type ServiceDef = {
   name: string
   /** What people use it for, in a few words. */
   what: string
-  group: 'Work' | 'Code' | 'Docs' | 'Calendar' | 'Messages' | 'Design' | 'Business' | 'Automation'
+  group: 'Work' | 'Code' | 'Docs' | 'Calendar' | 'Messages' | 'Design' | 'Business' | 'Analytics' | 'Automation'
   colour: string
   /** Its logo, a file in resources/services/logos (see the NOTICE there). */
   logo?: string

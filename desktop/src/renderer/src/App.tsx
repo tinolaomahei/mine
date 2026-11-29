@@ -43,6 +43,7 @@ import { stopIntent } from '@/lib/intent'
 import { useConversation } from '@/lib/useConversation'
 import { useSpeech } from '@/lib/useSpeech'
 import { useUpdates } from '@/lib/useUpdates'
+import { useUsageEvents } from '@/lib/useUsageEvents'
 
 type Mode = 'voice' | 'type'
 
@@ -218,6 +219,7 @@ export default function App() {
   // the tools the person uses every day, and what's left to connect
   const allConns = useConnections()
   const update = useUpdates()
+  const usage = useUsageEvents()
   const updateWaiting = update?.state === 'ready' || (update?.state === 'available' && update.manual)
   // "Later" on a screen's setup notice, until something new needs doing
   const [later, setLater] = useState(false)
@@ -286,6 +288,12 @@ export default function App() {
   )
   const openScreen = useCallback((id: string) => showStage({ kind: 'screen', id }), [showStage])
   const openScreenSettings = (id: string) => showStage({ kind: 'screen-settings', id })
+
+  // a usage event when a screen comes into view: only how many widgets it has
+  const shownScreen = stage?.kind === 'screen' ? stage.id : null
+  useEffect(() => {
+    if (shownScreen) window.mine.events.emit('screen.opened', { widgets: screens.find((s) => s.id === shownScreen)?.items.length ?? 0 })
+  }, [shownScreen])
 
   // ---- back and forward through where the person's been ------------------------------
 
@@ -969,6 +977,67 @@ export default function App() {
       run: ({ section }) => {
         openSettings(section && section in SETTINGS_SECTIONS ? (section as SettingsSection) : 'agent')
         return { quiet: true }
+      },
+    },
+    {
+      name: 'usage-events',
+      title: 'Share usage events',
+      description:
+        'Pause or resume sending mine’s usage events (widgets added, commands run, never what was said) to the analytics tools the person has said yes to. Only the person can resume.',
+      examples: ['stop sharing usage', 'pause analytics', 'turn usage events back on', 'stop sending events to PostHog'],
+      params: {
+        state: {
+          description: 'On or off',
+          options: [
+            { value: 'on', description: 'Send to the places already approved' },
+            { value: 'off', description: 'Send nothing anywhere' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ state }, _said, from) => {
+        const pause = state === 'off'
+        // sharing is the person's say: an agent can stop it, never start it
+        if (!pause && from === 'agent') throw new Error('Only the person can turn usage events back on, in Settings.')
+        const was = !!usage?.paused
+        await window.mine.events.pause(pause)
+        return { say: pause ? 'Usage events are paused' : 'Sharing usage events again', undo: () => void window.mine.events.pause(was) }
+      },
+    },
+    ...((usage?.routes ?? []).some((r) => r.approved)
+      ? [
+          {
+            name: 'stop-usage-route',
+            title: 'Stop sending usage events somewhere',
+            description: 'Stop sending mine’s usage events to one place the person said yes to. Sharing with it again needs their OK in Settings.',
+            examples: ['stop sending events to PostHog', 'stop sharing usage with that project', 'remove the analytics route'],
+            params: {
+              route: {
+                description: 'Where to stop sending',
+                options: (usage?.routes ?? []).filter((r) => r.approved).map((r) => ({ value: r.id, description: r.name })),
+              },
+            },
+            canUndo: false,
+            run: async ({ route }) => {
+              const r = usage?.routes.find((x) => x.id === route)
+              if (!r) throw new Error('mine isn’t sending anywhere like that.')
+              const a = await window.mine.events.removeRoute(r.id)
+              if (!a.ok) throw new Error(a.error)
+              return { say: `Stopped sending to ${r.name}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'new-anonymous-id',
+      title: 'New anonymous id',
+      description: 'Give mine a new anonymous id for usage events, so what it sends from now on can’t be tied to what it sent before.',
+      examples: ['reset my analytics id', 'new anonymous id', 'forget my usage id'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        await window.mine.events.newId()
+        return { say: 'mine has a new anonymous id' }
       },
     },
     {
@@ -1812,12 +1881,15 @@ export default function App() {
     const meta = `${r.provider} · ${r.ms} ms · ${Math.round(r.confidence * 100)}% sure`
     const app = appCommand(r.name)
     if (app) {
+      const t0 = performance.now()
       try {
         const out = await app.run(r.params, said)
+        window.mine.events.emit('command.run', { command: app.name, by: 'instant', ok: true, ms: Math.round(performance.now() - t0) })
         if (out.quiet) {
           if (out.say) say(out.say)
         } else convo.addLocal(said, via, { text: out.say ?? app.title, meta, undo: out.undo, view: out.view })
       } catch (err) {
+        window.mine.events.emit('command.run', { command: app.name, by: 'instant', ok: false, ms: Math.round(performance.now() - t0) })
         convo.addLocal(said, via, { text: app.title, meta, error: (err as Error).message })
       }
       return true
@@ -1860,8 +1932,9 @@ export default function App() {
         harnesses: found.map((h) => ({ id: h.id, name: h.name })),
         running: convo.running,
       })
-      if (r.kind === 'command' && (await runPicked(r, text, via))) return
+      if (r.kind === 'command' && (await runPicked(r, text, via))) return void window.mine.events.emit('message.sent', { via, to: 'instant' })
       if (r.kind === 'widget') {
+        window.mine.events.emit('message.sent', { via, to: 'instant' })
         convo.addLocal(text, via, {
           text: r.title,
           meta: `${r.provider} · ${r.ms} ms · ${Math.round(r.confidence * 100)}% sure`,
@@ -1871,6 +1944,7 @@ export default function App() {
       }
     }
     if (convo.running) say('Got it. That’s next.')
+    window.mine.events.emit('message.sent', { via, to: 'agent' })
     void convo.send(text, via)
   }
   const routeRef = useRef(route)
@@ -2105,6 +2179,7 @@ export default function App() {
         }}
         onResetLook={() => void window.mine.theme.reset()}
         connections={allConns}
+        usage={usage}
         onConnect={() => {
           setMarketKind('connections')
           showStage({ kind: 'market' })

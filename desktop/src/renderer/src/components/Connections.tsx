@@ -700,7 +700,7 @@ export function ScreenStart({
 
 // --- the marketplace shelf --------------------------------------------------------------
 
-const GROUPS: ServiceInfo['group'][] = ['Work', 'Code', 'Docs', 'Messages', 'Calendar', 'Design', 'Business', 'Automation']
+const GROUPS: ServiceInfo['group'][] = ['Work', 'Code', 'Docs', 'Messages', 'Calendar', 'Design', 'Business', 'Analytics', 'Automation']
 
 export function ServiceShelf({ state, elsewhere = [], onAdded }: { state: ConnectionsState; elsewhere?: Connection[]; onAdded?: (id: string) => void }) {
   const { error, run } = useAction()

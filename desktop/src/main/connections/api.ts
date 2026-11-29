@@ -50,7 +50,8 @@ export async function apiGet(opts: {
       continue
     }
     const text = await r.text()
-    if (r.status === 401 || r.status === 403) throw Object.assign(new Error(`${url.host} said no (${r.status}). The token may be wrong or missing access.`), { unauthorized: true })
+    if (r.status === 401) throw Object.assign(new Error(`${url.host} said no (401). The token may be wrong or expired.`), { unauthorized: true, status: 401 })
+    if (r.status === 403) throw Object.assign(new Error(`${url.host} said no (403) to ${url.pathname}. The token may be missing access to it.`), { unauthorized: true, status: 403 })
     if (!r.ok) throw new Error(`${url.host} answered ${r.status}: ${text.slice(0, 200)}`)
     if (opts.format === 'ics' || /^BEGIN:VCALENDAR/.test(text.trimStart())) return parseIcs(text)
     try {

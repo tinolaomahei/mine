@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
+import { emit } from './events'
 import { getSecret, setSecret } from './secrets'
 
 // What the person has OKed. Anything an agent writes (a command, a widget)
@@ -9,7 +10,7 @@ import { getSecret, setSecret } from './secrets'
 // Each approval is the content's hash, signed with a key kept in the system
 // keychain, so an agent that can write files still can't approve its own work.
 
-export type Kind = 'command' | 'widget' | 'source'
+export type Kind = 'command' | 'widget' | 'source' | 'route'
 
 const file = () => join(app.getPath('userData'), 'approvals.json')
 const KEY = 'approvals.key'
@@ -49,6 +50,7 @@ export function approve(kind: Kind, name: string, hash: string) {
   const tmp = `${file()}.tmp`
   writeFileSync(tmp, JSON.stringify(all, null, 2))
   renameSync(tmp, file())
+  emit('ability.approved', { kind })
 }
 
 export function forget(kind: Kind, name: string) {

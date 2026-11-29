@@ -123,7 +123,7 @@ Keep it short and practical; the checklist does the explaining.`
   return {
     claude: {
       mcpConfig,
-      systemPrompt: `${common}\n\nUse the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source.`,
+      systemPrompt: `${common}\n\nUse the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, and for usage events list_events and save_event_route.`,
     },
     pi: {
       systemPrompt: `${common}\n\nThe theme lives in ${themeFile(d)} as JSON with optional fields name, light, dark, fonts {display, ui, body, mono, google[]}, radius. light and dark map tokens to CSS colours (#hex, rgb(), hsl(), oklch()). Tokens: ${Object.keys(resolveTheme({}).light).join(', ')}. Write only what differs from the default. The app picks up the file as soon as you save it. To show a mode, set "theme" to "light", "dark" or "system" in ${join(d, 'settings.json')}. To change the working folder, set "workdir" (an absolute path) in the same file.

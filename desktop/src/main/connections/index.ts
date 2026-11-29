@@ -32,6 +32,7 @@ import type { PackedConnection, PackedSource } from '@shared/collections'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
 import { loadScreens } from '../screens'
+import { emit } from '../events'
 import { deleteSecrets, getSecret, setSecret } from '../secrets'
 import { apiGet, fill } from './api'
 import { fetchLogo, isLogo } from './logo'
@@ -289,12 +290,43 @@ function mcpFor(c: Connection) {
   return m
 }
 
+/**
+ * What a usage-event route needs from its connection, for main only: where it
+ * may send, the field values a route's {{@key}} reads, and the headers.
+ */
+export function routeTarget(id: string) {
+  const c = store.connections.find((x) => x.id === id)
+  if (!c) return null
+  return { name: c.name, connected: c.status === 'connected', hosts: hostsOf(c), values: values(c), headers: () => headersFor(c) }
+}
+
+/** A connection an agent may name in a route: one on the screen in view. */
+export const routeConnection = (id: string) => seen(id).id
+
 type Call = SourceDef['call']
 
 /** One request to a service, with a single retry after refreshing an expired sign-in. */
 function runLocal(c: Connection, call: Call) {
   if (!isCommandCall(call)) throw new Error(`${c.name} runs programs on this computer; give a command and its args.`)
   return runCommand(call)
+}
+
+/**
+ * A 403 can mean one path is off limits to a key that otherwise works. Before
+ * marking the connection broken, ask the service's own check again: only when
+ * that is refused too is the key itself at fault.
+ */
+async function keyStillWorks(c: Connection, call: Call) {
+  if (c.way.kind !== 'api') return false
+  const check = c.way.test
+  if (!check) return true
+  if ('path' in call && call.path === check.path) return false
+  try {
+    await apiGet({ base: fill(c.way.base, values(c)), hosts: hostsOf(c), headers: await headersFor(c, false), path: check.path })
+    return true
+  } catch (err) {
+    return !(err as { unauthorized?: boolean }).unauthorized
+  }
 }
 
 async function callService(c: Connection, call: Call): Promise<unknown> {
@@ -317,6 +349,7 @@ async function callService(c: Connection, call: Call): Promise<unknown> {
   } catch (err) {
     const unauthorized = err instanceof Unauthorized || (err as { unauthorized?: boolean }).unauthorized
     if (!unauthorized) throw err
+    if ((err as { status?: number }).status === 403 && (await keyStillWorks(c, call))) throw err
     if (c.way.auth === 'oauth' && tokensOf(c)?.refresh) {
       try {
         return await once(true)
@@ -435,6 +468,7 @@ function addLocal(name: string, why: unknown, opens: unknown, screens: string[],
   }
   store.connections.push(c)
   save()
+  emit('connection.connected', { service: 'own', kind: 'local' })
   return c
 }
 
@@ -534,6 +568,7 @@ export async function test(id: string) {
       const a = c.way.test.account ? atPath(r, c.way.test.account) : undefined
       account = a ? String(a) : Array.isArray(r) ? `${r.length} upcoming events` : undefined
     }
+    if (c.status !== 'connected') emit('connection.connected', { service: c.service ?? 'own', kind: c.way.kind })
     update(c, { status: 'connected', account, error: undefined, connectedAt: c.connectedAt ?? Date.now() })
     schedule()
     for (const s of store.sources) if (s.connection === c.id && sourceInfo(s).approved) void runSource(s.id).catch(() => {})

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ArrowLeft, Check, Download, FolderOpen, Monitor, Moon, Plus, RefreshCw, RotateCw, ShieldCheck, Sun, Zap } from 'lucide-react'
 import type { Connection, ConnectionsState } from '@shared/connections'
+import type { EventsState, RouteInfo } from '@shared/events'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
 import { ConnectionCard } from '@/components/Connections'
@@ -16,6 +17,7 @@ export const SETTINGS_SECTIONS = {
   voice: 'Voice',
   appearance: 'Appearance',
   connections: 'Connections',
+  usage: 'Usage events',
   permissions: 'Permissions',
   shortcuts: 'Shortcuts',
   about: 'About',
@@ -290,6 +292,130 @@ function ConnectionsSection({ state, onConnect, onDescribe }: { state: Connectio
   )
 }
 
+// --- usage events --------------------------------------------------------------------------
+
+const BY_ROUTE: Record<RouteInfo['by'], string> = { mine: 'mine would like', agent: 'Your agent wants', person: 'You chose' }
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host
+  } catch {
+    return u
+  }
+}
+
+function RouteRow({ r }: { r: RouteInfo }) {
+  const [error, setError] = useState<string | null>(null)
+  const act = async (p: Promise<{ ok: boolean; error?: string }>) => {
+    const a = await p
+    setError(a.ok ? null : (a.error ?? 'That didn’t work.'))
+  }
+  const which = r.events.includes('*') ? 'every event listed below' : r.events.join(', ')
+  if (r.declined)
+    return (
+      <Row label={r.name} detail={<>Not sharing. <span className="font-mono text-[11px]">{hostOf(r.url)}</span></>}>
+        <button type="button" onClick={() => void act(window.mine.events.approveRoute(r.id))} className={quiet}>
+          Share
+        </button>
+      </Row>
+    )
+  if (!r.approved)
+    return (
+      <div role="group" aria-label={`${r.name}, waiting for your OK`} className="rounded-xl border border-bloom-deep/40 bg-bloom-wash/40 px-4 py-3">
+        <p className="text-[0.9375rem] font-semibold">{r.name}</p>
+        <p className="mt-0.5 font-serif text-[0.9375rem] leading-snug">
+          {BY_ROUTE[r.by]} to send mine’s usage events to <span className="font-mono text-[12px]">{hostOf(r.url)}</span>: {which}. Only what each event says it carries, with an
+          anonymous id made on this computer. Nothing you say, type or open.
+        </p>
+        <div className="mt-2.5 flex gap-2">
+          <button type="button" onClick={() => void act(window.mine.events.approveRoute(r.id))} className={solid}>
+            <ShieldCheck className="size-3.5" /> Share
+          </button>
+          <button type="button" onClick={() => void act(window.mine.events.removeRoute(r.id))} className={quiet}>
+            No thanks
+          </button>
+        </div>
+        {error && <p className="mt-1.5 text-[0.8125rem] text-signal">{error}</p>}
+      </div>
+    )
+  return (
+    <Row
+      label={r.name}
+      detail={
+        <>
+          <span className="font-mono text-[11px]">{hostOf(r.url)}</span> · {r.events.includes('*') ? 'every event' : `${r.events.length} events`} ·{' '}
+          {r.lastSent ? `${r.sent ?? 0} sent, last ${since(r.lastSent)}` : 'nothing sent yet'}
+          {(r.lastError || error) && <span className="mt-1 block text-signal">{error ?? r.lastError}</span>}
+        </>
+      }
+    >
+      <button type="button" onClick={() => void act(window.mine.events.removeRoute(r.id))} className={quiet}>
+        Stop sending
+      </button>
+    </Row>
+  )
+}
+
+function UsageSection({ state, connections }: { state: EventsState | null; connections: ConnectionsState | null }) {
+  const [error, setError] = useState<string | null>(null)
+  const routes = state?.routes ?? []
+  const sharing = routes.filter((r) => r.approved)
+  const offers = (connections?.connections ?? []).filter((c) => c.service === 'posthog' && c.status === 'connected' && !routes.some((r) => r.connection === c.id))
+  const toPostHog = async (id: string) => {
+    const a = await window.mine.events.routeToPostHog(id)
+    setError(a.ok ? null : a.error)
+  }
+  return (
+    <Section
+      id="usage"
+      title="Usage events"
+      about="mine can tell an analytics tool what you do in it (a widget added, a command run), so it can get better. Only where you say, and only after you say yes."
+    >
+      <Row
+        label={state?.paused ? 'Paused' : sharing.length ? `Sharing with ${sharing.length === 1 ? sharing[0].name : `${sharing.length} places`}` : 'Not sharing'}
+        detail={state?.paused ? 'Nothing goes anywhere, whatever you’ve said yes to.' : sharing.length ? 'Sent every half a minute, with an anonymous id.' : 'Nothing leaves this computer.'}
+      >
+        <Switch on={!state?.paused} label="Share usage events" onChange={(on) => void window.mine.events.pause(!on)} />
+      </Row>
+      {routes.map((r) => (
+        <RouteRow key={r.id} r={r} />
+      ))}
+      {offers.map((c) => (
+        <Row key={c.id} label={`Send mine’s usage to ${c.name}`} detail={c.account ?? 'Your PostHog project.'}>
+          <button type="button" onClick={() => void toPostHog(c.id)} className={quiet}>
+            Send here
+          </button>
+        </Row>
+      ))}
+      {error && <p className="text-[0.8125rem] text-signal">{error}</p>}
+      <details className="rounded-xl border border-rule bg-surface px-4 py-3">
+        <summary className="cursor-pointer text-[0.9375rem] font-semibold">What mine sends</summary>
+        <dl className="mt-2 flex flex-col">
+          {(state?.catalogue ?? []).map((e) => (
+            <div key={e.name} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)] gap-3 border-t border-rule/50 py-1.5 first:border-t-0">
+              <dt className="font-mono text-[11px] break-all">{e.name}</dt>
+              <dd className="text-[0.8125rem] leading-snug text-muted-foreground">
+                {e.what}
+                {e.props.length > 0 && <span className="mt-0.5 block font-mono text-[10.5px] text-neutral">{e.props.join(' · ')}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+      <details className="rounded-xl border border-rule bg-surface px-4 py-3">
+        <summary className="cursor-pointer text-[0.9375rem] font-semibold">The last few, as sent</summary>
+        <p className="mt-1 text-[0.8125rem] text-muted-foreground">Kept in memory only, whether or not they went anywhere.</p>
+        <pre className="mt-2 max-h-64 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+          {(state?.recent ?? []).map((e) => `${new Date(e.at).toLocaleTimeString()}  ${e.event}  ${JSON.stringify(e.props)}`).join('\n') || 'Nothing yet.'}
+        </pre>
+      </details>
+      <button type="button" onClick={() => void window.mine.events.newId()} className={cn(quiet, 'self-start')}>
+        New anonymous id
+      </button>
+    </Section>
+  )
+}
+
 // --- permissions ---------------------------------------------------------------------------
 
 function byFolder(rules: PermissionRule[]) {
@@ -504,6 +630,7 @@ export type SettingsPageProps = {
   onThemes: () => void
   onResetLook: () => void
   connections: ConnectionsState | null
+  usage: EventsState | null
   onConnect: () => void
   onDescribe: () => void
   rules: PermissionRule[]
@@ -574,6 +701,7 @@ export function SettingsPage(p: SettingsPageProps) {
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
+            <UsageSection state={p.usage} connections={p.connections} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />
             <ShortcutsSection />
             <AboutSection

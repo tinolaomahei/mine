@@ -62,6 +62,7 @@ export function useScreens() {
         updatedAt: Date.now(),
       }
       change((all) => [...all, s])
+      window.mine.events.emit('screen.created')
       return s
     },
     [change],
@@ -95,6 +96,7 @@ export function useScreens() {
       const at = latest.current.findIndex((s) => s.id === id)
       const gone = latest.current[at]
       change((all) => all.filter((s) => s.id !== id))
+      if (gone) window.mine.events.emit('screen.removed')
       return () => gone && change((all) => (all.some((s) => s.id === id) ? all : [...all.slice(0, at), gone, ...all.slice(at)]))
     },
     [change],
@@ -138,6 +140,7 @@ export function useScreens() {
         props: { ...props, instance: props?.instance ?? id },
       }
       setItems(screenId, [...s.items, item])
+      window.mine.events.emit('widget.added', { widget: w.source === 'native' ? w.id : 'own' })
       return item
     },
     [setItems],
@@ -152,6 +155,7 @@ export function useScreens() {
         screenId,
         s.items.filter((i) => i.id !== itemId),
       )
+      window.mine.events.emit('widget.removed', { widget: item.widget.endsWith('.native') ? item.widget : 'own' })
       return item
     },
     [setItems],

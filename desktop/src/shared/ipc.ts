@@ -9,6 +9,7 @@ import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileL
 import type { Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
 import type { Collection, CollectionItem, ImportResult } from './collections'
+import type { EventName, EventsState } from './events'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -296,6 +297,22 @@ export interface MineApi {
     /** The latest release's page on GitHub, in the browser. */
     openRelease(): Promise<void>
     onChange(cb: (s: UpdateState) => void): Unsubscribe
+  }
+  /**
+   * Usage events. The window says what happened; main keeps only what the
+   * catalogue allows and sends it only to routes the person approved.
+   */
+  events: {
+    emit(name: EventName, props?: Record<string, string | number | boolean>): void
+    state(): Promise<EventsState>
+    /** Only ever from a Share button the person clicks. */
+    approveRoute(id: string): Promise<Answer>
+    removeRoute(id: string): Promise<Answer>
+    pause(paused: boolean): Promise<Answer>
+    newId(): Promise<Answer>
+    /** Send mine's usage to one of the person's PostHog connections. Their click is the approval. */
+    routeToPostHog(connection: string): Promise<Answer<string>>
+    onChange(cb: (s: EventsState) => void): Unsubscribe
   }
   agent: {
     run(req: RunRequest): Promise<void>

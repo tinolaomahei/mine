@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { AgentEvent, HeardSpeech, MineApi, Settings, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
+import type { EventsState } from '@shared/events'
 
 function listen<T>(channel: string, cb: (v: T) => void) {
   const handler = (_e: IpcRendererEvent, v: T) => cb(v)
@@ -144,6 +145,16 @@ const api: MineApi = {
     install: () => ipcRenderer.invoke('updates:install'),
     openRelease: () => ipcRenderer.invoke('updates:open-release'),
     onChange: (cb) => listen<UpdateState>('updates:changed', cb),
+  },
+  events: {
+    emit: (name, props) => ipcRenderer.send('events:emit', name, props),
+    state: () => ipcRenderer.invoke('events:state'),
+    approveRoute: (id) => ipcRenderer.invoke('events:approve-route', id),
+    removeRoute: (id) => ipcRenderer.invoke('events:remove-route', id),
+    pause: (paused) => ipcRenderer.invoke('events:pause', paused),
+    newId: () => ipcRenderer.invoke('events:new-id'),
+    routeToPostHog: (connection) => ipcRenderer.invoke('events:route-to-posthog', connection),
+    onChange: (cb) => listen<EventsState>('events:changed', cb),
   },
   agent: {
     run: (req) => ipcRenderer.invoke('agent:run', req),

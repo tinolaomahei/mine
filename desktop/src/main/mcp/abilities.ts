@@ -231,6 +231,32 @@ The person must approve it in mine before it runs (and again after any change). 
   },
   { name: 'sync_source', description: 'Run an approved source now and see how it went.', inputSchema: obj({ id: str }, ['id']) },
   { name: 'remove_source', description: 'Stop a source and take what it synced out of its collection.', inputSchema: obj({ id: str }, ['id']) },
+  {
+    name: 'list_events',
+    description:
+      'mine’s usage events: every event mine can send (widget.added, command.run…) with what each carries, the routes that send them somewhere (and whether the person has said yes to each), and whether sharing is paused. Events never carry what the person said, typed or opened.',
+    inputSchema: obj({}),
+  },
+  {
+    name: 'save_event_route',
+    description: `Send mine's usage events to an analytics tool through one of the person's connections on this screen. It sends nothing until the person clicks Share in Settings (Usage events), and only events from then on; tell them it's waiting there.
+
+- PostHog: { connection, name, format: "posthog", url: "https://us.i.posthog.com/batch/" (eu.i.posthog.com for EU, or their own host), key: "{{@projectKey}}" }. For mine's PostHog service the person can also click "Send here" in Settings themselves.
+- Anything that takes JSON: { connection, name, format: "json", url } POSTs { source, version, anonymousId, events: [{ event, at, props }] } with the connection's own headers.
+url must be on one of the connection's hosts. events: names from list_events, or ["*"] (the default) for all.`,
+    inputSchema: obj(
+      {
+        connection: str,
+        name: { type: 'string', description: 'What the person sees, e.g. "PostHog: mine product".' },
+        format: { type: 'string', enum: ['posthog', 'json'] },
+        url: str,
+        key: { type: 'string', description: 'PostHog: the project key, or {{@field}} to read it from the connection.' },
+        events: strs,
+        id: { type: 'string', description: 'To replace one you made before.' },
+      },
+      ['connection', 'name', 'format', 'url'],
+    ),
+  },
 ]
 
 export const ABILITY_NAMES = new Set(ABILITY_TOOLS.map((t) => t.name))
@@ -380,6 +406,12 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       return { text: json(await app('syncSource', input, 90_000)) }
     case 'remove_source':
       return { text: (await app<boolean>('removeSource', input)) ? 'Removed it and what it synced.' : 'There was no such source.' }
+    case 'list_events':
+      return { text: json(await app('events')) }
+    case 'save_event_route': {
+      const r = await app<{ id: string; name: string }>('saveRoute', input)
+      return { text: `Saved route ${r.id} (${r.name}). It sends nothing until the person clicks Share in Settings, under Usage events. Ask them to look there.` }
+    }
     case 'show_widget':
       await app('show', { name: String(input.name ?? ''), props: input.props ?? {} })
       return { text: 'Showing it under your reply (after the person approves it, if they haven’t yet).' }
