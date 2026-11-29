@@ -122,6 +122,16 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  /* any text can be highlighted and copied; controls and the window chrome can't */
+  button,
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'],
+  .titlebar,
+  svg {
     user-select: none;
   }
 

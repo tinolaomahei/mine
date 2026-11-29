@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, Check, ChevronDown, Plus } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, Plus, Trash2 } from 'lucide-react'
 import { GRID, type Screen, type WidgetInfo } from '@shared/widgets'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
@@ -117,8 +117,9 @@ function Card(props: {
   target: Screen | null
   onAdd: (widget: string, screen: string | null) => string | null
   onOpen: (s: string) => void
+  onDelete: (w: WidgetInfo) => void
 }) {
-  const { w } = props
+  const { w, onDelete } = props
   const [note, setNote] = useState<string | null>(null)
   // the preview is the widget at its real size on a screen, scaled down if the card is smaller
   const area = useRef<HTMLDivElement>(null)
@@ -165,7 +166,20 @@ function Card(props: {
         </div>
         <p className="mt-1 line-clamp-2 text-[0.875rem] leading-snug text-muted-foreground">{blurb(w.description) || 'No description.'}</p>
         <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-          <AddTo {...props} />
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AddTo {...props} />
+            {w.source === 'yours' && (
+              <button
+                type="button"
+                onClick={() => onDelete(w)}
+                aria-label={`Delete ${w.title}`}
+                title={`Delete ${w.title}`}
+                className="grid size-8 shrink-0 place-items-center rounded-full text-neutral transition-colors hover:bg-paper-2 hover:text-ink focus-visible:bg-paper-2"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )}
+          </div>
           <span
             className={cn('truncate font-mono text-[10px]', note ? 'text-bloom-deep' : 'text-neutral')}
             title={note ?? `It runs on sample data here. On a screen it starts ${w.size.w} columns wide and ${w.size.h} rows tall.`}
@@ -185,6 +199,7 @@ export function Marketplace({
   target,
   onAdd,
   onOpenScreen,
+  onDelete,
   filter,
   onFilter,
   kind,
@@ -213,6 +228,8 @@ export function Marketplace({
   /** Add a widget to a screen (null: a new one). Returns the screen it went on. */
   onAdd: (widget: string, screen: string | null) => string | null
   onOpenScreen: (id: string) => void
+  /** Delete one of the person's own widgets (after they say yes). */
+  onDelete: (w: WidgetInfo) => void
 }) {
   const native = widgets.filter((w) => w.source === 'native')
   const yours = widgets.filter((w) => w.source === 'yours')
@@ -225,7 +242,7 @@ export function Marketplace({
           yours: yours.length,
         }
   const grid = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-4'
-  const card = (w: WidgetInfo) => <Card key={w.id} w={w} screens={screens} target={target} onAdd={onAdd} onOpen={onOpenScreen} />
+  const card = (w: WidgetInfo) => <Card key={w.id} w={w} screens={screens} target={target} onAdd={onAdd} onOpen={onOpenScreen} onDelete={onDelete} />
 
   return (
     <div className="scroll-soft h-full overflow-y-auto">

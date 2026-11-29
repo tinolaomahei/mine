@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommandView } from '@shared/commands'
 import type { ConversationRecord, HarnessId, HarnessInfo } from '@shared/ipc'
 
@@ -98,40 +98,200 @@ function fromStored(turns: unknown[]): Turn[] {
   )
 }
 
-/** One running conversation with whichever harness is selected. */
+type Said = { text: string; via: 'voice' | 'text' }
+type Agent = { id: HarnessId; name: string }
+
+/** One conversation mine has open: on screen, or carrying on in the background. */
+type Live = {
+  id: string
+  createdAt: number
+  turns: Turn[]
+  /** The agent turn that's running now, if one is. */
+  runId: string | null
+  /** Which agent that run is with, so its session lands in the right place. */
+  runHarness: HarnessId | null
+  queued: Said | null
+  /** Each harness keeps its own thread, so switching back resumes it. */
+  sessions: Partial<Record<HarnessId, string>>
+  /** Things to tell the agent at the start of the next message. */
+  preface: string
+  /** The agent and folder this conversation runs with. */
+  harness?: Agent
+  workdir?: string
+  /** Turns exactly as opened from disk; viewing a conversation isn't changing it. */
+  opened: Turn[] | null
+  /** Something happened in it while it wasn't on screen. */
+  unread: boolean
+}
+
+/** An open conversation, for the list of them. */
+export type LiveConversation = {
+  id: string
+  title: string
+  /** The run going on now, if one is (to match the permission prompts it's waiting on). */
+  runId: string | null
+  /** It finished, or failed, while it wasn't on screen. */
+  unread: boolean
+  failed: boolean
+  queued: boolean
+  empty: boolean
+  harness?: string
+  workdir?: string
+  createdAt: number
+}
+
+const fresh = (harness?: Agent, workdir?: string): Live => ({
+  id: uid(),
+  createdAt: Date.now(),
+  turns: [],
+  runId: null,
+  runHarness: null,
+  queued: null,
+  sessions: {},
+  preface: '',
+  harness,
+  workdir,
+  opened: null,
+  unread: false,
+})
+
+const recordOf = (c: Live): ConversationRecord => ({
+  id: c.id,
+  title: titleOf(c.turns),
+  harness: c.harness?.id ?? null,
+  workdir: c.workdir ?? '',
+  createdAt: c.createdAt,
+  updatedAt: Date.now(),
+  sessions: c.sessions,
+  turns: toStored(c.turns),
+})
+
+/** At most this many stay open; the oldest quiet ones go back to past conversations. */
+const MAX_OPEN = 8
+
+/**
+ * The conversations mine has open. One is on screen; the rest keep running in
+ * the background, each with its own agent, folder and thread. What's returned
+ * is the one on screen, plus the list of them all.
+ */
 export function useConversation(harness: HarnessInfo | undefined, workdir: string | undefined) {
-  const [turns, setTurns] = useState<Turn[]>([])
-  const [runId, setRunId] = useState<string | null>(null)
-  const [queued, setQueued] = useState<{ text: string; via: 'voice' | 'text' } | null>(null)
-  // each harness keeps its own thread, so switching back resumes it
-  const sessions = useRef(new Map<string, string>())
   const harnessRef = useRef(harness)
   harnessRef.current = harness
-  const turnsRef = useRef(turns)
-  turnsRef.current = turns
-  // things to tell the agent at the start of the next message
-  const preface = useRef('')
+  const workdirRef = useRef(workdir)
+  workdirRef.current = workdir
+  const agentNow = (): Agent | undefined => (harnessRef.current ? { id: harnessRef.current.id, name: harnessRef.current.name } : undefined)
 
-  // which saved conversation this is
-  const [id, setId] = useState(uid)
-  const meta = useRef({ id, createdAt: Date.now() })
-  // turns exactly as opened from disk; viewing a conversation isn't changing it
-  const opened = useRef<Turn[] | null>(null)
+  const [convs, setConvs] = useState<Record<string, Live>>(() => {
+    const c = fresh(harness && { id: harness.id, name: harness.name }, workdir)
+    return { [c.id]: c }
+  })
+  const convsRef = useRef(convs)
+  const [activeId, setActiveId] = useState(() => Object.keys(convs)[0])
+  const activeRef = useRef(activeId)
 
-  const patchTool = (turnId: string, toolId: string, fn: (t: ToolCall) => ToolCall) =>
-    setTurns((ts) =>
+  // ---- saving: each conversation a moment after it stops changing ----
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const saveNow = (id: string) => {
+    clearTimeout(timers.current.get(id))
+    timers.current.delete(id)
+    const c = convsRef.current[id]
+    if (!c || c.turns === c.opened || !c.turns.some((t) => t.kind === 'user')) return
+    void window.mine.conversations.save(recordOf(c))
+  }
+  const scheduleSave = (id: string) => {
+    clearTimeout(timers.current.get(id))
+    timers.current.set(
+      id,
+      setTimeout(() => saveNow(id), 600),
+    )
+  }
+  useEffect(() => {
+    const flush = () => {
+      for (const id of [...timers.current.keys()]) saveNow(id)
+    }
+    window.addEventListener('beforeunload', flush)
+    return () => window.removeEventListener('beforeunload', flush)
+  }, [])
+
+  /** Change one conversation. The ref is kept current at once, so what follows sees it. */
+  const update = (id: string, fn: (c: Live) => Live) => {
+    const c = convsRef.current[id]
+    if (!c) return
+    const next = fn(c)
+    if (next === c) return
+    convsRef.current = { ...convsRef.current, [id]: next }
+    setConvs(convsRef.current)
+    if (next.turns !== c.turns) scheduleSave(id)
+  }
+  const setTurnsOf = (id: string, fn: (ts: Turn[]) => Turn[]) =>
+    update(id, (c) => {
+      const turns = fn(c.turns)
+      return turns === c.turns ? c : { ...c, turns }
+    })
+  const setTurns = (fn: (ts: Turn[]) => Turn[]) => setTurnsOf(activeRef.current, fn)
+  const tell = (id: string, text: string) => update(id, (c) => ({ ...c, preface: c.preface + text }))
+  const active = () => convsRef.current[activeRef.current]
+
+  const patchTool = (convId: string, turnId: string, toolId: string, fn: (t: ToolCall) => ToolCall) =>
+    setTurnsOf(convId, (ts) =>
       ts.map((t) => (t.id === turnId && t.kind === 'agent' ? { ...t, tools: t.tools.map((x) => (x.id === toolId ? fn(x) : x)) } : t)),
     )
 
+  // ---- sending ----
+  const sendIn = async (convId: string, text: string, via: 'voice' | 'text') => {
+    const c = convsRef.current[convId]
+    const h = c?.harness ?? agentNow()
+    const said = text.trim()
+    if (!c || !h || !said) return
+    if (c.runId) {
+      // one thing at a time in a conversation: the next message waits for this run
+      update(convId, (x) => ({ ...x, queued: { text: said, via } }))
+      return
+    }
+    const runId = uid()
+    const folder = c.workdir ?? workdirRef.current
+    // no session for this harness yet, but there's history: bring it up to speed
+    const joining = !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
+    const prompt = (joining ? recap(c.turns) : '') + c.preface + said
+    update(convId, (x) => ({
+      ...x,
+      preface: '',
+      harness: h,
+      workdir: folder,
+      runId,
+      runHarness: h.id,
+      turns: [
+        ...x.turns,
+        { id: uid(), kind: 'user', text: said, via },
+        { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running' },
+      ],
+    }))
+    try {
+      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder })
+    } catch (err) {
+      update(convId, (x) => ({
+        ...x,
+        runId: x.runId === runId ? null : x.runId,
+        turns: x.turns.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, state: 'error', error: String(err) } : t)),
+      }))
+    }
+  }
+  const sendInRef = useRef(sendIn)
+  sendInRef.current = sendIn
+
+  // ---- what the agents send back, to whichever conversation asked ----
   useEffect(
     () =>
       window.mine.agent.onEvent((e) => {
+        const all = Object.values(convsRef.current)
+        const c = all.find((x) => x.runId === e.runId) ?? all.find((x) => x.turns.some((t) => t.id === e.runId))
+        if (!c) return
         if (e.type === 'session') {
-          const h = harnessRef.current
-          if (h) sessions.current.set(h.id, e.ref)
+          const h = c.runHarness ?? c.harness?.id
+          if (h) update(c.id, (x) => ({ ...x, sessions: { ...x.sessions, [h]: e.ref } }))
           return
         }
-        setTurns((ts) =>
+        setTurnsOf(c.id, (ts) =>
           ts.map((t) => {
             if (t.id !== e.runId || t.kind !== 'agent') return t
             switch (e.type) {
@@ -164,124 +324,188 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
             }
           }),
         )
-        if (e.type === 'done' || e.type === 'error') setRunId((r) => (r === e.runId ? null : r))
+        if (e.type === 'done' || e.type === 'error') {
+          const queued = convsRef.current[c.id]?.runId === e.runId ? convsRef.current[c.id].queued : null
+          update(c.id, (x) =>
+            x.runId === e.runId ? { ...x, runId: null, queued: null, unread: x.unread || x.id !== activeRef.current } : x,
+          )
+          // send whatever was waiting, now this run's over
+          if (queued) void sendInRef.current(c.id, queued.text, queued.via)
+        }
       }),
     [],
   )
 
-  // mark a harness switch in the thread
-  const lastHarness = useRef(harness?.id)
+  // ---- the agent and folder in settings belong to the conversation on screen ----
   useEffect(() => {
-    if (!harness || lastHarness.current === harness.id) return
-    const was = lastHarness.current
-    lastHarness.current = harness.id
-    if (was) setTurns((ts) => (ts.length ? [...ts, { id: uid(), kind: 'note', text: `Now using ${harness.name}` }] : ts))
-  }, [harness])
+    const c = active()
+    if (!harness || !c || c.harness?.id === harness.id) return
+    const was = c.harness
+    update(c.id, (x) => ({
+      ...x,
+      harness: { id: harness.id, name: harness.name },
+      turns: was && x.turns.length ? [...x.turns, { id: uid(), kind: 'note', text: `Now using ${harness.name}` }] : x.turns,
+    }))
+  }, [harness?.id])
 
-  // a new working folder means a new harness session; send() carries the thread over
-  const lastDir = useRef(workdir)
+  // a new working folder means a new harness session; sending carries the thread over
   useEffect(() => {
-    if (!workdir || lastDir.current === workdir) return
-    const was = lastDir.current
-    lastDir.current = workdir
-    if (!was) return
-    sessions.current.clear()
-    if (turnsRef.current.length) {
-      preface.current += `(mine: the working folder changed from ${was} to ${workdir}.)\n\n`
-      // a command that changed the folder already says so
-      setTurns((ts) => (ts[ts.length - 1]?.kind === 'action' ? ts : [...ts, { id: uid(), kind: 'note', text: `Now working in ${workdir}` }]))
-    }
+    const c = active()
+    if (!workdir || !c || c.workdir === workdir) return
+    const was = c.workdir
+    update(c.id, (x) => {
+      if (!was) return { ...x, workdir }
+      const said = x.turns.length > 0
+      return {
+        ...x,
+        workdir,
+        sessions: {},
+        preface: said ? x.preface + `(mine: the working folder changed from ${was} to ${workdir}.)\n\n` : x.preface,
+        // a command that changed the folder already says so
+        turns:
+          !said || x.turns[x.turns.length - 1]?.kind === 'action'
+            ? x.turns
+            : [...x.turns, { id: uid(), kind: 'note', text: `Now working in ${workdir}` }],
+      }
+    })
   }, [workdir])
 
-  // Save as it goes, a moment after things stop changing.
-  const record = (): ConversationRecord => ({
-    id: meta.current.id,
-    title: titleOf(turnsRef.current),
-    harness: harnessRef.current?.id ?? null,
-    workdir: lastDir.current ?? '',
-    createdAt: meta.current.createdAt,
-    updatedAt: Date.now(),
-    sessions: Object.fromEntries(sessions.current) as ConversationRecord['sessions'],
-    turns: toStored(turnsRef.current),
-  })
-  const pending = useRef(false)
-  useEffect(() => {
-    if (turns === opened.current || !turns.some((t) => t.kind === 'user')) return
-    pending.current = true
-    const t = setTimeout(() => {
-      pending.current = false
-      void window.mine.conversations.save(record())
-    }, 600)
-    return () => clearTimeout(t)
-  }, [turns])
-  useEffect(() => {
-    const flush = () => {
-      if (pending.current) void window.mine.conversations.save(record())
+  // ---- moving between conversations ----
+
+  /** Let quiet conversations go back to past conversations: an empty one left behind, and the oldest past the limit. */
+  const tidy = (leaving: string) => {
+    const all = convsRef.current
+    const quiet = (c: Live) => c.id !== activeRef.current && !c.runId && !c.queued && !c.unread
+    const drop = new Set<string>()
+    const left = all[leaving]
+    if (left && quiet(left) && left.turns.length === 0) drop.add(leaving)
+    const count = Object.keys(all).length
+    for (const c of Object.values(all).filter(quiet).sort((a, b) => a.createdAt - b.createdAt)) {
+      if (count - drop.size <= MAX_OPEN) break
+      drop.add(c.id)
     }
-    window.addEventListener('beforeunload', flush)
-    return () => window.removeEventListener('beforeunload', flush)
+    if (!drop.size) return
+    for (const id of drop) saveNow(id)
+    convsRef.current = Object.fromEntries(Object.entries(all).filter(([id]) => !drop.has(id)))
+    setConvs(convsRef.current)
+  }
+
+  /** Put a conversation on screen. Says which agent and folder it runs with, for settings to follow. */
+  const show = (id: string) => {
+    const prev = activeRef.current
+    activeRef.current = id
+    setActiveId(id)
+    update(id, (x) => (x.unread ? { ...x, unread: false } : x))
+    if (prev !== id) tidy(prev)
+    const c = convsRef.current[id]
+    return { harness: c?.harness?.id, workdir: c?.workdir }
+  }
+
+  /** A new, empty conversation on screen. The others carry on. */
+  const reset = useCallback(() => {
+    const c = active()
+    if (c && c.turns.length === 0 && !c.runId) {
+      update(c.id, (x) => ({ ...x, preface: '', queued: null, harness: agentNow(), workdir: workdirRef.current }))
+      return
+    }
+    const next = fresh(agentNow(), workdirRef.current)
+    convsRef.current = { ...convsRef.current, [next.id]: next }
+    setConvs(convsRef.current)
+    show(next.id)
   }, [])
 
-  const send = useCallback(
-    async (text: string, via: 'voice' | 'text') => {
-      const h = harnessRef.current
-      const said = text.trim()
-      if (!h || !said) return
-      if (runId) {
-        // one thing at a time: the next message waits for this run to finish
-        setQueued({ text: said, via })
-        return
-      }
-      const id = uid()
-      // no session for this harness yet, but there's history: bring it up to speed
-      const joining = !sessions.current.get(h.id) && turnsRef.current.some((t) => t.kind === 'user')
-      const prompt = (joining ? recap(turnsRef.current) : '') + preface.current + said
-      preface.current = ''
-      setTurns((ts) => [
-        ...ts,
-        { id: uid(), kind: 'user', text: said, via },
-        { id, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running' },
-      ])
-      setRunId(id)
-      try {
-        await window.mine.agent.run({ runId: id, prompt, sessionRef: sessions.current.get(h.id) })
-      } catch (err) {
-        setRunId(null)
-        setTurns((ts) => ts.map((t) => (t.id === id && t.kind === 'agent' ? { ...t, state: 'error', error: String(err) } : t)))
-      }
-    },
-    [runId],
-  )
+  /** Switch to a conversation that's open. null if it isn't. */
+  const switchTo = useCallback((id: string) => (convsRef.current[id] ? show(id) : null), [])
 
-  // send whatever was queued as soon as the current run ends
-  useEffect(() => {
-    if (runId || !queued) return
-    setQueued(null)
-    void send(queued.text, queued.via)
-  }, [runId, queued, send])
+  /**
+   * Show a saved conversation and carry on from it: in its own folder where
+   * that's still there, with `agent` (its own, if it's still installed).
+   */
+  const open = useCallback((rec: ConversationRecord, at: { workdirExists: boolean; agent?: Agent }) => {
+    if (convsRef.current[rec.id]) {
+      show(rec.id)
+      return true
+    }
+    const keeps = at.workdirExists && !!rec.workdir
+    const turns = fromStored(rec.turns)
+    const c: Live = {
+      ...fresh(at.agent ?? agentNow(), keeps ? rec.workdir : workdirRef.current),
+      id: rec.id,
+      createdAt: rec.createdAt,
+      turns,
+      opened: turns,
+      // its folder is gone, so its sessions can't resume: start fresh here
+      sessions: keeps ? rec.sessions : {},
+      preface:
+        !keeps && rec.workdir
+          ? `(mine: this conversation was in ${rec.workdir}, which no longer exists. Now working in ${workdirRef.current}.)\n\n`
+          : '',
+    }
+    convsRef.current = { ...convsRef.current, [c.id]: c }
+    setConvs(convsRef.current)
+    show(c.id)
+    return true
+  }, [])
+
+  /**
+   * Close an open conversation (it stays in past conversations). One that's
+   * working has to stop first: null. Otherwise, if it was on screen, what's on
+   * screen now runs with (for settings to follow).
+   */
+  const close = useCallback((id: string): { to: { harness?: HarnessId; workdir?: string } | null } | null => {
+    const c = convsRef.current[id]
+    if (!c) return { to: null }
+    if (c.runId) return null
+    saveNow(id)
+    let to: { harness?: HarnessId; workdir?: string } | null = null
+    if (id === activeRef.current) {
+      const other = Object.values(convsRef.current)
+        .filter((x) => x.id !== id)
+        .sort((a, b) => b.createdAt - a.createdAt)[0]
+      const next = other ?? fresh(agentNow(), workdirRef.current)
+      convsRef.current = { ...convsRef.current, [next.id]: { ...next, unread: false } }
+      activeRef.current = next.id
+      setActiveId(next.id)
+      to = { harness: next.harness?.id, workdir: next.workdir }
+    }
+    const { [id]: _gone, ...rest } = convsRef.current
+    convsRef.current = rest
+    setConvs(rest)
+    return { to }
+  }, [])
+
+  // ---- the conversation on screen ----
+
+  const send = useCallback((text: string, via: 'voice' | 'text') => sendInRef.current(activeRef.current, text, via), [])
 
   const stop = useCallback(() => {
-    if (runId) void window.mine.agent.cancel(runId)
-  }, [runId])
+    const r = active()?.runId
+    if (r) void window.mine.agent.cancel(r)
+  }, [])
+
+  /** Stop the agent in any open conversation. */
+  const stopIn = useCallback((id: string) => {
+    const r = convsRef.current[id]?.runId
+    if (r) void window.mine.agent.cancel(r)
+  }, [])
 
   /** Stop one command. The agent sees it fail and carries on. */
-  const stopTool = useCallback(
-    async (toolId: string) => {
-      const turn = turnsRef.current.find((t) => t.kind === 'agent' && t.id === runId)
-      const tool = turn?.kind === 'agent' ? turn.tools.find((x) => x.id === toolId) : undefined
-      if (!runId || !tool || tool.status !== 'running') return false
-      patchTool(runId, toolId, (x) => ({ ...x, status: 'stopping' }))
-      const ok = await window.mine.agent.stopTool(runId, toolId)
-      if (!ok) {
-        patchTool(runId, toolId, (x) => (x.status === 'stopping' ? { ...x, status: 'running' } : x))
-        return false
-      }
-      const cmd = commandOf(tool.input)
-      preface.current += `(mine: the person stopped ${cmd ? `\`${short(cmd, 200)}\`` : `your ${tool.name} call`} while it was running. It did not finish.)\n\n`
-      return true
-    },
-    [runId],
-  )
+  const stopTool = useCallback(async (toolId: string) => {
+    const c = active()
+    const runId = c?.runId
+    const turn = c?.turns.find((t) => t.kind === 'agent' && t.id === runId)
+    const tool = turn?.kind === 'agent' ? turn.tools.find((x) => x.id === toolId) : undefined
+    if (!c || !runId || !tool || tool.status !== 'running') return false
+    patchTool(c.id, runId, toolId, (x) => ({ ...x, status: 'stopping' }))
+    const ok = await window.mine.agent.stopTool(runId, toolId)
+    if (!ok) {
+      patchTool(c.id, runId, toolId, (x) => (x.status === 'stopping' ? { ...x, status: 'running' } : x))
+      return false
+    }
+    const cmd = commandOf(tool.input)
+    tell(c.id, `(mine: the person stopped ${cmd ? `\`${short(cmd, 200)}\`` : `your ${tool.name} call`} while it was running. It did not finish.)\n\n`)
+    return true
+  }, [])
 
   /** Record something mine did itself, so the thread and the agent both know. */
   const addLocal = useCallback(
@@ -297,13 +521,12 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
         command?: { name: string; undoState?: unknown }
       },
     ) => {
-      preface.current += action.error
-        ? `(mine: the person said "${short(said, 200)}"; mine tried to ${action.text.toLowerCase()} directly but it failed: ${short(action.error, 300)}.)
-
-`
-        : `(mine: the person said "${short(said, 200)}" and mine did it directly: ${action.text}.)
-
-`
+      tell(
+        activeRef.current,
+        action.error
+          ? `(mine: the person said "${short(said, 200)}"; mine tried to ${action.text.toLowerCase()} directly but it failed: ${short(action.error, 300)}.)\n\n`
+          : `(mine: the person said "${short(said, 200)}" and mine did it directly: ${action.text}.)\n\n`,
+      )
       setTurns((ts) => [
         ...ts,
         { id: uid(), kind: 'user', text: said, via },
@@ -314,41 +537,40 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   )
 
   const undoLocal = useCallback(async (id: string) => {
-    const t = turnsRef.current.find((x) => x.id === id)
+    const convId = activeRef.current
+    const t = convsRef.current[convId]?.turns.find((x) => x.id === id)
     if (t?.kind !== 'action' || t.state !== 'done') return
     const undo = undoOf(t)
     if (!undo) return
     await undo()
-    preface.current += `(mine: the person then undid that.)
-
-`
-    setTurns((ts) => ts.map((x) => (x.id === id && x.kind === 'action' ? { ...x, state: 'undone' } : x)))
+    tell(convId, `(mine: the person then undid that.)\n\n`)
+    setTurnsOf(convId, (ts) => ts.map((x) => (x.id === id && x.kind === 'action' ? { ...x, state: 'undone' } : x)))
   }, [])
 
   /** The fast layer guessed wrong: undo if possible and give it to the agent. */
-  const handToAgent = useCallback(
-    async (id: string) => {
-      const t = turnsRef.current.find((x) => x.id === id)
-      if (t?.kind !== 'action' || t.state === 'handed') return
-      const undo = undoOf(t)
-      if (t.state === 'done' && undo && !t.error) await undo()
-      setTurns((ts) => ts.map((x) => (x.id === id && x.kind === 'action' ? { ...x, state: 'handed' } : x)))
-      preface.current += `(mine: that was a misread and has been undone. Handle the request below yourself.)
-
-`
-      await send(t.said, t.via)
-    },
-    [send],
-  )
+  const handToAgent = useCallback(async (id: string) => {
+    const convId = activeRef.current
+    const t = convsRef.current[convId]?.turns.find((x) => x.id === id)
+    if (t?.kind !== 'action' || t.state === 'handed') return
+    const undo = undoOf(t)
+    if (t.state === 'done' && undo && !t.error) await undo()
+    setTurnsOf(convId, (ts) => ts.map((x) => (x.id === id && x.kind === 'action' ? { ...x, state: 'handed' } : x)))
+    tell(convId, `(mine: that was a misread and has been undone. Handle the request below yourself.)\n\n`)
+    await sendInRef.current(convId, t.said, t.via)
+  }, [])
 
   /** Swap a view in place, e.g. a file list moving into a subfolder. */
   const setView = useCallback((turnId: string, view: CommandView) => {
     setTurns((ts) => ts.map((t) => (t.id === turnId && (t.kind === 'action' || t.kind === 'view') ? { ...t, view } : t)))
   }, [])
 
-  /** Show a view under the current reply, or on its own if there isn't one. */
-  const showView = useCallback((view: CommandView) => {
-    setTurns((ts) => {
+  /**
+   * Show a view under the current reply, or on its own if there isn't one. An
+   * agent's view goes to the conversation its run belongs to.
+   */
+  const showView = useCallback((view: CommandView, run?: string) => {
+    const owner = run ? Object.values(convsRef.current).find((x) => x.runId === run || x.turns.some((t) => t.id === run)) : undefined
+    setTurnsOf(owner?.id ?? activeRef.current, (ts) => {
       const last = ts[ts.length - 1]
       if (last?.kind === 'agent') return ts.map((t) => (t === last ? { ...last, views: [...(last.views ?? []), view] } : t))
       return [...ts, { id: uid(), kind: 'view', view }]
@@ -364,55 +586,43 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     )
   }, [])
 
-  const reset = useCallback(() => {
-    sessions.current.clear()
-    preface.current = ''
-    setQueued(null)
-    setTurns([])
-    opened.current = null
-    meta.current = { id: uid(), createdAt: Date.now() }
-    setId(meta.current.id)
-  }, [])
+  const clearQueued = useCallback(() => update(activeRef.current, (x) => (x.queued ? { ...x, queued: null } : x)), [])
 
-  /**
-   * Show a saved conversation and carry on from it. `restores` says what the
-   * caller is about to switch back to (its folder, its agent), so those
-   * switches don't read as changes partway through.
-   */
-  const open = useCallback(
-    (rec: ConversationRecord, restores: { workdir: boolean; harness: boolean }) => {
-      if (runId) return false
-      sessions.current = new Map(Object.entries(rec.sessions) as [HarnessId, string][])
-      preface.current = ''
-      setQueued(null)
-      if (restores.workdir) lastDir.current = rec.workdir
-      else {
-        // its folder is gone, so its sessions can't resume: start fresh here
-        sessions.current.clear()
-        if (rec.workdir)
-          preface.current = `(mine: this conversation was in ${rec.workdir}, which no longer exists. Now working in ${lastDir.current}.)\n\n`
-      }
-      if (restores.harness && rec.harness) lastHarness.current = rec.harness
-      const ts = fromStored(rec.turns)
-      opened.current = ts
-      setTurns(ts)
-      meta.current = { id: rec.id, createdAt: rec.createdAt }
-      setId(rec.id)
-      return true
-    },
-    [runId],
-  )
-
+  const c = convs[activeId] ?? Object.values(convs)[0]
+  const turns = c?.turns ?? []
+  const runId = c?.runId ?? null
   const current = turns.find((t) => t.kind === 'agent' && t.id === runId)
   const runningTools = current?.kind === 'agent' ? current.tools.filter((t) => t.status === 'running') : []
 
+  const live = useMemo<LiveConversation[]>(
+    () =>
+      Object.values(convs)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((x) => {
+          const last = [...x.turns].reverse().find((t) => t.kind === 'agent')
+          return {
+            id: x.id,
+            title: x.turns.some((t) => t.kind === 'user') ? titleOf(x.turns) : 'New conversation',
+            runId: x.runId,
+            unread: x.unread,
+            failed: last?.kind === 'agent' && last.state === 'error',
+            queued: !!x.queued,
+            empty: x.turns.length === 0,
+            harness: x.harness?.name,
+            workdir: x.workdir,
+            createdAt: x.createdAt,
+          }
+        }),
+    [convs],
+  )
+
   return {
-    id,
+    id: c?.id ?? activeId,
     turns,
     running: runId !== null,
     runningTools,
-    queued,
-    clearQueued: () => setQueued(null),
+    queued: c?.queued ?? null,
+    clearQueued,
     send,
     stop,
     stopTool,
@@ -424,6 +634,11 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     askApproval,
     undoLocal,
     handToAgent,
+    /** Every open conversation, newest first. */
+    live,
+    switchTo,
+    close,
+    stopIn,
   }
 }
 

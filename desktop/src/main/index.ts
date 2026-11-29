@@ -1,6 +1,6 @@
-import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell } from 'electron'
-import type { Answer, RunRequest, Settings } from '@shared/ipc'
+import { isAbsolute, join } from 'node:path'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, session, shell, type MenuItemConstructorOptions } from 'electron'
+import type { Answer, HarnessId, RunRequest, Settings } from '@shared/ipc'
 import { detectHarnesses } from './harness/detect'
 import { cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
 import { getSettings, setSettings } from './settings'
@@ -66,6 +66,16 @@ function createWindow() {
     }
   })
 
+  // right-click on highlighted text, or in a text box, offers to copy (and paste where it can)
+  win.webContents.on('context-menu', (_e, p) => {
+    const picked = !!p.selectionText.trim()
+    if (!picked && !p.isEditable) return
+    const items: MenuItemConstructorOptions[] = p.isEditable
+      ? [{ role: 'cut', enabled: picked }, { role: 'copy', enabled: picked }, { role: 'paste' }, { type: 'separator' }, { role: 'selectAll' }]
+      : [{ role: 'copy' }]
+    Menu.buildFromTemplate(items).popup({ window: win })
+  })
+
   // unsaved edits in the explorer: ask before the window goes
   win.webContents.on('will-prevent-unload', (e) => {
     const choice = dialog.showMessageBoxSync(win!, {
@@ -91,6 +101,21 @@ function createWindow() {
 
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+const isFolder = (p: string) => {
+  try {
+    return isAbsolute(p) && statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+const isHarness = (id: string): id is HarnessId => {
+  try {
+    return !!adapter(id as HarnessId)
+  } catch {
+    return false
+  }
 }
 
 /** Each run's folder and agent, so a permission request can say where and who. */
@@ -154,7 +179,10 @@ function wireIpc() {
   })
 
   ipcMain.handle('agent:run', (e, req: RunRequest) => {
-    const { harness, workdir } = getSettings()
+    const settings = getSettings()
+    // a conversation keeps its own agent and folder, while they're still there
+    const harness = req.harness && isHarness(req.harness) ? req.harness : settings.harness
+    const workdir = req.workdir && isFolder(req.workdir) ? req.workdir : settings.workdir
     if (!harness) throw new Error('Pick a harness first.')
     runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
     emit('agent.run', { harness })
@@ -216,14 +244,14 @@ app.whenReady().then(() => {
   wireCollections(() => win)
   wireEvents(() => win)
   emit('app.opened', { version: app.getVersion(), os: ['win32', 'darwin', 'linux'].includes(process.platform) ? process.platform : 'other', arch: ['x64', 'arm64'].includes(process.arch) ? process.arch : 'other' })
-  const showWidget = (name: string, props: unknown) => win?.webContents.send('widgets:show', { name, props })
+  const showWidget = (name: string, props: unknown, run?: string) => win?.webContents.send('widgets:show', { name, props, run })
   const pipe = wireCommands(() => win, {
     showWidget,
     pipe: {
       widgets: () => widgets(),
       reloadWidgets: () => reloadWidgets(),
       themes: () => listThemes(),
-      show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}),
+      show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}, req.run ? String(req.run) : undefined),
       // an agent asking the person before it does something; only their click answers
       permission: (req) => ask(String(req.tool ?? ''), req.input, req.run ? String(req.run) : undefined),
       // the tools the person uses every day (see main/connections)

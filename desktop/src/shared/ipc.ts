@@ -70,6 +70,9 @@ export type RunRequest = {
   prompt: string
   /** Harness-specific handle for continuing the same conversation. */
   sessionRef?: string
+  /** The conversation's own agent and folder, so one in the background keeps them. Defaults to settings. */
+  harness?: HarnessId
+  workdir?: string
 }
 
 export type AgentEvent = { runId: string } & (
@@ -162,7 +165,7 @@ export interface MineApi {
     mock(id: string): Promise<WidgetMock>
     onChange(cb: (w: WidgetInfo[]) => void): Unsubscribe
     /** An agent or command asking to show a widget. */
-    onShow(cb: (req: { name: string; props: Record<string, unknown> }) => void): Unsubscribe
+    onShow(cb: (req: { name: string; props: Record<string, unknown>; run?: string }) => void): Unsubscribe
   }
   permissions: {
     /** Requests waiting on the person right now. */

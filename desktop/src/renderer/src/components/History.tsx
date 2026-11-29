@@ -4,8 +4,10 @@ import type { ConversationSummary, HarnessInfo } from '@shared/ipc'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import type { LiveConversation } from '@/lib/useConversation'
 import { cn } from '@/lib/utils'
 import { confirmFirst } from './ConfirmDialog'
+import { ACTIVITY_LABEL, ActivityDot, activityOf } from './Conversations'
 
 const DAY = 86_400_000
 
@@ -35,8 +37,8 @@ const folder = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 export function History({
   harnesses,
   current,
-  running,
-  harness,
+  live,
+  asking,
   onOpen,
   onDelete,
   open: openProp,
@@ -44,9 +46,10 @@ export function History({
 }: {
   harnesses: HarnessInfo[]
   current: string
-  running: boolean
-  /** The agent's name, for "stop it first". */
-  harness: string
+  /** The conversations open now, to show what each agent is doing. */
+  live: LiveConversation[]
+  /** Runs waiting on the person's answer to a permission prompt. */
+  asking: Set<string>
   onOpen: (id: string) => void
   onDelete: (id: string) => void
   /** Controlled by the app when given, so a command can open it. */
@@ -82,6 +85,14 @@ export function History({
     return [...out]
   }, [list, query, today])
 
+  const liveById = new Map(live.map((c) => [c.id, c]))
+  const activity = (id: string) => {
+    const c = liveById.get(id)
+    return c ? activityOf(c, asking) : 'idle'
+  }
+  // elsewhere, an agent is working or has news
+  const news = live.filter((c) => c.id !== current).map((c) => activityOf(c, asking))
+  const badge = news.includes('needs-you') ? 'needs-you' : news.includes('working') ? 'working' : news.find((a) => a !== 'idle')
   const nameOf = (id: string | null) => harnesses.find((h) => h.id === id)?.name ?? id ?? ''
   const searchable = (list?.length ?? 0) > 6
 
@@ -90,12 +101,13 @@ export function History({
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="Past conversations" className="rounded-full">
+            <Button variant="ghost" size="icon-sm" aria-label="Conversations" className="relative rounded-full">
               <HistoryIcon />
+              {badge && <ActivityDot activity={badge} className="absolute top-0.5 right-0.5" />}
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent>Past conversations</TooltipContent>
+        <TooltipContent>{badge ? `Conversations · ${ACTIVITY_LABEL[badge]} elsewhere` : 'Conversations'}</TooltipContent>
       </Tooltip>
 
       <PopoverContent
@@ -123,12 +135,6 @@ export function History({
           </label>
         )}
 
-        {running && (
-          <p className="shrink-0 border-b border-rule/70 px-3.5 py-2 text-[0.8125rem] text-muted-foreground">
-            {harness} is working. Stop it or let it finish to switch.
-          </p>
-        )}
-
         <div className="scroll-soft min-h-0 overflow-y-auto p-1.5">
           {list === null ? null : list.length === 0 ? (
             <p className="px-2.5 py-6 text-center font-serif text-[1rem] text-muted-foreground">
@@ -143,11 +149,12 @@ export function History({
                 <ul>
                   {items.map((c) => {
                     const here = c.id === current
+                    const act = activity(c.id)
+                    const working = !!liveById.get(c.id)?.runId
                     return (
                       <li key={c.id} className="group relative">
                         <button
                           type="button"
-                          disabled={running && !here}
                           aria-current={here ? 'true' : undefined}
                           onClick={() => {
                             setOpen(false)
@@ -158,21 +165,27 @@ export function History({
                             here && 'bg-paper-2',
                           )}
                         >
-                          <span
-                            className={cn('size-1.5 -translate-y-px self-center rounded-full', here ? 'bg-bloom-deep' : 'bg-transparent')}
-                            aria-hidden="true"
-                          />
+                          {act !== 'idle' ? (
+                            <ActivityDot activity={act} className="-translate-x-0.5 self-center" />
+                          ) : (
+                            <span
+                              className={cn('size-1.5 -translate-y-px self-center rounded-full', here ? 'bg-bloom-deep' : 'bg-transparent')}
+                              aria-hidden="true"
+                            />
+                          )}
                           <span className="min-w-0">
                             <span className="block truncate text-[0.9375rem] leading-snug">{c.title}</span>
                             <span className="mt-0.5 block truncate font-mono text-[10.5px] text-neutral">
-                              {[nameOf(c.harness), folder(c.workdir), when(c.updatedAt, today)].filter(Boolean).join(' · ')}
+                              {[act !== 'idle' ? ACTIVITY_LABEL[act] : null, nameOf(c.harness), folder(c.workdir), when(c.updatedAt, today)]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </span>
                           </span>
                         </button>
 
                         <button
                           type="button"
-                          disabled={running && here}
+                          disabled={working}
                           onClick={async () => {
                             const sure = await confirmFirst({
                               title: `Delete “${c.title}”?`,

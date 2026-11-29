@@ -447,7 +447,8 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       return { text: `Saved route ${r.id} (${r.name}). It sends nothing until the person clicks Share in Settings, under Usage events. Ask them to look there.` }
     }
     case 'show_widget':
-      await app('show', { name: String(input.name ?? ''), props: input.props ?? {} })
+      // the run it came from, so it shows in that conversation even if another is on screen
+      await app('show', { name: String(input.name ?? ''), props: input.props ?? {}, run: process.env.MINE_RUN_ID ?? '' })
       return { text: 'Showing it under your reply (after the person approves it, if they haven’t yet).' }
     case 'data_list':
       return input.collection

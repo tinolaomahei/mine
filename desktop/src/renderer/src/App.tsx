@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { LayoutDashboard, Plug, Plus, Store, X } from 'lucide-react'
+import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
 import type { CommandsState } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import type { ConversationSummary, HarnessId, HarnessInfo, Settings, ThemePref } from '@shared/ipc'
@@ -33,6 +33,7 @@ import { Explorer, type ExplorerHandle } from '@/components/Explorer'
 import { HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { History } from '@/components/History'
+import { Conversations } from '@/components/Conversations'
 import { ThemeToast } from '@/components/ThemeToast'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
@@ -247,6 +248,7 @@ export default function App() {
     return () => (a(), b())
   }, [])
   const yourThemes = themes.filter((t) => t.source === 'yours')
+  const yourWidgets = widgets.filter((w) => w.source === 'yours')
 
   // the tools the person uses every day, and what's left to connect
   const allConns = useConnections()
@@ -511,6 +513,27 @@ export default function App() {
     return true
   }
 
+  /** Delete one of the person's widgets, and take it off every screen it's on. */
+  const deleteWidget = async (w: WidgetInfo, from?: RunFrom) => {
+    if (w.source !== 'yours') return false
+    const on = screens.filter((s) => s.items.some((i) => i.widget === w.id))
+    const yes = await sure(
+      {
+        title: `Delete ${w.title}?`,
+        body: on.length
+          ? `Its files go, and it comes off ${on.map((s) => s.name).join(', ')}. The data it kept stays. You can’t undo this.`
+          : 'Its files go. The data it kept stays. You can’t undo this.',
+        yes: 'Delete',
+      },
+      from,
+    )
+    if (!yes) return false
+    for (const s of on) screensApi.setItems(s.id, s.items.filter((i) => i.widget !== w.id))
+    await window.mine.widgets.remove(w.name)
+    forgetIn('widget', w.id)
+    return true
+  }
+
   /** Forget what agents may always do, in one folder or everywhere. */
   const forgetAllowed = async (folder: string | undefined, from?: RunFrom) => {
     const yes = await sure(
@@ -729,6 +752,31 @@ export default function App() {
     const b = window.mine.permissions.onDrop((id) => setAsks((l) => l.filter((x) => x.id !== id)))
     return () => (a(), b())
   }, [setChat])
+  // runs waiting on the person, so the conversation list can say so
+  const asking = useMemo(() => new Set(asks.flatMap((a) => (a.runId ? [a.runId] : []))), [asks])
+  // the prompts shown are this conversation's, and any that belong to none open; the others wait in their own
+  const shownAsks = useMemo(() => {
+    const elsewhere = new Set(convo.live.flatMap((c) => (c.id !== convo.id && c.runId ? [c.runId] : [])))
+    return asks.filter((a) => !a.runId || !elsewhere.has(a.runId))
+  }, [asks, convo.live, convo.id])
+  // a conversation in the background that finishes, fails or needs the person says so
+  const heard = useRef(new Map<string, string>())
+  useEffect(() => {
+    const next = new Map<string, string>()
+    for (const c of convo.live) {
+      const what = c.runId && asking.has(c.runId) ? 'needs-you' : c.unread ? (c.failed ? 'failed' : 'done') : ''
+      next.set(c.id, what)
+      if (!what || c.id === convo.id || heard.current.get(c.id) === what) continue
+      say(what === 'needs-you' ? `“${c.title}” needs you.` : what === 'failed' ? `“${c.title}” stopped with a problem.` : `“${c.title}” is finished.`)
+    }
+    heard.current = next
+  }, [convo.live, asking, convo.id])
+  // the list of conversations beside the full conversation, unless the person hid it
+  const [rail, setRailState] = useState(() => remembered<boolean>('mine.rail', true))
+  const setRail = (on: boolean) => {
+    setRailState(on)
+    remember('mine.rail', on)
+  }
   const [rules, setRules] = useState<PermissionRule[]>([])
   useEffect(() => {
     void window.mine.permissions.rules().then(setRules)
@@ -746,11 +794,27 @@ export default function App() {
   useEffect(() => {
     const t = setTimeout(() => void window.mine.conversations.list().then((l) => setRecent(l.slice(0, 20))), 1200)
     return () => clearTimeout(t)
-  }, [convo.id, convo.turns.length])
+  }, [convo.id, convo.turns.length, convo.live.length])
 
-  /** Reopen a saved conversation, back in its own folder with its own agent. */
+  /** Settings follow the conversation on screen: its folder and its agent. */
+  const follow = async (to: { workdir?: string; harness?: HarnessId } | null) => {
+    if (!to || !settings) return
+    const patch: Partial<Settings> = {}
+    if (to.workdir && to.workdir !== settings.workdir) patch.workdir = to.workdir
+    if (to.harness && to.harness !== settings.harness && harnesses?.some((h) => h.id === to.harness && h.found)) patch.harness = to.harness
+    if (Object.keys(patch).length) await setAndKeep(patch)
+  }
+
+  /** Reopen a conversation, back in its own folder with its own agent. Ones still open just come to the front. */
   const openConversation = async (id: string) => {
-    if (convo.running || !settings) return false
+    if (!settings) return false
+    if (id === convo.id) return true
+    const to = convo.switchTo(id)
+    if (to) {
+      await follow(to)
+      setSetup((s) => (s === 'edit' ? null : s))
+      return true
+    }
     const got = await window.mine.conversations.get(id)
     if (!got) {
       say('That conversation couldn’t be opened.')
@@ -758,14 +822,22 @@ export default function App() {
     }
     const { record, workdirExists } = got
     const agent = harnesses?.find((h) => h.id === record.harness && h.found)
-    if (!convo.open(record, { workdir: workdirExists, harness: !!agent })) return false
-    const patch: Partial<Settings> = {}
-    if (workdirExists && record.workdir !== settings.workdir) patch.workdir = record.workdir
-    if (agent && agent.id !== settings.harness) patch.harness = agent.id
-    if (Object.keys(patch).length) await setAndKeep(patch)
+    convo.open(record, { workdirExists, agent: agent && { id: agent.id, name: agent.name } })
+    await follow({ workdir: workdirExists ? record.workdir : undefined, harness: agent?.id })
     setSetup((s) => (s === 'edit' ? null : s))
     if (!workdirExists && record.workdir) say(`Its folder is gone, so this carries on in ${settings.workdir}.`)
     else if (record.harness && !agent) say(`${record.harness} isn’t installed, so ${harness?.name} picks this up.`)
+    return true
+  }
+
+  /** Close an open conversation; it stays in past conversations. */
+  const closeConversation = async (id: string) => {
+    const r = convo.close(id)
+    if (!r) {
+      say('Its agent is still working. Stop it first.')
+      return false
+    }
+    await follow(r.to)
     return true
   }
 
@@ -788,7 +860,7 @@ export default function App() {
     {
       name: 'new-conversation',
       title: 'New conversation',
-      description: 'Start a new, empty conversation. The current one is kept in past conversations.',
+      description: 'Start a new, empty conversation. The current one stays open in the conversation list and keeps going if its agent is working.',
       examples: ['new conversation', 'start over', 'start a fresh chat', 'clear this'],
       params: {},
       canUndo: false,
@@ -868,14 +940,14 @@ export default function App() {
     {
       name: 'stop-agent',
       title: 'Stop',
-      description: 'Stop what the agent is doing right now.',
+      description: 'Stop what the agent in this conversation is doing right now. Agents in other open conversations carry on.',
       examples: ['stop', 'cancel that', 'never mind, stop'],
       params: {},
       canUndo: false,
       run: () => {
         if (!convo.running) return { say: 'Nothing’s running.', quiet: true }
         convo.stop()
-        return { say: 'Stopping everything.', quiet: true }
+        return { say: 'Stopping it.', quiet: true }
       },
     },
     ...(recent.some((c) => c.id !== convo.id)
@@ -889,13 +961,93 @@ export default function App() {
             canUndo: false,
             run: async () => {
               const last = recent.find((c) => c.id !== convo.id)!
-              if (convo.running) throw new Error('The agent is working; stop it or let it finish first.')
               if (!(await openConversation(last.id))) throw new Error('That conversation couldn’t be opened.')
               return { say: `Opened ${last.title}.`, quiet: true }
             },
           } satisfies AppCommand,
         ]
       : []),
+    ...(convo.live.length > 1
+      ? [
+          {
+            name: 'switch-conversation',
+            title: 'Switch conversation',
+            description:
+              'Bring one of the open conversations to the front. The others keep going in the background; nothing stops.',
+            examples: ['switch to the other conversation', 'go to the chat about the logo', 'show me the one that’s working', 'back to my other chat'],
+            params: {
+              conversation: {
+                description: 'Which open conversation',
+                options: convo.live
+                  .filter((c) => c.id !== convo.id)
+                  .map((c) => ({ value: c.id, description: `${c.title}${c.runId ? ' (working)' : c.unread ? ' (finished)' : ''}` })),
+              },
+            },
+            canUndo: false,
+            run: async ({ conversation }: Record<string, string>) => {
+              if (!(await openConversation(conversation))) throw new Error('That conversation couldn’t be opened.')
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(convo.live.some((c) => !c.runId && (convo.live.length > 1 || !c.empty))
+      ? [
+          {
+            name: 'close-conversation',
+            title: 'Close a conversation',
+            description: 'Close one of the open conversations. It stays in past conversations to reopen later. One whose agent is working has to stop first.',
+            examples: ['close this conversation', 'close the other chat', 'put that conversation away'],
+            params: {
+              conversation: {
+                description: 'Which open conversation',
+                options: convo.live
+                  .filter((c) => !c.runId)
+                  .map((c) => ({ value: c.id, description: c.id === convo.id ? `${c.title} (this one)` : c.title })),
+              },
+            },
+            canUndo: false,
+            run: async ({ conversation }: Record<string, string>) => {
+              if (!(await closeConversation(conversation))) throw new Error('Its agent is still working. Stop it first.')
+              return { say: 'Closed it.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(convo.live.some((c) => c.runId && c.id !== convo.id)
+      ? [
+          {
+            name: 'stop-conversation',
+            title: 'Stop another conversation’s agent',
+            description: 'Stop the agent working in one of the other open conversations, without switching to it.',
+            examples: ['stop the other agent', 'stop the background chat', 'cancel the one about the logo'],
+            params: {
+              conversation: {
+                description: 'Which working conversation',
+                options: convo.live.filter((c) => c.runId && c.id !== convo.id).map((c) => ({ value: c.id, description: c.title })),
+              },
+            },
+            canUndo: false,
+            run: ({ conversation }: Record<string, string>) => {
+              convo.stopIn(conversation)
+              return { say: 'Stopping it.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'show-conversation-list',
+      title: 'Show the conversation list',
+      description: 'Show or hide the list of conversations beside the full-screen conversation, with what each agent is doing.',
+      examples: ['show my conversations list', 'hide the conversation list', 'show the sidebar of chats'],
+      params: { show: { description: 'Show it or hide it', options: [{ value: 'show', description: 'Show it' }, { value: 'hide', description: 'Hide it' }] } },
+      canUndo: false,
+      run: ({ show }: Record<string, string>) => {
+        setRail(show !== 'hide')
+        if (show !== 'hide') setChat('full')
+        return { quiet: true }
+      },
+    },
     {
       name: 'show-conversations',
       title: 'Past conversations',
@@ -923,7 +1075,6 @@ export default function App() {
             },
             canUndo: false,
             run: async ({ conversation }: Record<string, string>) => {
-              if (convo.running) throw new Error('The agent is working; stop it or let it finish first.')
               const ok = await openConversation(conversation)
               if (!ok) throw new Error('That conversation couldn’t be opened.')
               return { say: 'Opened it.', quiet: true }
@@ -1460,6 +1611,24 @@ export default function App() {
               if (!t) throw new Error('That isn’t one of your themes.')
               if (!(await deleteTheme(t, from))) return kept(t.name, from)
               return { say: `Deleted ${t.name}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(yourWidgets.length
+      ? [
+          {
+            name: 'remove-widget',
+            title: 'Delete one of my widgets',
+            description: 'Delete one of the person’s own widgets, after they say yes to it. It comes off every screen it’s on; the data it kept stays.',
+            examples: ['delete that widget', 'remove my reading widget', 'get rid of that widget', 'uninstall a widget'],
+            params: { widget: { description: 'Which of their widgets', options: yourWidgets.map((w) => ({ value: w.id, description: w.title })) } },
+            canUndo: false,
+            run: async ({ widget }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const w = yourWidgets.find((x) => x.id === widget)
+              if (!w) throw new Error('That isn’t one of your widgets.')
+              if (!(await deleteWidget(w, from))) return kept(w.title, from)
+              return { say: `Deleted ${w.title}` }
             },
           } satisfies AppCommand,
         ]
@@ -2063,7 +2232,7 @@ export default function App() {
       else if (e.type === 'stop-agent') convo.stop()
       else if (e.type === 'send-to-agent' && e.text.trim()) void convo.send(e.text, 'text')
     })
-    const b = window.mine.widgets.onShow(({ name, props }) => convo.showView({ type: 'widget', name, props }))
+    const b = window.mine.widgets.onShow(({ name, props, run }) => convo.showView({ type: 'widget', name, props }, run))
     return () => (a(), b())
   }, [convo.reset, convo.stop, convo.send, convo.showView])
 
@@ -2122,7 +2291,6 @@ export default function App() {
   const openLatest = async () => {
     const last = recent.find((c) => c.id !== convo.id)
     if (!last) return say('There’s no other conversation yet.')
-    if (convo.running) return say('The agent is working. Stop it or let it finish first.')
     if (!(await openConversation(last.id))) return say('That conversation couldn’t be opened.')
     typeToMine()
   }
@@ -2222,6 +2390,8 @@ export default function App() {
 
   const ready = harnesses !== null && settings !== null
   const empty = convo.turns.length === 0
+  // the list is worth showing once there's more than this one conversation
+  const listable = convo.live.length > 1 || recent.some((c) => c.id !== convo.id)
   const inApp = ready && !!harness && !setup && screensApi.screens !== null
   const inAppRef = useRef(inApp)
   inAppRef.current = inApp
@@ -2326,6 +2496,7 @@ export default function App() {
         widgets={widgets}
         screens={screens}
         target={targetScreen()}
+        onDelete={(w) => void deleteWidget(w)}
         filter={market}
         onFilter={setMarket}
         kind={marketKind}
@@ -2514,12 +2685,12 @@ export default function App() {
               <History
                 harnesses={harnesses ?? []}
                 current={convo.id}
-                running={convo.running}
-                harness={harness.name}
+                live={convo.live}
+                asking={asking}
                 open={historyOpen}
                 onOpenChange={setHistoryOpen}
                 onOpen={(id) => void openConversation(id)}
-                onDelete={(id) => id === convo.id && convo.reset()}
+                onDelete={(id) => void convo.close(id)}
               />
             ) : null
           }
@@ -2578,9 +2749,9 @@ export default function App() {
                 }
                 composer={
                   <>
-                    {asks.length > 0 && (
+                    {shownAsks.length > 0 && (
                       <div className="scroll-soft flex max-h-[60%] shrink-0 flex-col gap-2 overflow-y-auto border-t border-rule/70 px-2.5 pt-2.5">
-                        {asks.map((a) => (
+                        {shownAsks.map((a) => (
                           <PermissionPrompt key={a.id} ask={a} compact />
                         ))}
                       </div>
@@ -2603,7 +2774,35 @@ export default function App() {
               />
             )}
             {full && (
-          <main className="absolute inset-0 flex flex-col bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
+          <main className="absolute inset-0 flex bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
+            {listable && rail && (
+              <div className="hidden w-[15.5rem] shrink-0 md:block">
+                <Conversations
+                  live={convo.live}
+                  recent={recent}
+                  current={convo.id}
+                  asking={asking}
+                  onOpen={(id) => void openConversation(id)}
+                  onNew={() => (convo.reset(), focusTextBox())}
+                  onClose={(id) => void closeConversation(id)}
+                  onStop={convo.stopIn}
+                  onAll={() => setHistoryOpen(true)}
+                  onHide={() => setRail(false)}
+                />
+              </div>
+            )}
+            <div className="relative flex min-w-0 flex-1 flex-col">
+            {listable && !rail && (
+              <button
+                type="button"
+                onClick={() => setRail(true)}
+                aria-label="Show the conversation list"
+                title="Show the conversation list"
+                className="absolute top-3 left-3 z-10 hidden size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-paper-2 hover:text-ink md:grid"
+              >
+                <PanelLeftOpen className="size-4" />
+              </button>
+            )}
             {empty ? (
               <div className="flex flex-1 flex-col items-center justify-end px-6 pb-2 text-center">
                 <h1 className="font-display text-[clamp(2.25rem,1.2rem+3vw,3.5rem)] leading-[0.98] font-semibold tracking-[-0.04em]">
@@ -2625,9 +2824,9 @@ export default function App() {
             )}
 
             <div className={empty ? 'flex flex-1 items-start pt-6' : 'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
-              {asks.length > 0 && (
+              {shownAsks.length > 0 && (
                 <div className="mx-auto mb-3 flex w-full max-w-[42rem] flex-col gap-2 px-6">
-                  {asks.map((a) => (
+                  {shownAsks.map((a) => (
                     <PermissionPrompt key={a.id} ask={a} />
                   ))}
                 </div>
@@ -2679,6 +2878,7 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            </div>
             </div>
           </main>
             )}
