@@ -165,7 +165,7 @@ function Card(props: {
           <span className="shrink-0 font-mono text-[10px] text-neutral uppercase">{w.source === 'native' ? 'mine' : 'yours'}</span>
         </div>
         <p className="mt-1 line-clamp-2 text-[0.875rem] leading-snug text-muted-foreground">{blurb(w.description) || 'No description.'}</p>
-        <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+        <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-4">
           <div className="flex min-w-0 items-center gap-1.5">
             <AddTo {...props} />
             {w.source === 'yours' && (
@@ -181,7 +181,7 @@ function Card(props: {
             )}
           </div>
           <span
-            className={cn('truncate font-mono text-[10px]', note ? 'text-bloom-deep' : 'text-neutral')}
+            className={cn('ml-auto text-right font-mono text-[10px] leading-snug', note ? 'text-bloom-deep' : 'text-neutral')}
             title={note ?? `It runs on sample data here. On a screen it starts ${w.size.w} columns wide and ${w.size.h} rows tall.`}
             aria-live="polite"
           >
