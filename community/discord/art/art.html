@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Familjen Grotesk"; src: url(fonts/familjen-grotesk-latin-wght-normal.woff2) format("woff2"); font-weight: 400 700; }
+  @font-face { font-family: "Newsreader"; src: url(fonts/newsreader-latin-wght-normal.woff2) format("woff2"); font-weight: 200 800; }
+  @font-face { font-family: "Martian Mono"; src: url(fonts/martian-mono-latin-wght-normal.woff2) format("woff2"); font-weight: 100 800; }
+  :root {
+    --plum: oklch(19% 0.045 330);
+    --plum-2: oklch(23% 0.05 330);
+    --ring: oklch(48% 0.09 335);
+    --paper: oklch(96% 0.014 350);
+    --paper-muted: oklch(80% 0.04 345);
+    --gum: oklch(81% 0.14 352);
+  }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  .art { display: none; position: absolute; inset: 0; overflow: hidden; }
+  .bg { background: radial-gradient(120% 120% at 80% 50%, var(--plum-2), var(--plum) 60%); }
+  .word { font-family: "Familjen Grotesk"; font-weight: 700; color: var(--paper); letter-spacing: -0.045em; line-height: 0.8; }
+  .word i { font-style: normal; color: var(--gum); }
+  .lede { font-family: "Newsreader"; font-weight: 400; color: var(--paper); letter-spacing: -0.01em; }
+  .mono { font-family: "Martian Mono"; font-weight: 400; color: var(--paper-muted); letter-spacing: 0.02em; }
+  .mono b { color: var(--gum); font-weight: 400; }
+  svg.rings { position: absolute; }
+</style>
+</head>
+<body>
+
+<!-- server icon: the mark, centred for Discord's circle crop -->
+<section class="art bg" id="icon">
+  <svg viewBox="0 0 100 100" style="width:100vw;height:100vh;display:block">
+    <g fill="none" stroke="oklch(48% 0.09 335)">
+      <circle cx="50" cy="50" r="46" stroke-width="0.6" opacity="0.5"/>
+      <circle cx="50" cy="50" r="38" stroke-width="0.7" opacity="0.8"/>
+    </g>
+    <circle cx="50" cy="50" r="24" fill="none" stroke="oklch(81% 0.14 352)" stroke-width="4.2"/>
+    <circle cx="50" cy="50" r="13" fill="oklch(81% 0.14 352)"/>
+  </svg>
+</section>
+
+<!-- emoji: the mark on transparent -->
+<section class="art" id="emoji-mark">
+  <svg viewBox="0 0 100 100" width="128" height="128" style="display:block">
+    <circle cx="50" cy="50" r="40" fill="none" stroke="oklch(76% 0.15 355)" stroke-width="9"/>
+    <circle cx="50" cy="50" r="21" fill="oklch(76% 0.15 355)"/>
+  </svg>
+</section>
+
+<!-- emoji: m. -->
+<section class="art" id="emoji-m">
+  <div style="position:absolute; left:2px; top:2px; width:124px; height:124px; border-radius:30px; background:oklch(23% 0.05 330);"></div>
+  <div class="word" style="position:absolute; left:15px; top:24px; font-size:84px;">m<i>.</i></div>
+</section>
+
+<!-- banner / splash / headers share one layout, sized by the window -->
+<section class="art bg" id="hero">
+  <svg class="rings" id="rings"></svg>
+  <div id="copy" style="position:absolute;">
+    <div class="word" id="w">mine<i>.</i></div>
+    <div class="lede" id="l"></div>
+    <div class="mono" id="m"></div>
+  </div>
+</section>
+
+<script>
+  const [which, ww, hh] = location.hash.slice(1).split(",");
+  const W = +ww, H = +hh;
+  for (const el of [document.documentElement, document.body]) { el.style.width = W + "px"; el.style.height = H + "px"; }
+  const heroes = {
+    banner:  { lede: "", mono: "", word: 0.19, x: 0.07, cy: 0.5, rx: 0.78 },
+    splash:  { lede: "A desktop AI harness that starts as one button and grows into yours.", mono: "the mine community", word: 0.17, x: 0.07, cy: 0.5, rx: 0.8 },
+    welcome: { lede: "Welcome. Pull up a chair.", mono: "speech on your computer <b>•</b> bring your own agent <b>•</b> commands built while you talk", word: 0.15, x: 0.065, cy: 0.5, rx: 0.82 },
+    rules:   { word: 0.13, x: 0.065, cy: 0.5, rx: 0.84, title: "house rules", lede: "Be kind, stay on topic, keep it safe.", mono: "contributor covenant 2.1" },
+    help:    { word: 0.13, x: 0.065, cy: 0.5, rx: 0.84, title: "help", lede: "Stuck? Ask away. Someone's usually around.", mono: "one post per question <b>•</b> mark it solved" },
+  };
+  if (heroes[which]) {
+    const h = heroes[which];
+    document.getElementById("hero").style.display = "block";
+    const unit = Math.min(W, H * 2.2);
+    const w = document.getElementById("w");
+    w.style.fontSize = unit * h.word + "px";
+    if (h.title) w.innerHTML = h.title + "<i>.</i>";
+    const l = document.getElementById("l");
+    l.textContent = h.lede;
+    l.style.fontSize = unit * 0.034 + "px";
+    l.style.marginTop = unit * 0.035 + "px";
+    l.style.maxWidth = W * 0.55 + "px";
+    l.style.lineHeight = 1.18;
+    const m = document.getElementById("m");
+    m.innerHTML = h.mono;
+    m.style.fontSize = unit * 0.0135 + "px";
+    m.style.marginTop = unit * 0.03 + "px";
+    const copy = document.getElementById("copy");
+    copy.style.left = W * h.x + "px";
+    copy.style.top = "50%";
+    copy.style.transform = "translateY(-50%)";
+
+    // growth rings around the mark, like the README banner
+    const s = document.getElementById("rings");
+    s.setAttribute("width", W); s.setAttribute("height", H);
+    s.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const cx = W * h.rx, cy = H * h.cy, r0 = H * 0.13;
+    let out = "";
+    for (let i = 1; i <= 16; i++) {
+      const r = r0 * 1.45 + i * H * 0.075;
+      const o = Math.max(0.12, 0.85 - i * 0.05);
+      out += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="oklch(48% 0.09 335)" stroke-width="${Math.max(1, H * 0.0032)}" opacity="${o}"/>`;
+    }
+    out += `<circle cx="${cx}" cy="${cy}" r="${r0}" fill="none" stroke="oklch(81% 0.14 352)" stroke-width="${H * 0.018}"/>`;
+    out += `<circle cx="${cx}" cy="${cy}" r="${r0 * 0.48}" fill="oklch(81% 0.14 352)"/>`;
+    s.innerHTML = out;
+  } else {
+    document.getElementById(which).style.display = "block";
+  }
+</script>
+</body>
+</html>
