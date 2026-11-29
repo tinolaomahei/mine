@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
 import type { CommandCall } from '@shared/connections'
 import { launchFor, which, type Launch } from '../harness/resolve'
+import { homeIn } from '../leaks'
 
 const TIMEOUT_MS = 30_000
 const MAX_OUT = 8 * 1024 * 1024
@@ -40,8 +41,9 @@ function launch(command: string): Launch {
   return l
 }
 
-function workingDir(cwd?: string) {
-  if (!cwd) return homedir()
+function workingDir(raw?: string) {
+  if (!raw) return homedir()
+  const cwd = homeIn(raw)
   if (!isAbsolute(cwd) || !isDir(cwd)) throw new Error(`“${cwd}” isn’t a folder on this computer.`)
   return cwd
 }
@@ -152,7 +154,8 @@ export function parseOutput(text: string, format: CommandCall['format'], name: s
 
 export async function runCommand(call: CommandCall): Promise<unknown> {
   const name = basename(call.command).replace(/\.(exe|com)$/i, '')
-  const r = await run(launch(call.command), call.args, workingDir(call.cwd), name)
+  // ~ is the home folder, so a collection's command works on anyone's computer
+  const r = await run(launch(call.command), call.args.map((a) => homeIn(a)), workingDir(call.cwd), name)
   if (r.code !== 0) throw failure(name, r)
   return parseOutput(r.stdout, call.format, name)
 }

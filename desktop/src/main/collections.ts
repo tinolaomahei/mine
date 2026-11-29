@@ -1,11 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
-import { COLLECTION_ID, KINDS, type Collection, type CollectionFile, type CollectionItem, type CollectionKind, type ImportResult } from '@shared/collections'
-import { slug } from '@shared/connections'
+import {
+  COLLECTION_ID,
+  KINDS,
+  SCHEMA_URL,
+  type Collection,
+  type CollectionFile,
+  type CollectionItem,
+  type CollectionKind,
+  type ExportPreview,
+  type ImportResult,
+} from '@shared/collections'
+import { commandLine, isCommandCall, slug, type SourceDef } from '@shared/connections'
 import type { Screen } from '@shared/widgets'
 import { packConnection, unpackConnection } from './connections'
+import { looksSecret, mentionsHome, tokensIn } from './leaks'
 import { cleanScreens } from './screens'
 import { listThemes, packTheme, unpackTheme } from './themes'
 import { packWidget, reloadWidgets, unpackWidget, widgets } from './widgets'
@@ -19,6 +31,7 @@ const ITEM_ID = /^[A-Za-z0-9._-]{1,80}$/
 const MAX_COLLECTIONS = 100
 const MAX_ITEMS = 200
 const MAX_FILE = 30 * 1024 * 1024
+const FETCH_TIMEOUT = 20_000
 
 let getWin: () => BrowserWindow | undefined = () => undefined
 let list: Collection[] = []
@@ -139,6 +152,7 @@ function pack(c: Collection, current: Screen[]): CollectionFile {
   const named = [...new Set([...idsOf(c, 'widget'), ...screens.flatMap((s) => s.items.map((i) => i.widget))])]
   const yours = named.filter((id) => !id.endsWith(NATIVE) && widgets().some((w) => w.id === id))
   return {
+    $schema: SCHEMA_URL,
     mine: 'collection',
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -156,11 +170,71 @@ function pack(c: Collection, current: Screen[]): CollectionFile {
   }
 }
 
+// --- nothing secret goes out -----------------------------------------------------------
+//
+// The file is made to be published, so before it's written mine reads every word
+// of it. A token stops the export; the home folder showing is worth a look.
+
+type Leaks = { stop: string[]; notes: string[] }
+
+function leaksIn(data: CollectionFile): Leaks {
+  const stop: string[] = []
+  const notes: string[] = []
+  const home = homedir()
+  const check = (where: string, v: unknown) => {
+    const text = typeof v === 'string' ? v : JSON.stringify(v ?? '')
+    for (const what of tokensIn(text)) stop.push(`${where} has what looks like ${what} in it.`)
+    if (mentionsHome(text, home)) notes.push(`${where} mentions your home folder (${home}), so anyone reading the file sees your username.`)
+  }
+  for (const w of data.widgets) for (const f of w.files) if (f.text !== undefined) check(`The ${w.name} widget’s ${f.path}`, f.text)
+  for (const s of data.screens) check(`The widget settings on ${s.name}`, s.items.map((i) => i.props ?? {}))
+  for (const t of data.themes) check(`The ${t.name} theme`, t)
+  for (const c of data.connections) {
+    const headers = (c.way as { headers?: Record<string, unknown> } | undefined)?.headers ?? {}
+    for (const [k, v] of Object.entries(headers)) if (looksSecret(k, String(v))) stop.push(`${c.name}’s ${k} header has what looks like a real token in it.`)
+    check(c.name, { ...c, logo: undefined })
+  }
+  return { stop: [...new Set(stop)], notes: [...new Set(notes)] }
+}
+
+function refuse(name: string, stop: string[]): never {
+  throw new Error(
+    `mine didn’t export ${name}, because the file would carry something secret. ${stop.slice(0, 3).join(' ')}${stop.length > 3 ? ` And ${stop.length - 3} more.` : ''} Ask your agent to move it into a connection’s secret field, then export again.`,
+  )
+}
+
+const titleOf = (id: string) => widgets().find((w) => w.id === id)?.title ?? id.replace(NATIVE, '')
+const themeName = (id: string) => listThemes().find((t) => t.id === id)?.name ?? id.replace(NATIVE, '')
+
+/** What exporting would write, for the person to read first. Refuses if it would carry a token. */
+function preview(id: string, current: unknown): ExportPreview {
+  const c = find(id)
+  const data = pack(c, Array.isArray(current) ? current : [])
+  const l = leaksIn(data)
+  if (l.stop.length) refuse(c.name, l.stop)
+  return {
+    name: c.name,
+    screens: data.screens.map((s) => s.name),
+    widgets: [...data.widgets.map((w) => w.name), ...data.native.widgets].map(titleOf),
+    themes: [...data.themes.map((t) => t.name), ...data.native.themes.map(themeName)],
+    connections: data.connections.map((x) => x.name),
+    syncs: data.connections.flatMap((x) =>
+      x.sources.map((s) => {
+        const call = s.call as SourceDef['call']
+        return { title: `${x.name}: ${s.title}`, ...(call && isCommandCall(call) ? { runs: commandLine(call) } : {}) }
+      }),
+    ),
+    notes: l.notes,
+  }
+}
+
 const fileName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim() || 'collection'
 
 async function exportCollection(id: string, current: unknown): Promise<string | null> {
   const c = find(id)
   const data = pack(c, Array.isArray(current) ? current : [])
+  const l = leaksIn(data)
+  if (l.stop.length) refuse(c.name, l.stop)
   const w = getWin()
   const opts = { title: `Export ${c.name}`, defaultPath: join(app.getPath('documents'), `${fileName(c.name)}.mine.json`), filters: [{ name: 'mine collection', extensions: ['json'] }] }
   const r = w ? await dialog.showSaveDialog(w, opts) : await dialog.showSaveDialog(opts)
@@ -258,11 +332,10 @@ function unpack(raw: CollectionFile, fallback: string): ImportResult {
   return { collection, screens, waiting: u.waiting, notes: u.notes }
 }
 
-function readCollectionFile(path: string): CollectionFile {
-  if (statSync(path).size > MAX_FILE) throw new Error('That file is too big to be a collection.')
+function parseCollection(text: string): CollectionFile {
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(path, 'utf8'))
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     throw new Error('That file isn’t a mine collection.')
   }
@@ -270,6 +343,79 @@ function readCollectionFile(path: string): CollectionFile {
   if (r.mine !== 'collection') throw new Error('That file isn’t a mine collection.')
   if (r.version !== 1) throw new Error('That collection was made by a newer mine. Update mine, then try again.')
   return r as unknown as CollectionFile
+}
+
+function readCollectionFile(path: string): CollectionFile {
+  if (statSync(path).size > MAX_FILE) throw new Error('That file is too big to be a collection.')
+  return parseCollection(readFileSync(path, 'utf8'))
+}
+
+// --- in from a link ---------------------------------------------------------------------
+//
+// Someone publishes theirs (example.com/mine.json) or a team keeps one in its
+// repo. "example.com" alone looks for /mine.json, then /.well-known/mine.json.
+
+function addressesFor(input: string): URL[] {
+  const typed = input.trim()
+  if (!typed) throw new Error('Give mine the address of a mine.json file.')
+  let u: URL
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? typed : `https://${typed}`)
+  } catch {
+    throw new Error(`“${typed.slice(0, 80)}” isn’t a web address.`)
+  }
+  if (u.protocol !== 'https:') throw new Error('mine only imports collections from https:// addresses.')
+  if (u.username || u.password) throw new Error('Leave the sign-in out of the address. mine.json files are public.')
+  // a team's file on GitHub: the page someone copies, read as the file itself
+  const blob = u.host === 'github.com' && u.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/)
+  if (blob) return [new URL(`https://raw.githubusercontent.com/${blob[1]}/${blob[2]}/${blob[3]}`)]
+  if (u.pathname !== '/' || u.search) return [u]
+  return [new URL('/mine.json', u), new URL('/.well-known/mine.json', u)]
+}
+
+async function readBody(r: Response, host: string): Promise<string> {
+  if (Number(r.headers.get('content-length')) > MAX_FILE) throw new Error(`${host}’s file is too big to be a collection.`)
+  if (!r.body) return ''
+  const reader = r.body.getReader()
+  const parts: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > MAX_FILE) {
+      void reader.cancel()
+      throw new Error(`${host}’s file is too big to be a collection.`)
+    }
+    parts.push(value)
+  }
+  return Buffer.concat(parts).toString('utf8')
+}
+
+async function fetchCollection(input: string): Promise<{ file: CollectionFile; at: URL }> {
+  const tries = addressesFor(input)
+  for (const [i, url] of tries.entries()) {
+    let r: Response
+    try {
+      r = await fetch(url, { redirect: 'follow', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(FETCH_TIMEOUT) })
+    } catch (err) {
+      const why = (err as Error).name === 'TimeoutError' ? 'took too long to answer' : 'couldn’t be reached'
+      throw new Error(`${url.host} ${why}. Check the address and your connection.`)
+    }
+    const at = new URL(r.url || url)
+    if (at.protocol !== 'https:') throw new Error(`${url.host} sent mine to an address that isn’t https, so it stopped.`)
+    if (r.status === 404 && i < tries.length - 1) continue
+    if (r.status === 404) throw new Error(`There’s no mine.json at ${url.host}. Try the file’s full address.`)
+    if (!r.ok) throw new Error(`${at.host} answered ${r.status}${r.statusText ? ` ${r.statusText}` : ''}.`)
+    return { file: parseCollection(await readBody(r, at.host)), at }
+  }
+  throw new Error('mine couldn’t find a collection there.')
+}
+
+async function importFromLink(input: unknown): Promise<ImportResult> {
+  const { file, at } = await fetchCollection(String(input ?? ''))
+  const host = at.host.replace(/^www\./, '')
+  return { ...unpack(file, host), from: host }
 }
 
 async function importCollection(): Promise<ImportResult | null> {
@@ -303,4 +449,6 @@ export function wireCollections(win: () => BrowserWindow | undefined) {
   h('forget', (item: unknown) => forget(item))
   h('export', (id: string, screens: unknown) => exportCollection(String(id), screens))
   h('import', () => importCollection())
+  h('import-link', (url: string) => importFromLink(url))
+  h('preview', (id: string, screens: unknown) => preview(String(id), screens))
 }

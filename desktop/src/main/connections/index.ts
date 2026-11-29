@@ -33,6 +33,7 @@ import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
 import { loadScreens } from '../screens'
 import { emit } from '../events'
+import { homeOut, isHomePath, looksSecret, queryLooksSecret, tokensIn } from '../leaks'
 import { deleteSecrets, getSecret, setSecret } from '../secrets'
 import { apiGet, fill } from './api'
 import { fetchLogo, isLogo } from './logo'
@@ -445,6 +446,27 @@ const https = (u: string) => {
   }
 }
 
+const TYPE_IT_IN = 'Add a secret field to the way and use {{key}} there instead, so the person types it into the checklist and it stays encrypted.'
+
+/** A token belongs in a secret field, never in the way itself, which travels in collections. */
+function noTokensIn(w: Way) {
+  if (w.auth === 'fields')
+    for (const [k, v] of Object.entries(w.headers ?? {}))
+      if (looksSecret(k, String(v))) throw new Error(`The ${k} header has what looks like a real token in it. ${TYPE_IT_IN}`)
+  const addresses = [w.kind === 'mcp' ? w.url : w.kind === 'api' ? w.base : '', ...(w.kind === 'api' ? w.hosts : [])]
+  if (w.kind === 'api' && w.auth === 'oauth') addresses.push(w.oauth.authorize, w.oauth.token, ...Object.values(w.oauth.extra ?? {}))
+  for (const a of addresses) {
+    const q = (() => {
+      try {
+        return [...new URL(String(a)).searchParams]
+      } catch {
+        return []
+      }
+    })()
+    if (tokensIn(String(a)).length || q.some(([k, v]) => queryLooksSecret(k, v))) throw new Error(`${String(a).split('?')[0]} has what looks like a real token in it. ${TYPE_IT_IN}`)
+  }
+}
+
 /** A connection an agent designed, for a service mine doesn't know. Checked before it's kept. */
 function addLocal(name: string, why: unknown, opens: unknown, screens: string[], logo?: string): Connection {
   const way: Way = { kind: 'local', auth: 'none', label: 'Programs on this computer' }
@@ -489,6 +511,7 @@ export function addCustom(input: Record<string, any>, screens = here()): Connect
     if (w.auth === 'oauth' && (!https(w.oauth?.authorize) || !https(w.oauth?.token))) throw new Error('oauth needs https authorize and token addresses.')
   }
   if (w.auth === 'fields' && typeof w.headers !== 'object') throw new Error('A fields way needs headers, e.g. { "Authorization": "Bearer {{token}}" }.')
+  noTokensIn(w)
   const steps = (Array.isArray(input.steps) ? input.steps : [])
     .filter((s: any) => ['link', 'confirm', 'note'].includes(s?.kind) && s.label)
     .map((s: any) => ({ kind: s.kind, label: String(s.label).slice(0, 200), ...(s.kind === 'link' && https(s.url) ? { url: String(s.url) } : {}), ...(s.detail ? { detail: String(s.detail).slice(0, 400) } : {}) }))
@@ -622,7 +645,7 @@ function checkCommand(raw: unknown): CommandCall {
   if (args.length > 200 || !args.every((a): a is string => typeof a === 'string' && a.length <= 8000 && plainText(a)))
     throw new Error('call.args is a list of strings, one per argument, with no line breaks.')
   const cwd = typeof r.cwd === 'string' && r.cwd.trim() ? r.cwd.trim() : undefined
-  if (cwd && !isAbsolute(cwd)) throw new Error('call.cwd must be a full path.')
+  if (cwd && !isAbsolute(cwd) && !isHomePath(cwd)) throw new Error('call.cwd must be a full path, or one in the home folder like ~/code.')
   const format = FORMATS.find((f) => f === r.format)
   return { command, args, ...(cwd ? { cwd } : {}), ...(format ? { format } : {}) }
 }
@@ -637,6 +660,7 @@ function checkApi(c: Connection, raw: unknown): ApiCall {
   const r = record(raw)
   if (typeof r.path !== 'string') throw new Error(`${c.name} is a web API connection: call needs { path, query?, format? }.`)
   const query = r.query ? Object.fromEntries(Object.entries(record(r.query)).map(([k, v]) => [k, String(v)])) : undefined
+  for (const [k, v] of Object.entries(query ?? {})) if (queryLooksSecret(k, v)) throw new Error(`call.query.${k} has what looks like a real token in it. Tokens go in the connection’s fields and headers, never in a source.`)
   const format = r.format === 'ics' || r.format === 'json' ? r.format : undefined
   return { path: r.path, query, format }
 }
@@ -763,7 +787,11 @@ function schedule() {
 
 const OWN_STEPS = ['link', 'confirm', 'note']
 
-const packSource = ({ title, what, call, every, into, pick }: SavedSource): PackedSource => ({ title, what, call, every, into, ...(pick ? { pick } : {}) })
+/** A program's folder and arguments say ~ for the home folder, so the file doesn't carry the person's username. */
+const portable = (call: SourceDef['call']): SourceDef['call'] =>
+  isCommandCall(call) ? { ...call, args: call.args.map((a) => homeOut(a)), ...(call.cwd ? { cwd: homeOut(call.cwd) } : {}) } : call
+
+const packSource = ({ title, what, call, every, into, pick }: SavedSource): PackedSource => ({ title, what, call: portable(call), every, into, ...(pick ? { pick } : {}) })
 
 export function packConnection(id: string): PackedConnection | null {
   const c = store.connections.find((x) => x.id === id)

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Check, Download, Pencil, Plus, Trash2, Upload, X } from 'lucide-react'
-import { KINDS, type Collection, type CollectionItem, type CollectionKind } from '@shared/collections'
+import { Check, Download, Link2, Pencil, Plus, Trash2, Upload, X } from 'lucide-react'
+import { KINDS, type Collection, type CollectionItem, type CollectionKind, type ExportPreview } from '@shared/collections'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
@@ -31,6 +31,100 @@ export function summary(items: Thing[]) {
     .filter(([, n]) => n)
     .map(([k, n]) => countOf(k, n))
   return parts.join(' · ') || 'Empty'
+}
+
+/** What an export writes, read before it's saved: the file may end up public. */
+export function ExportSummary({ preview: p }: { preview: ExportPreview }) {
+  const rows = [
+    ['Screens', p.screens],
+    ['Widgets', p.widgets],
+    ['Themes', p.themes],
+    ['Connections', p.connections],
+  ] as const
+  return (
+    <span className="scroll-soft block max-h-[55vh] overflow-y-auto pr-1">
+      <span className="block">It’s a mine.json file you can keep, share with your team or put on your website. Anyone with it can read it, so here’s what goes in.</span>
+      <span className="mt-2 block">
+        {rows.map(([label, l]) => (l.length ? <span key={label} className="block">{`${label}: ${l.join(', ')}`}</span> : null))}
+      </span>
+      {p.syncs.length > 0 && (
+        <span className="mt-2 block">
+          <span className="block">Syncs:</span>
+          {p.syncs.map((x) => (
+            <span key={x.title} className="block pl-3">
+              {x.title}
+              {x.runs && <code className="block font-mono text-[0.75rem] break-all text-muted-foreground">{x.runs}</code>}
+            </span>
+          ))}
+        </span>
+      )}
+      <span className="mt-2 block text-muted-foreground">Left out: your tokens, anything you typed in, approvals and your data.</span>
+      {p.notes.map((n) => (
+        <span key={n} className="mt-1 block text-muted-foreground">
+          {n}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+function LinkImport({ onImport }: { onImport: (url: string) => Promise<void> }) {
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const go = async () => {
+    if (!url.trim() || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onImport(url)
+      setUrl('')
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Popover onOpenChange={(open) => !open && setError('')}>
+      <PopoverTrigger asChild>
+        <button type="button" className={quiet}>
+          <Link2 className="size-3.5" />
+          From a link
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={6} className="w-80 rounded-xl border-rule bg-surface p-3 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.25)]">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void go()
+          }}
+        >
+          <label htmlFor="collection-link" className="text-[0.8125rem] font-semibold">
+            Where’s the mine.json?
+          </label>
+          <input
+            id="collection-link"
+            autoFocus
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="example.com/mine.json"
+            spellCheck={false}
+            className="mt-2 h-9 w-full rounded-lg border border-rule bg-paper px-3 font-mono text-[0.8125rem] outline-none select-text focus:border-bloom-deep"
+          />
+          <p className="mt-2 text-[0.75rem] text-muted-foreground">A site on its own works too: mine looks for its /mine.json. Widgets and syncs wait for your OK.</p>
+          {error && (
+            <p role="alert" className="mt-2 text-[0.8125rem] text-signal">
+              {error}
+            </p>
+          )}
+          <button type="submit" disabled={!url.trim() || busy} className={cn(primary, 'mt-3')}>
+            {busy ? 'Importing…' : 'Import'}
+          </button>
+        </form>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 const btn = 'inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[0.8125rem] font-semibold whitespace-nowrap transition-colors disabled:opacity-60'
@@ -192,6 +286,7 @@ export function CollectionsShelf({
   notice,
   onNew,
   onImport,
+  onImportLink,
   onRename,
   onToggle,
   onExport,
@@ -206,6 +301,8 @@ export function CollectionsShelf({
   /** Make one; answers its id so it can be named straight away. */
   onNew: () => Promise<string | null>
   onImport: () => void
+  /** Bring one in from a published mine.json; fails with what went wrong. */
+  onImportLink: (url: string) => Promise<void>
   onRename: (c: Collection, name: string) => void
   onToggle: (c: Collection, t: Thing, on: boolean) => void
   onExport: (c: Collection) => void
@@ -226,6 +323,7 @@ export function CollectionsShelf({
           <Upload className="size-3.5" />
           Import a file
         </button>
+        <LinkImport onImport={onImportLink} />
       </div>
       {notice}
       {collections.length ? (

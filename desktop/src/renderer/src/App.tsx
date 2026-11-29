@@ -15,7 +15,7 @@ import { Conversation } from '@/components/Conversation'
 import { Marketplace, type MarketFilter, type MarketKind } from '@/components/Marketplace'
 import { ThemeShelf } from '@/components/ThemeShelf'
 import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, takeOff as takeToolOff, whereItIs, type Scope } from '@/components/Connections'
-import { CollectionsShelf, countOf, itemsOf, type Thing } from '@/components/Collections'
+import { CollectionsShelf, ExportSummary, countOf, itemsOf, type Thing } from '@/components/Collections'
 import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
 import { useCollections } from '@/lib/useCollections'
 import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
@@ -554,20 +554,46 @@ export default function App() {
     return r.value
   }
 
-  const exportCollection = async (c: Collection) => {
+  /** Show the person what goes in the file (it may be published), then save it where they pick. null if they didn't. */
+  const exportCollection = async (c: Collection, from?: RunFrom) => {
+    const p = await window.mine.collections.preview(c.id, screensApi.latest.current)
+    if (!p.ok) throw new Error(p.error)
+    const yes = await sure({ title: `Export ${c.name}?`, body: <ExportSummary preview={p.value} />, yes: 'Choose where to save' }, from)
+    if (!yes) return null
     const r = await window.mine.collections.exportTo(c.id, screensApi.latest.current)
     if (!r.ok) throw new Error(r.error)
     return r.value
   }
 
+  const brought = (got: ImportResult) => {
+    screensApi.addScreens(got.screens)
+    setImported(got)
+    openCollections()
+    return got
+  }
+
   const importCollection = async () => {
     const r = await window.mine.collections.importFrom()
     if (!r.ok) throw new Error(r.error)
-    if (!r.value) return null
-    screensApi.addScreens(r.value.screens)
-    setImported(r.value)
-    openCollections()
-    return r.value
+    return r.value ? brought(r.value) : null
+  }
+
+  /** From a published mine.json. An agent asking needs the person's yes, since the link isn't theirs to pick. */
+  const importLink = async (url: string, from?: RunFrom) => {
+    if (from === 'agent') {
+      const yes = await sure(
+        {
+          title: `Import the collection at ${url.trim().slice(0, 80)}?`,
+          body: 'Its widgets and syncs wait for your OK before they run, and its connections start at their checklist.',
+          yes: 'Import',
+        },
+        from,
+      )
+      if (!yes) return null
+    }
+    const r = await window.mine.collections.importLink(url)
+    if (!r.ok) throw new Error(r.error)
+    return brought(r.value)
   }
 
   /** What deleting a collection's contents would delete, and what stays because it's used elsewhere. */
@@ -646,7 +672,10 @@ export default function App() {
     <div role="status" className="mt-5 rounded-xl border border-bloom-deep/40 bg-bloom-wash/40 p-4">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <p className="font-semibold">Imported {imported.collection.name}</p>
+          <p className="font-semibold">
+            Imported {imported.collection.name}
+            {imported.from && <span className="font-normal text-muted-foreground"> from {imported.from}</span>}
+          </p>
           <div className="mt-1 flex flex-col gap-1 font-serif text-[0.9375rem] leading-snug">
             {(needsYou(imported.waiting).length ? needsYou(imported.waiting) : ['Everything in it is ready to use.']).map((l) => (
               <p key={l}>{l}</p>
@@ -1627,6 +1656,20 @@ export default function App() {
         return { say: `Imported ${r.collection.name}` }
       },
     },
+    {
+      name: 'import-collection-link',
+      title: 'Import a collection from a link',
+      description:
+        'Bring in a collection someone published as a mine.json file, from its web address or just their site (example.com looks for example.com/mine.json). Widgets and syncs from it wait for the person’s OK, and connections need them to sign in.',
+      examples: ['import example.com/mine.json', 'import the collection from example.com', 'bring in the team setup from this link', 'load my setup from my website'],
+      params: { url: { description: 'The web address of the mine.json file, or the site that has one', text: true, required: true } },
+      canUndo: false,
+      run: async ({ url }: Record<string, string>, _said: string, from?: RunFrom) => {
+        const r = await importLink(url, from)
+        if (!r) return { say: 'Nothing imported', quiet: true }
+        return { say: `Imported ${r.collection.name} from ${r.from}` }
+      },
+    },
     ...(collections.length
       ? ((): AppCommand[] => {
           const which = { description: 'Which collection', options: collections.map((c) => ({ value: c.id, description: c.name })) }
@@ -1635,13 +1678,14 @@ export default function App() {
             {
               name: 'export-collection',
               title: 'Export a collection',
-              description: 'Save one of the person’s collections as a single file, wherever they pick, to import on another computer or give to someone. No tokens or typed-in values go in it.',
-              examples: ['export my work collection', 'save this collection to a file', 'export the collection'],
+              description:
+                'Save one of the person’s collections as a mine.json file, wherever they pick, to import on another computer, share with a team or publish on their website. It shows them what goes in it first. No tokens or typed-in values go in it.',
+              examples: ['export my work collection', 'save this collection to a file', 'export the collection', 'make a mine.json for my website'],
               params: { collection: which },
               canUndo: false,
-              run: async ({ collection }: Record<string, string>) => {
+              run: async ({ collection }: Record<string, string>, _said: string, from?: RunFrom) => {
                 const c = collectionOf(collection)
-                const path = await exportCollection(c)
+                const path = await exportCollection(c, from)
                 return path ? { say: `Saved ${c.name} to ${path}` } : { say: 'Nothing saved', quiet: true }
               },
             } satisfies AppCommand,
@@ -2312,6 +2356,7 @@ export default function App() {
               }
             }}
             onImport={() => void importCollection().catch((err: Error) => say(err.message))}
+            onImportLink={(url) => importLink(url).then(() => undefined)}
             onRename={(c, name) => void window.mine.collections.rename(c.id, name)}
             onToggle={(c, t, on) => void (on ? window.mine.collections.add(c.id, [{ kind: t.kind, id: t.id }]) : window.mine.collections.drop(c.id, { kind: t.kind, id: t.id }))}
             onExport={(c) =>

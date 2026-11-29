@@ -8,7 +8,7 @@ import type { ConnectionsState } from './connections'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileListing, FilePreview, FileSaved } from './commands'
 import type { Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
-import type { Collection, CollectionItem, ImportResult } from './collections'
+import type { Collection, CollectionItem, ExportPreview, ImportResult } from './collections'
 import type { EventName, EventsState } from './events'
 
 /** What a call that can fail answers. */
@@ -241,6 +241,10 @@ export interface MineApi {
     exportTo(id: string, screens: Screen[]): Promise<Answer<string | null>>
     /** Bring one in from a file the person picks. null if they cancelled. */
     importFrom(): Promise<Answer<ImportResult | null>>
+    /** Bring one in from a published mine.json: a full address, or a site ("example.com") that keeps one at /mine.json. */
+    importLink(url: string): Promise<Answer<ImportResult>>
+    /** What exporting would write. Fails if the file would carry a token. */
+    preview(id: string, screens: Screen[]): Promise<Answer<ExportPreview>>
     onChange(cb: (c: Collection[]) => void): Unsubscribe
   }
   screens: {

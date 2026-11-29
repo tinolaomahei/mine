@@ -101,6 +101,8 @@ const api: MineApi = {
     forget: (item) => ipcRenderer.invoke('collections:forget', item),
     exportTo: (id, screens) => ipcRenderer.invoke('collections:export', id, screens),
     importFrom: () => ipcRenderer.invoke('collections:import'),
+    importLink: (url) => ipcRenderer.invoke('collections:import-link', url),
+    preview: (id, screens) => ipcRenderer.invoke('collections:preview', id, screens),
     onChange: (cb) => listen('collections:changed', cb),
   },
   screens: {

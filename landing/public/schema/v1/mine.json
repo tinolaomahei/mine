@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mine.computer/schema/v1/mine.json",
+  "title": "mine.json",
+  "description": "A portable, public description of how someone works: their screens of widgets, the widgets themselves, their themes, and the tools they connect to and what each one syncs. It never holds secrets. See https://github.com/tinolaomahei/mine/blob/main/spec/mine-json.md",
+  "type": "object",
+  "required": ["mine", "version", "name"],
+  "properties": {
+    "$schema": { "type": "string", "format": "uri" },
+    "mine": { "const": "collection" },
+    "version": { "const": 1 },
+    "name": { "type": "string", "maxLength": 60 },
+    "description": { "type": "string", "maxLength": 400 },
+    "exportedAt": { "type": "string", "format": "date-time" },
+    "screens": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/screen" } },
+    "widgets": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/widget" } },
+    "themes": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/theme" } },
+    "connections": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/connection" } },
+    "native": {
+      "description": "Widgets and themes the app ships itself, named by id. Only the name travels.",
+      "type": "object",
+      "properties": {
+        "widgets": { "type": "array", "items": { "type": "string" } },
+        "themes": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,80}$" },
+    "screen": {
+      "description": "A page of widgets on a 12-column grid.",
+      "type": "object",
+      "required": ["name", "items"],
+      "properties": {
+        "name": { "type": "string", "maxLength": 60 },
+        "theme": { "type": "string", "description": "The id of a theme in this file, or a native one." },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["widget", "x", "y", "w", "h"],
+            "properties": {
+              "widget": { "type": "string", "description": "A widget's name in this file, or a native widget id." },
+              "x": { "type": "integer", "minimum": 0, "maximum": 11 },
+              "y": { "type": "integer", "minimum": 0 },
+              "w": { "type": "integer", "minimum": 1, "maximum": 12 },
+              "h": { "type": "integer", "minimum": 1, "maximum": 24 },
+              "props": { "type": "object", "description": "Settings for this placement. Never secrets." }
+            }
+          }
+        }
+      }
+    },
+    "file": {
+      "description": "One file of a widget: text as it is, anything else in base64.",
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^(?!(.*/)?[.][.]?(/|$))[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" },
+        "text": { "type": "string" },
+        "base64": { "type": "string", "contentEncoding": "base64" }
+      },
+      "oneOf": [{ "required": ["text"] }, { "required": ["base64"] }]
+    },
+    "widget": {
+      "description": "A sandboxed, offline HTML card. It needs widget.json and index.html, and should carry mock.json sample data.",
+      "type": "object",
+      "required": ["name", "files"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+        "files": { "type": "array", "minItems": 2, "maxItems": 60, "items": { "$ref": "#/$defs/file" } }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "required": ["name", "theme"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 400 },
+        "theme": {
+          "type": "object",
+          "description": "Colours for light and dark by role (background, surface, text, accent…), fonts and corner radius. Every part is optional.",
+          "properties": {
+            "light": { "type": "object", "additionalProperties": { "type": "string" } },
+            "dark": { "type": "object", "additionalProperties": { "type": "string" } },
+            "fonts": { "type": "object", "additionalProperties": { "type": "string" } },
+            "radius": { "type": "string" }
+          }
+        }
+      }
+    },
+    "field": {
+      "description": "Something the person types in when they connect. Its value never goes in the file.",
+      "type": "object",
+      "required": ["key", "label"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]{0,31}$" },
+        "label": { "type": "string" },
+        "placeholder": { "type": "string" },
+        "secret": { "type": "boolean" },
+        "url": { "type": "boolean" },
+        "help": { "type": "string" }
+      }
+    },
+    "headers": {
+      "description": "Header templates. Values use {{key}} for a field and {{base64:a:b}} for Basic auth; never a literal token.",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "way": {
+      "description": "How to reach the service.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "url", "auth"],
+          "properties": { "kind": { "const": "mcp" }, "url": { "type": "string", "pattern": "^https://" }, "auth": { "const": "oauth" }, "scopes": { "type": "array", "items": { "type": "string" } }, "client": { "type": "string" }, "label": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "url", "auth", "fields", "headers"],
+          "properties": { "kind": { "const": "mcp" }, "url": { "type": "string", "pattern": "^https://" }, "auth": { "const": "fields" }, "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } }, "headers": { "$ref": "#/$defs/headers" }, "label": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "base", "hosts", "auth", "fields", "headers"],
+          "properties": {
+            "kind": { "const": "api" },
+            "base": { "type": "string" },
+            "hosts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "The only hosts a credential may ever be sent to." },
+            "auth": { "const": "fields" },
+            "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+            "headers": { "$ref": "#/$defs/headers" },
+            "test": { "type": "object", "properties": { "path": { "type": "string" }, "account": { "type": "string" } } },
+            "label": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "base", "hosts", "auth", "oauth"],
+          "properties": {
+            "kind": { "const": "api" },
+            "base": { "type": "string" },
+            "hosts": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "auth": { "const": "oauth" },
+            "oauth": {
+              "type": "object",
+              "required": ["authorize", "token", "scopes", "client"],
+              "properties": {
+                "authorize": { "type": "string", "pattern": "^https://" },
+                "token": { "type": "string", "pattern": "^https://" },
+                "scopes": { "type": "array", "items": { "type": "string" } },
+                "client": { "type": "string", "description": "A public client id, never a client secret." },
+                "extra": { "type": "object", "additionalProperties": { "type": "string" } }
+              }
+            },
+            "test": { "type": "object", "properties": { "path": { "type": "string" }, "account": { "type": "string" } } },
+            "label": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "auth"],
+          "properties": { "kind": { "const": "local" }, "auth": { "const": "none" }, "label": { "type": "string" } },
+          "description": "Programs already signed in on the person's computer (gh, az, glab…)."
+        }
+      ]
+    },
+    "call": {
+      "description": "What a sync asks for: an MCP tool, a GET on the web API, or a program run with an argument list (never a shell string). ~ means the home folder.",
+      "oneOf": [
+        { "type": "object", "required": ["tool"], "properties": { "tool": { "type": "string" }, "args": { "type": "object" } } },
+        {
+          "type": "object",
+          "required": ["path"],
+          "properties": { "path": { "type": "string" }, "query": { "type": "object", "additionalProperties": { "type": "string" } }, "format": { "enum": ["json", "ics"] } }
+        },
+        {
+          "type": "object",
+          "required": ["command", "args"],
+          "properties": {
+            "command": { "type": "string", "maxLength": 260 },
+            "args": { "type": "array", "maxItems": 200, "items": { "type": "string" } },
+            "cwd": { "type": "string" },
+            "format": { "enum": ["json", "jsonl", "lines"] }
+          }
+        }
+      ]
+    },
+    "pick": {
+      "description": "How to turn the answer into documents.",
+      "type": "object",
+      "properties": {
+        "items": { "type": "string", "description": "Dotted path to the list." },
+        "id": { "type": "string", "description": "Dotted path to each item's id." },
+        "fields": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each document field: a path, a {{template}} or a fixed =value." }
+      }
+    },
+    "source": {
+      "description": "A sync: pulls from the connection every so often into a named data collection.",
+      "type": "object",
+      "required": ["title", "call", "into"],
+      "properties": {
+        "title": { "type": "string", "maxLength": 80 },
+        "what": { "type": "string", "maxLength": 300 },
+        "call": { "$ref": "#/$defs/call" },
+        "every": { "type": "integer", "minimum": 5, "maximum": 1440, "description": "Minutes between syncs." },
+        "into": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$", "description": "The data collection. work, agenda and messages are the standard ones." },
+        "pick": { "$ref": "#/$defs/pick" }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["kind", "label"],
+      "properties": { "kind": { "enum": ["link", "confirm", "note"] }, "label": { "type": "string" }, "url": { "type": "string", "pattern": "^https://" }, "detail": { "type": "string" } }
+    },
+    "connection": {
+      "description": "A tool to connect to. Either one the app knows by service id, or one described in full by its way.",
+      "type": "object",
+      "required": ["name", "sources"],
+      "properties": {
+        "service": { "type": "string", "description": "A well-known service id (github, jira, linear, google-calendar…)." },
+        "wayIndex": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string", "maxLength": 60 },
+        "colour": { "type": "string" },
+        "why": { "type": "string", "maxLength": 300 },
+        "way": { "$ref": "#/$defs/way" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "opens": { "type": "array", "items": { "type": "string" }, "description": "Hosts widgets may open links to." },
+        "logo": { "type": "string", "pattern": "^data:image/" },
+        "sources": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/source" } }
+      },
+      "anyOf": [{ "required": ["service"] }, { "required": ["way"] }]
+    }
+  }
+}
