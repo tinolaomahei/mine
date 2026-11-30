@@ -164,25 +164,24 @@ function body(format: RouteFormat, events: UsageEvent[], key: string) {
 async function send(r: RouteDef, events: UsageEvent[]) {
   const url = new URL(r.url)
   if (url.protocol !== 'https:') throw new Error('Events only go to https addresses.')
-  let headers: Record<string, string> = {}
-  let values: Record<string, string> = {}
+  const headers = { 'content-type': 'application/json' }
+  let fields: Record<string, string> = {}
+  let res: Response | undefined
   if (r.connection) {
     const t = routeTarget(r.connection)
     if (!t) throw new Error('Its connection is gone.')
     if (!t.connected) throw new Error(`${t.name} isn’t connected.`)
     if (!t.hosts.some((h) => hostMatches(url.host, h))) throw new Error(`${t.name} only sends to ${t.hosts.join(', ')}, not ${url.host}.`)
-    values = t.values
-    if (r.format === 'json') headers = await t.headers()
+    // json carries the connection's auth, so it goes through send() (connections/send.ts)
+    if (r.format === 'json') ({ res } = await t.send({ method: 'POST', path: url.href, headers, body: JSON.stringify(body(r.format, events, '')), redirect: 'error', timeout: TIMEOUT }))
+    // a PostHog project key is a plain field, not a secret: it's read here and goes in the body
+    else fields = t.fields
   } else if (r.format !== 'posthog') throw new Error('A route without a connection must be PostHog.')
-  const key = fillKey(r.key, values)
-  if (r.format === 'posthog' && !key) throw new Error('It needs the PostHog project key.')
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body(r.format, events, key)),
-    redirect: 'error',
-    signal: AbortSignal.timeout(TIMEOUT),
-  })
+  if (!res) {
+    const key = fillKey(r.key, fields)
+    if (!key) throw new Error('It needs the PostHog project key.')
+    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body(r.format, events, key)), redirect: 'error', signal: AbortSignal.timeout(TIMEOUT) })
+  }
   if (!res.ok) throw new Error(`${url.host} answered ${res.status}: ${(await res.text()).slice(0, 200)}`)
 }
 
@@ -297,10 +296,10 @@ const ingestFor = (host: string) => host.replace('://us.posthog.com', '://us.i.p
 export function routeToPostHog(connection: string) {
   const t = routeTarget(connection)
   if (!t) throw new Error('There’s no connection like that.')
-  if (!t.values.host) throw new Error(`${t.name} has no PostHog address.`)
-  if (!t.values.projectKey) throw new Error(`${t.name} needs its project key first (Project settings, Project API key).`)
+  if (!t.fields.host) throw new Error(`${t.name} has no PostHog address.`)
+  if (!t.fields.projectKey) throw new Error(`${t.name} needs its project key first (Project settings, Project API key).`)
   const existing = store.routes.find((r) => r.connection === connection && r.format === 'posthog')
-  return saveRoute({ id: existing?.id, name: `${t.name}: mine usage`, format: 'posthog', url: `${ingestFor(t.values.host)}/batch/`, connection, key: '{{@projectKey}}', events: ['*'] }, 'person')
+  return saveRoute({ id: existing?.id, name: `${t.name}: mine usage`, format: 'posthog', url: `${ingestFor(t.fields.host)}/batch/`, connection, key: '{{@projectKey}}', events: ['*'] }, 'person')
 }
 
 // --- wiring -------------------------------------------------------------------------

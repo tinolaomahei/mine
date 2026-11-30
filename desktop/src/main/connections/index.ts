@@ -41,6 +41,8 @@ import { apiGet, fill } from './api'
 import { fetchLogo, isLogo } from './logo'
 import { runCommand } from './command'
 import { McpClient, resultData, Unauthorized, type RemoteTool } from './mcp-client'
+import { send, type Details, type Sender } from './send'
+import { forgetInVault, openInVault, vaultCall, vaultOn, vaultState, vaultStatus } from '../vault'
 import { cancelSignIn, NeedsClient, refresh, signIn, type OAuthClient, type SignInPlan, type Tokens } from './oauth'
 
 // The person's connections to the tools they use, and the sources that pull
@@ -160,7 +162,8 @@ function sourceInfo(s: SavedSource): SourceInfo {
 }
 
 export function connectionsState(): ConnectionsState {
-  return { services: catalogue.map(serviceInfo), connections: store.connections, sources: store.sources.map(sourceInfo) }
+  const vault = vaultState().paired
+  return { services: catalogue.map(serviceInfo), connections: store.connections, sources: store.sources.map(sourceInfo), vault: vault ? { name: vault.name, host: vault.host } : null }
 }
 
 function broadcast() {
@@ -269,25 +272,127 @@ const tokensOf = (c: Connection): Tokens | null => {
   return t ? (JSON.parse(t) as Tokens) : null
 }
 
-async function headersFor(c: Connection, fresh = false): Promise<Record<string, string>> {
-  if (c.way.auth === 'fields') {
-    const v = values(c)
-    return Object.fromEntries(Object.entries(c.way.headers).map(([k, t]) => [k, fill(t, v)]))
-  }
+/** A connection's auth headers as placeholders; send() fills them at the last moment. */
+function authOf(c: Connection): Record<string, string> {
+  if (c.way.kind === 'local') return {}
+  return c.way.auth === 'fields' ? c.way.headers : { Authorization: 'Bearer {{oauth}}' }
+}
+
+/**
+ * What a request may be filled with, and where it may go: field values,
+ * secrets and the current sign-in ({{oauth}}). Only for send(). fresh: refresh
+ * the sign-in even if it hasn't run out.
+ */
+async function detailsOf(c: Connection, fresh = false): Promise<Details> {
+  const hosts = hostsOf(c)
+  if (c.way.auth !== 'oauth') return { hosts, values: values(c) }
   let t = tokensOf(c)
   if (!t) throw new Error(`${c.name} isn’t signed in yet.`)
   if (t.refresh && (fresh || (t.expires && t.expires - Date.now() < 60_000))) {
     t = await refresh(t)
     setSecret(secretName(c.id, 'oauth'), JSON.stringify(t))
   }
-  return { Authorization: `Bearer ${t.access}` }
+  return { hosts, values: { ...c.fields, oauth: t.access } }
+}
+
+/** The one way a request with this connection's details leaves (connections/send.ts), or the vault's way. */
+function sender(c: Connection, fresh = false): Sender {
+  if (vaultOn()) return (req) => vaultCall(c.id, () => definitionOf(c), { ...c.fields }, req)
+  const base = c.way.kind === 'mcp' ? c.way.url : c.way.kind === 'api' ? c.way.base : ''
+  const auth = authOf(c)
+  return (req) => send(c.name, () => detailsOf(c, fresh), { ...req, base, auth })
+}
+
+/** A connection as a vault keeps it (spec/mine-vault.md): where it may go and how its details are used. */
+function definitionOf(c: Connection) {
+  const w = c.way
+  if (w.kind === 'local') throw new Error(`${c.name} runs programs on this computer; a vault has nothing to keep for it.`)
+  const fields = (w.auth === 'fields' ? w.fields : []).map((f) => ({ key: f.key, label: f.label, ...(f.secret ? { secret: true } : {}), ...(f.help ? { help: f.help } : {}) }))
+  const where = w.kind === 'mcp' ? { base: w.url, hosts: [new URL(w.url).host] } : { base: w.base, hosts: w.hosts }
+  if (w.auth === 'fields') return { name: c.name, ...where, auth: 'fields', fields, headers: w.headers }
+  if (w.kind === 'mcp') return { name: c.name, ...where, auth: 'oauth', fields, oauth: { mcp: true, scopes: w.scopes ?? [] } }
+  return { name: c.name, ...where, auth: 'oauth', fields, oauth: { authorize: w.oauth.authorize, token: w.oauth.token, scopes: w.oauth.scopes, ...(w.oauth.extra ? { extra: w.oauth.extra } : {}) } }
+}
+
+// --- with a vault -------------------------------------------------------------------------
+
+const watching = new Map<string, ReturnType<typeof setInterval>>()
+
+/** Keep a connection's state in step with what the vault holds, then prove it works. */
+async function syncFromVault(c: Connection) {
+  const v = await vaultStatus(c.id)
+  if (!v) return false
+  const secrets = fieldsOf(c.way).filter((f) => f.secret && v.set.includes(f.key)).map((f) => f.key)
+  if (secrets.join() !== c.secrets.join()) update(c, { secrets })
+  const ready = c.way.auth === 'oauth' ? v.status === 'connected' : fieldsOf(c.way).every((f) => (f.secret ? secrets.includes(f.key) : !!c.fields[f.key]))
+  if (!ready) return false
+  clients.delete(c.id)
+  return (await test(c.id)).ok
+}
+
+/** The person's click: add a connection's secrets, or sign in, in the vault's own page, while mine watches. */
+export async function connectInVault(id: string) {
+  const c = find(id)
+  const { pending } = await openInVault(c.id, definitionOf(c))
+  update(c, { status: c.status === 'connected' ? c.status : 'connecting', error: pending ? 'Approve the change in your vault first.' : undefined })
+  clearInterval(watching.get(c.id))
+  const until = Date.now() + 10 * 60_000
+  const timer = setInterval(async () => {
+    const now = store.connections.find((x) => x.id === id)
+    try {
+      if (!now || Date.now() > until || (await syncFromVault(now))) stop()
+    } catch {
+      /* the vault was out of reach for a moment */
+    }
+  }, 3000)
+  const stop = () => {
+    clearInterval(timer)
+    watching.delete(id)
+    const now = store.connections.find((x) => x.id === id)
+    if (now?.status === 'connecting') update(now, { status: 'todo' })
+  }
+  watching.set(c.id, timer)
+}
+
+/**
+ * Secrets have moved to a vault: forget every copy on this computer. Each
+ * connection is ready again once the person adds its details in the vault,
+ * or straight away if the vault already has them.
+ */
+export function useVaultForSecrets() {
+  for (const c of store.connections) {
+    if (c.way.kind === 'local') continue
+    forgetCredentials(c)
+    update(c, { secrets: [], status: 'todo', error: undefined })
+    void syncFromVault(c).catch(() => {})
+  }
+  broadcast()
+}
+
+/** Back to this computer: the vault's secrets stay there, so each connection needs its details again. */
+export function stopUsingVault() {
+  for (const t of watching.values()) clearInterval(t)
+  watching.clear()
+  for (const c of store.connections) {
+    if (c.way.kind === 'local') continue
+    clients.delete(c.id)
+    toolCache.delete(c.id)
+    update(c, { secrets: [], status: 'todo', error: undefined })
+  }
+  broadcast()
+}
+
+/** The headers filled in, only for copying to another computer's kit (remote/kit.ts). */
+async function headersFor(c: Connection): Promise<Record<string, string>> {
+  const { values: v } = await detailsOf(c)
+  return Object.fromEntries(Object.entries(authOf(c)).map(([k, t]) => [k, fill(t, v)]))
 }
 
 function mcpFor(c: Connection) {
   if (c.way.kind !== 'mcp') throw new Error(`${c.name} isn’t an MCP connection.`)
   let m = clients.get(c.id)
   if (!m) {
-    m = new McpClient(c.way.url, () => headersFor(c))
+    m = new McpClient(c.way.url, sender(c))
     clients.set(c.id, m)
   }
   return m
@@ -295,12 +400,13 @@ function mcpFor(c: Connection) {
 
 /**
  * What a usage-event route needs from its connection, for main only: where it
- * may send, the field values a route's {{@key}} reads, and the headers.
+ * may send, its plain (not secret) field values, and send() for anything
+ * that needs its auth.
  */
 export function routeTarget(id: string) {
   const c = store.connections.find((x) => x.id === id)
   if (!c) return null
-  return { name: c.name, connected: c.status === 'connected', hosts: hostsOf(c), values: values(c), headers: () => headersFor(c) }
+  return { name: c.name, connected: c.status === 'connected', hosts: hostsOf(c), fields: { ...c.fields }, send: sender(c) }
 }
 
 /** A connection an agent may name in a route: one on the screen in view. */
@@ -325,7 +431,7 @@ async function keyStillWorks(c: Connection, call: Call) {
   if (!check) return true
   if ('path' in call && call.path === check.path) return false
   try {
-    await apiGet({ base: fill(c.way.base, values(c)), hosts: hostsOf(c), headers: await headersFor(c, false), path: check.path })
+    await apiGet({ send: sender(c), path: check.path })
     return true
   } catch (err) {
     return !(err as { unauthorized?: boolean }).unauthorized
@@ -338,14 +444,14 @@ async function callService(c: Connection, call: Call): Promise<unknown> {
   const once = async (fresh: boolean): Promise<unknown> => {
     if (way.kind === 'mcp') {
       if (!isToolCall(call)) throw new Error(`${c.name} is reached through its tools; name a tool.`)
-      if (fresh) await headersFor(c, true)
+      if (fresh) await detailsOf(c, true)
       const r = await mcpFor(c).call(call.tool, call.args ?? {})
       const value = resultData(r)
       if (r?.isError) throw new Error(typeof value === 'string' ? value : JSON.stringify(value).slice(0, 400))
       return value
     }
     if (!('path' in call)) throw new Error(`${c.name} is reached through its web API; give a path.`)
-    return apiGet({ base: fill(way.base, values(c)), hosts: hostsOf(c), headers: await headersFor(c, fresh), path: call.path, query: call.query, format: call.format })
+    return apiGet({ send: sender(c, fresh), path: call.path, query: call.query, format: call.format })
   }
   try {
     return await once(false)
@@ -560,6 +666,7 @@ export async function setField(id: string, key: string, value: string) {
   const f = fieldsOf(c.way).find((x) => x.key === key)
   if (!f) throw new Error('That isn’t one of its fields.')
   const v = normalise(f, value)
+  if (f.secret && vaultOn()) throw new Error('Your secrets are kept in your vault. Add this one there.')
   if (f.secret) {
     if (v) setSecret(secretName(c.id, key), v)
     else deleteSecrets(secretName(c.id, key))
@@ -607,6 +714,11 @@ export async function test(id: string) {
 export async function startSignIn(id: string) {
   const c = find(id)
   if (c.way.auth !== 'oauth') throw new Error(`${c.name} connects with a token, not by signing in.`)
+  // with a vault, the vault signs in and keeps the tokens
+  if (vaultOn()) {
+    await connectInVault(c.id)
+    return { ok: true }
+  }
   const cfg = oauthConfig()
   update(c, { status: 'connecting', error: undefined })
   try {
@@ -641,7 +753,10 @@ export async function connectionForKit(id: string): Promise<
   if (c.way.kind !== 'mcp') throw new Error(`${c.name} reaches its service through its web API, which an agent on another computer can’t use yet. Connect it through its MCP server instead, if it has one.`)
   if (c.status !== 'connected') throw new Error(`Connect ${c.name} here first, so mine can see what it can do.`)
   const readOnly = (await withSignIn(c, (m) => m.tools()).catch(() => [])).filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name)
-  if (c.way.auth === 'fields') return { kind: 'fields', name: c.name, url: c.way.url, headers: await headersFor(c), readOnly }
+  if (c.way.auth === 'fields') {
+    if (vaultOn()) throw new Error(`${c.name}’s details are in your vault, so they can’t be copied to another computer. Give that computer its own connection instead.`)
+    return { kind: 'fields', name: c.name, url: c.way.url, headers: await headersFor(c), readOnly }
+  }
   const cfg = oauthConfig()
   return {
     kind: 'oauth',
@@ -656,6 +771,8 @@ export function removeConnection(id: string) {
   const c = find(id)
   for (const s of store.sources.filter((x) => x.connection === c.id)) removeSource(s.id, false)
   forgetCredentials(c)
+  clearInterval(watching.get(c.id))
+  if (vaultOn() && c.way.kind !== 'local') void forgetInVault(c.id).catch(() => {})
   store.connections = store.connections.filter((x) => x.id !== c.id)
   save()
   schedule()
@@ -891,7 +1008,7 @@ async function withSignIn<T>(c: Connection, fn: (m: McpClient) => Promise<T>): P
     if (!(err instanceof Unauthorized)) throw err
     if (c.way.auth === 'oauth' && tokensOf(c)?.refresh) {
       try {
-        await headersFor(c, true)
+        await detailsOf(c, true)
         return await fn(mcpFor(c))
       } catch {
         /* fall through: signed out */
@@ -1214,6 +1331,7 @@ export function wireConnections(win: () => BrowserWindow | undefined) {
   h('use-way', (id: string, index: number) => useWay(String(id), Number(index)))
   h('remove', (id: string) => removeConnection(String(id)))
   h('set-field', (id: string, key: string, value: string) => setField(String(id), String(key), String(value ?? '')))
+  h('vault-connect', (id: string) => connectInVault(String(id)))
   h('tick', (id: string, step: string, done: boolean) => tick(String(id), String(step), !!done))
   h('sign-in', (id: string) => startSignIn(String(id)))
   h('cancel-sign-in', () => cancelSignIn())

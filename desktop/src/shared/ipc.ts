@@ -5,6 +5,7 @@ import type { DecisionsSettings, DecisionsStatus, DecisionsTest, RouteContext, R
 import type { Theme } from './theme'
 import type { ThemeInfo } from './themes'
 import type { ConnectionsState } from './connections'
+import type { VaultState } from './vault'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileListing, FilePreview, FileSaved } from './commands'
 import type { Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
@@ -238,6 +239,8 @@ export interface MineApi {
     useWay(id: string, way: number): Promise<Answer>
     remove(id: string): Promise<Answer>
     setField(id: string, key: string, value: string): Promise<Answer>
+    /** With a vault: open its page to add this connection's secrets or sign in. Only from the person's click. */
+    vaultConnect(id: string): Promise<Answer>
     tick(id: string, step: string, done: boolean): Promise<Answer>
     signIn(id: string): Promise<Answer<{ ok: boolean; error?: string; account?: string }>>
     cancelSignIn(): Promise<Answer>
@@ -336,6 +339,19 @@ export interface MineApi {
     /** Test with one real request and save only if it works. Omit key to reuse the saved one. */
     save(settings: DecisionsSettings, key?: string): Promise<DecisionsTest>
     route(text: string, ctx: RouteContext): Promise<RouteResult>
+    /** With a vault: open its page to add the provider's key. pending: the vault wants a change approved first. */
+    vaultConnect(settings: DecisionsSettings): Promise<Answer<{ pending: boolean }>>
+  }
+  /**
+   * Where the person's secrets live (spec/mine-vault.md). Pairing and
+   * forgetting the vault are only ever the person's click, never a command.
+   */
+  vault: {
+    state(): Promise<VaultState>
+    pair(url: string): Promise<Answer>
+    cancel(): Promise<Answer>
+    forget(): Promise<Answer>
+    onChange(cb: (s: VaultState) => void): Unsubscribe
   }
   theme: {
     get(): Promise<ThemeState>

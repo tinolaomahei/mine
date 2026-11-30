@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowLeft, Check, Download, FolderOpen, Laptop, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { ArrowLeft, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
+import { VAULT_DEPLOY_URL } from '@shared/vault'
+import { useVault } from '@/lib/useVault'
 import type { Connection, ConnectionsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
@@ -20,6 +22,7 @@ export const SETTINGS_SECTIONS = {
   voice: 'Voice',
   appearance: 'Appearance',
   connections: 'Connections',
+  secrets: 'Secrets',
   usage: 'Usage events',
   permissions: 'Permissions',
   shortcuts: 'Shortcuts',
@@ -783,6 +786,107 @@ function UsageSection({ state, connections }: { state: EventsState | null; conne
   )
 }
 
+// --- secrets ---------------------------------------------------------------------------------
+
+/** Where tokens and keys live: this computer, or the person's own vault (spec/mine-vault.md). Pairing is only ever this click. */
+function SecretsSection() {
+  const vault = useVault()
+  const [address, setAddress] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sure, setSure] = useState(false)
+  const pair = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!address.trim()) return
+    setBusy(true)
+    const r = await window.mine.vault.pair(address)
+    setBusy(false)
+    if (r.ok) setAddress('')
+  }
+  return (
+    <Section
+      id="secrets"
+      title="Secrets"
+      about="Agents run as you, so anything mine keeps on this computer, an agent can get at. A vault of your own keeps your tokens and keys somewhere else: agents can use your connections, but never see what’s behind them."
+    >
+      {vault?.paired ? (
+        <Row label={`Kept in ${vault.paired.name}`} detail={<span className="font-mono text-[11px]">{vault.paired.host}</span>}>
+          <ShieldCheck className="size-4 text-bloom-deep" aria-hidden="true" />
+          <a href={vault.paired.url} target="_blank" rel="noreferrer" className={quiet}>
+            Open <ExternalLink className="size-3" />
+          </a>
+          {sure ? (
+            <>
+              <button type="button" onClick={() => setSure(false)} className={quiet}>
+                Keep it
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSure(false)
+                  void window.mine.vault.forget()
+                }}
+                className={solid}
+              >
+                Stop using it
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setSure(true)} className={quiet}>
+              Stop using it
+            </button>
+          )}
+        </Row>
+      ) : vault?.pairing ? (
+        <Row
+          label={`Waiting for you in ${vault.pairing.name}`}
+          detail={
+            <>
+              Check your browser shows <span className="font-mono text-[12px] font-semibold text-ink">{vault.pairing.code}</span>, then approve this computer.
+            </>
+          }
+        >
+          <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+          <button type="button" onClick={() => void window.mine.vault.cancel()} className={quiet}>
+            Cancel
+          </button>
+        </Row>
+      ) : (
+        <>
+          <Row label="On this computer" detail="Encrypted, but an agent running as you could still get at them.">
+            <a href={VAULT_DEPLOY_URL} target="_blank" rel="noreferrer" className={solid}>
+              Set up a vault <ExternalLink className="size-3" />
+            </a>
+          </Row>
+          <form onSubmit={pair} className="flex flex-col gap-1.5 rounded-xl border border-rule bg-surface px-4 py-3">
+            <label htmlFor="vault-address" className="text-[0.9375rem] font-semibold">
+              Already have one?
+            </label>
+            <p className="text-[0.8125rem] leading-snug text-muted-foreground">
+              Its address, then approve this computer in your browser. mine then forgets the copies here, and you add each one in the vault.
+            </p>
+            <div className="mt-1 flex gap-2">
+              <input
+                id="vault-address"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="vault.example.workers.dev"
+                className="h-9 min-w-0 flex-1 rounded-[calc(var(--radius)*0.6)] border border-rule bg-paper px-3 font-mono text-[12.5px] outline-none placeholder:text-neutral focus-visible:border-bloom-deep"
+              />
+              <button type="submit" disabled={!address.trim() || busy} className={solid}>
+                {busy ? <Loader2 className="size-3.5 animate-spin" /> : 'Pair'}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+      {vault?.error && <p className="text-[0.8125rem] text-signal">{vault.error}</p>}
+    </Section>
+  )
+}
+
 // --- permissions ---------------------------------------------------------------------------
 
 function byFolder(rules: PermissionRule[]) {
@@ -1085,6 +1189,7 @@ export function SettingsPage(p: SettingsPageProps) {
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
+            <SecretsSection />
             <UsageSection state={p.usage} connections={p.connections} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />
             <ShortcutsSection />

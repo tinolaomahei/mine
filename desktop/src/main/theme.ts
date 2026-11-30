@@ -6,6 +6,7 @@ import { resolveTheme, type Theme } from '@shared/theme'
 import type { ThemeState } from '@shared/ipc'
 import { history, loadPatch, resetPatch, themeFile, undoPatch } from './theme-store'
 import { reloadSettings } from './settings'
+import { claudeSettings } from './harness/guard'
 import { COMMAND_GUIDE } from '@shared/commands'
 import { WIDGET_GUIDE } from '@shared/widgets'
 
@@ -125,6 +126,7 @@ Keep it short and practical; the checklist does the explaining.`
     claude: {
       mcpConfig,
       systemPrompt: `${common}\n\n${tools}`,
+      settings: claudeSettings(),
     },
     pi: {
       systemPrompt: `${common}

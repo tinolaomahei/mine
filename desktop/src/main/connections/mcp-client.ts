@@ -3,6 +3,7 @@
 // JSON or as a short event stream; both are read whole.
 
 import { APP_MIME, APPS_EXTENSION } from '@shared/mcp-apps'
+import type { Sender } from './send'
 
 export type RemoteTool = {
   name: string
@@ -29,9 +30,10 @@ export class McpClient {
   private next = 1
   serverName?: string
 
+  /** url names the server in messages; send is the connection's (connections/send.ts), which adds its details. */
   constructor(
     private url: string,
-    private headers: () => Promise<Record<string, string>>,
+    private send: Sender,
   ) {}
 
   private async post(body: object, expectReply: boolean): Promise<any> {
@@ -39,10 +41,18 @@ export class McpClient {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       'mcp-protocol-version': this.protocol,
-      ...(await this.headers()),
     }
     if (this.session) h['mcp-session-id'] = this.session
-    const r = await fetch(this.url, { method: 'POST', headers: h, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) })
+    // a moved server (307/308) is followed a hop at a time, each checked against the connection's hosts
+    let path: string | undefined
+    let r!: Response
+    for (let hop = 0; hop < 4; hop++) {
+      const sent = await this.send({ method: 'POST', path, headers: h, body: JSON.stringify(body), redirect: 'manual', timeout: TIMEOUT })
+      r = sent.res
+      const to = r.headers.get('location')
+      if ((r.status !== 307 && r.status !== 308) || !to) break
+      path = new URL(to, sent.url).href
+    }
     if (r.status === 401 || r.status === 403) throw new Unauthorized(`${new URL(this.url).host} said no (${r.status}).`)
     if (r.status === 404 && this.session) {
       // the session ended on their side; start again

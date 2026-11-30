@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ExternalLink, KeyRo
 import { commandLine, isCommandCall, isToolCall, stepDone, stepsLeft, type CommandCall, type Connection, type ConnectionsState, type Field, type ServiceInfo, type SourceInfo, type Step } from '@shared/connections'
 import type { Answer } from '@shared/ipc'
 import { setupLeft, useLogos } from '@/lib/useConnections'
+import { useVault } from '@/lib/useVault'
 import { cn } from '@/lib/utils'
 import { confirmFirst, type ConfirmAsk } from './ConfirmDialog'
 
@@ -155,12 +156,42 @@ const quiet = cn(btn, 'border border-rule hover:bg-paper-2')
 
 // --- steps ------------------------------------------------------------------------------
 
+/** A secret, with a vault: the person adds it in the vault's own page, never here. */
+function VaultFieldStep({ c, field, vault }: { c: Connection; field: Field; vault: string }) {
+  const has = c.secrets.includes(field.key)
+  const { busy, error, run } = useAction()
+  return (
+    <div className="mt-1.5 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2 text-[0.8125rem]">
+        {has && (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <KeyRound className="size-3.5" /> In your vault
+          </span>
+        )}
+        {c.status === 'connecting' ? (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" /> Add it in {vault}, in your browser
+          </span>
+        ) : (
+          <button type="button" onClick={() => void run('vault', window.mine.connections.vaultConnect(c.id))} disabled={busy === 'vault'} className={has ? quiet : primary}>
+            {has ? 'Change it in your vault' : 'Add it in your vault'}
+            <ExternalLink className="size-3" />
+          </button>
+        )}
+      </div>
+      {error && <p className="text-[0.8125rem] text-signal">{error}</p>}
+    </div>
+  )
+}
+
 function FieldStep({ c, field }: { c: Connection; field: Field }) {
+  const vault = useVault()?.paired
   const has = field.secret ? c.secrets.includes(field.key) : !!c.fields[field.key]
   const [editing, setEditing] = useState(!has)
   const [value, setValue] = useState('')
   const { busy, error, run } = useAction()
   useEffect(() => setEditing(!has), [has])
+  if (field.secret && vault) return <VaultFieldStep c={c} field={field} vault={vault.name} />
   const save = async (e: FormEvent) => {
     e.preventDefault()
     if (!value.trim()) return
@@ -211,6 +242,7 @@ function FieldStep({ c, field }: { c: Connection; field: Field }) {
 
 function StepRow({ c, step, n, onAction, closed }: { c: Connection; step: Step; n: number; onAction: ReturnType<typeof useAction>; closed?: string }) {
   const done = stepDone(c, step)
+  const vault = useVault()?.paired
   const field = step.kind === 'field' ? (c.way.auth === 'fields' ? c.way.fields.find((f) => f.key === step.field) : undefined) : undefined
   const { busy, run } = onAction
   const toggle = () => void window.mine.connections.tick(c.id, step.id, !done)
@@ -263,7 +295,11 @@ function StepRow({ c, step, n, onAction, closed }: { c: Connection; step: Step; 
         {field && <FieldStep c={c} field={field} />}
         {step.kind === 'signin' && c.status !== 'connected' && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {c.status === 'connecting' ? (
+            {c.status === 'connecting' && vault ? (
+              <span className="inline-flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" /> Finish signing in through {vault.name}, in your browser
+              </span>
+            ) : c.status === 'connecting' ? (
               <>
                 <span className="inline-flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" /> Finish signing in in your browser
@@ -272,11 +308,12 @@ function StepRow({ c, step, n, onAction, closed }: { c: Connection; step: Step; 
                   Cancel
                 </button>
               </>
-            ) : closed ? (
+            ) : closed && !vault ? (
               <p className="text-[0.8125rem] leading-snug text-muted-foreground">{closed}</p>
             ) : (
               <button type="button" onClick={() => void run('signin', window.mine.connections.signIn(c.id))} disabled={busy === 'signin'} className={primary}>
-                {step.label}
+                {vault ? 'Sign in through your vault' : step.label}
+                {vault && <ExternalLink className="size-3" />}
               </button>
             )}
           </div>

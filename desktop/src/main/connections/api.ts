@@ -1,4 +1,5 @@
 import { hostMatches } from '@shared/connections'
+import type { Sender } from './send'
 
 // Reading a service's web API: plain GETs, with the person's token only ever
 // sent to the hosts the connection names. Calendars come as ICS and are turned
@@ -32,21 +33,17 @@ export function allowedHost(url: URL, hosts: string[]) {
   return url.protocol === 'https:' && hosts.some((h) => hostMatches(url.host, h))
 }
 
-export async function apiGet(opts: {
-  base: string
-  hosts: string[]
-  headers: Record<string, string>
-  path: string
-  query?: Record<string, string>
-  format?: 'json' | 'ics'
-}): Promise<unknown> {
-  let url = new URL(/^https?:\/\//.test(opts.path) ? opts.path : opts.base.replace(/\/$/, '') + (opts.path && !opts.path.startsWith('/') ? '/' : '') + opts.path)
-  for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, fillTime(String(v)))
+/** A GET through a connection (connections/send.ts), following redirects one checked hop at a time. */
+export async function apiGet(opts: { send: Sender; path: string; query?: Record<string, string>; format?: 'json' | 'ics' }): Promise<unknown> {
+  let path = opts.path
+  let query: Record<string, string> | undefined = Object.fromEntries(Object.entries(opts.query ?? {}).map(([k, v]) => [k, fillTime(String(v))]))
+  const accept = opts.format === 'ics' ? 'text/calendar' : 'application/json'
   for (let hop = 0; hop < 4; hop++) {
-    if (!allowedHost(url, opts.hosts)) throw new Error(`mine only sends this connection’s details to ${opts.hosts.join(', ')}, not ${url.host}.`)
-    const r = await fetch(url, { headers: { accept: opts.format === 'ics' ? 'text/calendar' : 'application/json', ...opts.headers }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) })
+    const { res: r, url } = await opts.send({ method: 'GET', path, query, headers: { accept }, redirect: 'manual', timeout: TIMEOUT })
     if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
-      url = new URL(r.headers.get('location')!, url)
+      // the next hop is a full address, checked against the connection's hosts again
+      path = new URL(r.headers.get('location')!, url).href
+      query = undefined
       continue
     }
     const text = await r.text()

@@ -7,7 +7,8 @@ import { detachedRun, detachedRuns, retryAway, setAlone } from './remote/detache
 import { getSettings, setSettings } from './settings'
 import { feedSpeech, onHandsFree, onSpeechStatus, prepareSpeech, speechStatus, startListening, stopListening, stopSpeech, transcribe } from './speech/service'
 import { agentContext, frameColors, watchTheme } from './theme'
-import { wireDecisions } from './decisions'
+import { forgetDecisionKeys, wireDecisions } from './decisions'
+import { wireVault } from './vault'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
 import { wireCommands } from './commands'
@@ -15,7 +16,7 @@ import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './wid
 import { wireScreens } from './screens'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, dataBrief, hiddenSources, wireAppCalls, wireConnections } from './connections'
+import { connectionsPipe, dataBrief, hiddenSources, stopUsingVault, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
@@ -306,6 +307,14 @@ app.whenReady().then(() => {
   wirePermissions(() => win)
   wireThemes(() => win)
   wireConnections(() => win)
+  // secrets in the person's vault (spec/mine-vault.md): pairing forgets every copy here
+  wireVault(() => win, {
+    paired: () => {
+      useVaultForSecrets()
+      forgetDecisionKeys()
+    },
+    forgotten: () => stopUsingVault(),
+  })
   wireAppCalls(ask)
   wireUpdates(() => win)
   wireCollections(() => win)

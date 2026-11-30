@@ -57,6 +57,27 @@ export function DecisionsSetup({ harness, onDone, onBack }: { harness: string; o
     }
   }
 
+  // with a vault: the key goes in the vault's own page, and this waits until it's there
+  const [waiting, setWaiting] = useState(false)
+  const [vaultNote, setVaultNote] = useState<string | null>(null)
+  const addInVault = async () => {
+    setResult(null)
+    const r = await window.mine.decisions.vaultConnect({ provider, model, baseUrl })
+    if (!r.ok) return setVaultNote(r.error)
+    setVaultNote(r.value?.pending ? 'Approve the change in your vault first, then add the key.' : null)
+    setWaiting(true)
+  }
+  useEffect(() => {
+    if (!waiting || saved) return
+    const until = Date.now() + 10 * 60_000
+    const t = setInterval(async () => {
+      const s = await window.mine.decisions.status()
+      setStatus(s)
+      if (s.keys[provider] || Date.now() > until) setWaiting(false)
+    }, 3000)
+    return () => clearInterval(t)
+  }, [waiting, saved, provider])
+
   const skip = async () => {
     await window.mine.decisions.save({ provider: 'off' })
     onDone()
@@ -110,7 +131,7 @@ export function DecisionsSetup({ harness, onDone, onBack }: { harness: string; o
                   <span className="mt-1.5 block truncate font-mono text-[10.5px] text-neutral">{d.defaultModel}</span>
                 </span>
                 {status?.keys[d.id] && (
-                  <span className="rounded-full bg-paper-2 px-2 py-0.5 font-mono text-[10px] text-muted-foreground uppercase">key saved</span>
+                  <span className="rounded-full bg-paper-2 px-2 py-0.5 font-mono text-[10px] text-muted-foreground uppercase">{status.vault ? 'key in vault' : 'key saved'}</span>
                 )}
               </button>
             )
@@ -131,25 +152,50 @@ export function DecisionsSetup({ harness, onDone, onBack }: { harness: string; o
               Get a key <ExternalLink className="size-3" />
             </a>
           </div>
-          <input
-            id="decisions-key"
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={key}
-            onChange={(e) => {
-              setKey(e.target.value)
-              setResult(null)
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && !busy && void test()}
-            placeholder={saved ? 'A key is saved. Leave empty to keep it.' : 'Paste your key'}
-            className="mt-1.5 h-11 w-full rounded-xl border-[1.5px] border-rule bg-surface px-3.5 font-mono text-[13px] outline-none select-text placeholder:font-sans placeholder:text-[0.9375rem] placeholder:text-neutral focus:border-bloom-deep focus:shadow-[0_0_0_4px_var(--bloom-wash)]"
-          />
-          <p className="mt-1.5 font-mono text-[10.5px] leading-5 text-neutral">
-            {status?.canEncrypt === false
-              ? 'This computer can’t encrypt stored keys, so mine keeps it for this session only.'
-              : 'Encrypted with your system keychain. It never leaves this computer except to call the provider.'}
-          </p>
+          {status?.vault ? (
+            <>
+              <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                <button
+                  id="decisions-key"
+                  type="button"
+                  onClick={addInVault}
+                  className="inline-flex h-11 items-center gap-1.5 rounded-xl border-[1.5px] border-rule bg-surface px-4 text-[0.9375rem] font-semibold transition-colors hover:border-neutral"
+                >
+                  {saved ? 'Change it in your vault' : 'Add it in your vault'} <ExternalLink className="size-3.5" />
+                </button>
+                {waiting && !saved && (
+                  <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Loader2 className="size-3.5 animate-spin" /> Waiting for it
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 font-mono text-[10.5px] leading-5 text-neutral">
+                {vaultNote ?? 'Kept in your vault. mine and agents can use it, but never see it.'}
+              </p>
+            </>
+          ) : (
+            <>
+              <input
+                id="decisions-key"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={key}
+                onChange={(e) => {
+                  setKey(e.target.value)
+                  setResult(null)
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && !busy && void test()}
+                placeholder={saved ? 'A key is saved. Leave empty to keep it.' : 'Paste your key'}
+                className="mt-1.5 h-11 w-full rounded-xl border-[1.5px] border-rule bg-surface px-3.5 font-mono text-[13px] outline-none select-text placeholder:font-sans placeholder:text-[0.9375rem] placeholder:text-neutral focus:border-bloom-deep focus:shadow-[0_0_0_4px_var(--bloom-wash)]"
+              />
+              <p className="mt-1.5 font-mono text-[10.5px] leading-5 text-neutral">
+                {status?.canEncrypt === false
+                  ? 'This computer can’t encrypt stored keys, so mine keeps it for this session only.'
+                  : 'Encrypted with your system keychain. It never leaves this computer except to call the provider.'}
+              </p>
+            </>
+          )}
 
           <button
             type="button"

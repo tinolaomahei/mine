@@ -11,7 +11,8 @@ export type OutputFormat = 'claude-stream' | 'pi-json' | 'codex-json' | 'text'
 
 /** What mine tells and gives every agent run (see main/theme.ts). */
 export type AgentContext = {
-  claude: { mcpConfig: string; systemPrompt: string }
+  /** settings: inline JSON for --settings (main/harness/guard.ts); runs here only. */
+  claude: { mcpConfig: string; systemPrompt: string; settings?: string }
   pi: { systemPrompt: string }
 }
 
@@ -72,6 +73,8 @@ export const ADAPTERS: Adapter[] = [
         // anything else that needs the person's OK is asked in mine's window
         '--permission-prompt-tool',
         'mcp__mine__permission_prompt',
+        // keeps its file tools out of mine's own folder (main/harness/guard.ts)
+        ...(ctx.claude.settings ? ['--settings', ctx.claude.settings] : []),
         '--append-system-prompt',
         ctx.claude.systemPrompt,
         ...(sessionRef ? ['--resume', sessionRef] : []),

@@ -14,7 +14,8 @@ export type Answer =
 
 export type Decision = { answers: Record<string, Answer>; model: string; ms: number }
 
-export type Endpoint = { url: string; format: DecisionFormat; model: string; key: string }
+/** send: set when the key is in a vault; it posts the body there, and key is then empty. */
+export type Endpoint = { url: string; format: DecisionFormat; model: string; key: string; send?: (body: string, timeoutMs: number) => Promise<Response> }
 
 type Json = Record<string, any>
 
@@ -97,12 +98,16 @@ const padded = (qs: Question[]): Question[] =>
 export async function decide(ep: Endpoint, state: string, questions: Question[], timeoutMs: number): Promise<Decision> {
   questions = padded(questions)
   const started = performance.now()
-  const res = await fetch(ep.url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${ep.key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body(ep.format, ep.model, state, questions)),
-    signal: AbortSignal.timeout(timeoutMs),
-  })
+  const json0 = JSON.stringify(body(ep.format, ep.model, state, questions))
+  // with a vault, the vault adds the key (decisions/index.ts)
+  const res = ep.send
+    ? await ep.send(json0, timeoutMs)
+    : await fetch(ep.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ep.key}`, 'Content-Type': 'application/json' },
+        body: json0,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
   const text = await res.text()
   const ms = Math.round(performance.now() - started)
   if (!res.ok) throw new Error(explain(res.status, text))

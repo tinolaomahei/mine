@@ -182,7 +182,8 @@ export type SourceInfo = SourceDef & {
   count?: number
 }
 
-export type ConnectionsState = { services: ServiceInfo[]; connections: Connection[]; sources: SourceInfo[] }
+/** vault: where secrets live when the person has paired one (spec/mine-vault.md); null means on this computer. */
+export type ConnectionsState = { services: ServiceInfo[]; connections: Connection[]; sources: SourceInfo[]; vault?: { name: string; host: string } | null }
 
 /** The standard collections mine's own widgets show, so any service can fill them. */
 export const STANDARD_COLLECTIONS = {

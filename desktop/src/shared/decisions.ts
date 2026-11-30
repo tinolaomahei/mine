@@ -104,6 +104,8 @@ export type DecisionsStatus = {
   keys: Partial<Record<DecisionProviderId, boolean>>
   /** False when the OS can't encrypt secrets; keys are then kept for this session only. */
   canEncrypt: boolean
+  /** Keys live in the person's vault (spec/mine-vault.md): they add them there, not here. */
+  vault?: boolean
 }
 
 export type DecisionsTest =

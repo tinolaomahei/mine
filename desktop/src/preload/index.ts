@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { AgentEvent, HeardSpeech, MineApi, Settings, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
+import type { VaultState } from '@shared/vault'
 import type { EventsState } from '@shared/events'
 
 function listen<T>(channel: string, cb: (v: T) => void) {
@@ -82,6 +83,7 @@ const api: MineApi = {
     useWay: (id, way) => ipcRenderer.invoke('connections:use-way', id, way),
     remove: (id) => ipcRenderer.invoke('connections:remove', id),
     setField: (id, key, value) => ipcRenderer.invoke('connections:set-field', id, key, value),
+    vaultConnect: (id) => ipcRenderer.invoke('connections:vault-connect', id),
     tick: (id, step, done) => ipcRenderer.invoke('connections:tick', id, step, done),
     signIn: (id) => ipcRenderer.invoke('connections:sign-in', id),
     cancelSignIn: () => ipcRenderer.invoke('connections:cancel-sign-in'),
@@ -146,6 +148,14 @@ const api: MineApi = {
     status: () => ipcRenderer.invoke('decisions:status'),
     save: (settings, key) => ipcRenderer.invoke('decisions:save', settings, key),
     route: (text, ctx) => ipcRenderer.invoke('decisions:route', text, ctx),
+    vaultConnect: (settings) => ipcRenderer.invoke('decisions:vault-connect', settings),
+  },
+  vault: {
+    state: () => ipcRenderer.invoke('vault:state'),
+    pair: (url) => ipcRenderer.invoke('vault:pair', url),
+    cancel: () => ipcRenderer.invoke('vault:cancel'),
+    forget: () => ipcRenderer.invoke('vault:forget'),
+    onChange: (cb) => listen<VaultState>('vault:changed', cb),
   },
   theme: {
     get: () => ipcRenderer.invoke('theme:get'),
