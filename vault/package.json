@@ -1,0 +1,37 @@
+{
+  "name": "mine-vault",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A place for mine's secrets that isn't your computer. See ../spec/mine-vault.md.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^14.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.9.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.166.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "VAULT_KEY": {
+        "description": "The key your secrets are locked with. Leave it as it is and the vault's first page gives you one to paste into **Settings → Variables and Secrets**, or put the output of `openssl rand -base64 32` here. Keep a copy somewhere safe."
+      },
+      "DB": {
+        "description": "Where the vault keeps its connections, paired computers and log. Secrets in it are locked with `VAULT_KEY`."
+      },
+      "VAULT_NAME": {
+        "description": "What mine calls this vault, like *Tino's vault*."
+      }
+    }
+  }
+}

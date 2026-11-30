@@ -1,0 +1,15 @@
+// mine vault: see README.md and ../spec/mine-vault.md
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mine-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "vars": {
+    // What mine calls this vault.
+    "VAULT_NAME": "mine vault"
+  },
+  // Made for you on deploy (no database_id needed). The vault creates its tables itself.
+  "d1_databases": [{ "binding": "DB", "database_name": "mine-vault" }]
+  // VAULT_KEY is a secret, not a var: see .dev.vars.example and README.md.
+}
