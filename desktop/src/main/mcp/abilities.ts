@@ -423,9 +423,12 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
     }
     case 'connection_tools':
       return { text: json(await app('connectionTools', input, 60_000)) }
-    case 'connection_call':
+    case 'connection_call': {
+      // the pipe's own envelope has a method, so a web API's verb travels as verb
+      const { method: verb, ...rest } = input
       // it may wait for the person to say yes
-      return { text: await app<string>('connectionCall', { ...input, run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000) }
+      return { text: await app<string>('connectionCall', { ...rest, ...(verb !== undefined ? { verb } : {}), run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000) }
+    }
     case 'save_app_widget': {
       const r = await app<{ name: string; title: string; resource: string; wants: string[]; error?: string }>('saveAppWidget', input, 60_000)
       if (r.error) return { text: `Saved ${r.name}, but it doesn’t load: ${r.error}`, isError: true }

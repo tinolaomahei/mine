@@ -1262,7 +1262,8 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
     }
     return callService(c, { tool, args: req.args ?? {} })
   }
-  const method = String(req.method ?? 'GET').toUpperCase()
+  // the verb, not method: the pipe's envelope uses method for its own name
+  const method = String(req.verb || 'GET').toUpperCase()
   if (method === 'GET') {
     if (req.body !== undefined) throw new Error('A GET has no body.')
     return callService(c, { path: String(req.path ?? ''), query: req.query, format: req.format })
