@@ -4,12 +4,17 @@ import type { OutputFormat } from './registry'
 // the few things mine cares about: text, tool calls (with their input and
 // result), a session handle, an end.
 
+import type { TaskStatus } from '@shared/ipc'
+
 export type Parsed =
   | { type: 'session'; ref: string }
   | { type: 'delta'; text: string }
-  | { type: 'tool'; id: string; name: string; input?: unknown }
+  /** `parent`: the subagent call (its tool call id) this was made inside, if any. */
+  | { type: 'tool'; id: string; name: string; input?: unknown; parent?: string }
   | { type: 'tool-output'; id: string; text: string }
   | { type: 'tool-end'; id: string; ok: boolean; output?: string }
+  /** A subagent's progress, keyed by the tool call that started it. Fields are only what changed. */
+  | { type: 'task'; id: string; status?: TaskStatus; kind?: string; about?: string; doing?: string; said?: string; report?: string; uses?: number }
   | { type: 'final'; text: string }
   | { type: 'error'; message: string }
 
@@ -37,6 +42,13 @@ function text(content: unknown): string {
   return content == null ? '' : JSON.stringify(content)
 }
 
+function taskStatus(s: unknown): TaskStatus {
+  if (s === 'completed') return 'done'
+  if (s === 'failed') return 'error'
+  if (s === 'running' || s === 'pending') return 'running'
+  return 'stopped'
+}
+
 /** Claude Code: `-p --output-format stream-json --verbose --include-partial-messages` */
 function claude(): Parser {
   let wrote = false
@@ -44,8 +56,38 @@ function claude(): Parser {
     const e = json(line)
     if (!e) return []
     if (e.type === 'system' && e.subtype === 'init' && e.session_id) return [{ type: 'session', ref: e.session_id }]
-    // tools run by subagents are the subagent's business; show the top level only
-    if (e.parent_tool_use_id) return []
+    if (e.type === 'system' && typeof e.tool_use_id === 'string') {
+      const id = e.tool_use_id
+      const uses = typeof e.usage?.tool_uses === 'number' ? e.usage.tool_uses : undefined
+      if (e.subtype === 'task_started')
+        return [{ type: 'task', id, status: 'running', kind: e.subagent_type ?? e.task_type, about: e.description }]
+      if (e.subtype === 'task_progress') return [{ type: 'task', id, doing: e.description, uses }]
+      if (e.subtype === 'task_notification')
+        return [{ type: 'task', id, status: taskStatus(e.status), report: e.summary, uses }]
+      return []
+    }
+    // a subagent at work: its tool calls (under the call that started it) and what it last said
+    if (e.parent_tool_use_id) {
+      const parent = String(e.parent_tool_use_id)
+      if (e.type === 'assistant') {
+        const content: Json[] = e.message?.content ?? []
+        const out: Parsed[] = content
+          .filter((c) => c.type === 'tool_use')
+          .map((c) => ({ type: 'tool', id: c.id, name: c.name, input: c.input, parent }))
+        const said = content
+          .filter((c) => c.type === 'text' && c.text)
+          .map((c) => String(c.text))
+          .join('\n\n')
+          .trim()
+        if (said) out.push({ type: 'task', id: parent, said })
+        return out
+      }
+      if (e.type === 'user')
+        return (Array.isArray(e.message?.content) ? e.message.content : [])
+          .filter((c: Json) => c.type === 'tool_result')
+          .map((c: Json) => ({ type: 'tool-end', id: c.tool_use_id, ok: !c.is_error, output: text(c.content) }))
+      return []
+    }
     if (e.type === 'stream_event') {
       const ev = e.event ?? {}
       if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use')

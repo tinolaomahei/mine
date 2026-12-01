@@ -6,7 +6,7 @@ import { CommandView } from './CommandView'
 import { Markdown } from './Markdown'
 import { Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { ToolChip } from './ToolChip'
+import { statusOf, ToolChip } from './ToolChip'
 
 // The harness loading its own tool definitions: not the person's concern.
 const HIDDEN = new Set(['ToolSearch'])
@@ -14,10 +14,14 @@ const SHOW = 8
 
 function Tools({ tools, onStop }: { tools: ToolCall[]; onStop?: (id: string) => void }) {
   const [all, setAll] = useState(false)
-  const list = tools.filter((t) => !HIDDEN.has(t.name))
+  const visible = tools.filter((t) => !HIDDEN.has(t.name))
+  // a subagent's own calls sit under the call that started it
+  const known = new Set(tools.map((t) => t.id))
+  const list = visible.filter((t) => !t.parent || !known.has(t.parent))
+  const stepsOf = (id: string) => visible.filter((t) => t.parent === id)
   if (!list.length) return null
   // long runs collapse their earlier steps; running ones always stay visible
-  const hidden = all ? [] : list.slice(0, Math.max(0, list.length - SHOW)).filter((t) => t.status !== 'running')
+  const hidden = all ? [] : list.slice(0, Math.max(0, list.length - SHOW)).filter((t) => statusOf(t) !== 'running')
   const shown = list.filter((t) => !hidden.includes(t))
   return (
     <ul className="mb-3 flex flex-wrap gap-1.5" aria-label="Tools used">
@@ -33,7 +37,7 @@ function Tools({ tools, onStop }: { tools: ToolCall[]; onStop?: (id: string) => 
         </li>
       )}
       {shown.map((t) => (
-        <ToolChip key={t.id} tool={t} onStop={onStop} />
+        <ToolChip key={t.id} tool={t} steps={stepsOf(t.id)} onStop={onStop} />
       ))}
     </ul>
   )

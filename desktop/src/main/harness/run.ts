@@ -61,6 +61,7 @@ function reader(harness: HarnessId, run: Run, send: (e: Omit<AgentEvent, 'runId'
         if (p.type === 'final') send({ type: 'delta', text: p.text })
         else if (p.type === 'tool-end') send({ ...p, output: clip(p.output) })
         else if (p.type === 'tool-output') send({ ...p, text: clip(p.text) ?? '' })
+        else if (p.type === 'task') send({ ...p, said: clip(p.said), report: clip(p.report) })
         else {
           if (p.type === 'error') state.failed = true
           send(p)

@@ -1,8 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommandView } from '@shared/commands'
-import type { ConversationRecord, HarnessId, HarnessInfo } from '@shared/ipc'
+import type { ConversationRecord, HarnessId, HarnessInfo, TaskStatus } from '@shared/ipc'
 
 export type ToolStatus = 'running' | 'done' | 'error' | 'stopping' | 'stopped'
+
+/** A subagent the agent started, and how it's getting on. */
+export type Task = {
+  status: TaskStatus
+  /** Its type, e.g. "Explore". */
+  kind?: string
+  /** What it was asked to do, in a few words. */
+  about?: string
+  /** What it's doing now. */
+  doing?: string
+  /** The last thing it said. */
+  said?: string
+  /** What it reported when it finished. */
+  report?: string
+  uses?: number
+}
 
 export type ToolCall = {
   id: string
@@ -10,6 +26,10 @@ export type ToolCall = {
   input?: unknown
   status: ToolStatus
   output?: string
+  /** Made by a subagent: the id of the tool call that started it. */
+  parent?: string
+  /** This call started a subagent. */
+  task?: Task
 }
 
 export type Turn =
@@ -313,7 +333,18 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
               case 'tool': {
                 const known = t.tools.find((x) => x.id === e.id)
                 if (known) return { ...t, tools: t.tools.map((x) => (x.id === e.id ? { ...x, input: e.input ?? x.input } : x)) }
-                return { ...t, tools: [...t.tools, { id: e.id, name: e.name, input: e.input, status: 'running' }] }
+                return {
+                  ...t,
+                  tools: [...t.tools, { id: e.id, name: e.name, input: e.input, status: 'running', ...(e.parent ? { parent: e.parent } : {}) }],
+                }
+              }
+              case 'task': {
+                const { type: _t, runId: _r, id, ...change } = e
+                const set = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined))
+                return {
+                  ...t,
+                  tools: t.tools.map((x) => (x.id === id ? { ...x, task: { status: 'running', ...x.task, ...set } } : x)),
+                }
               }
               case 'tool-output':
                 return { ...t, tools: t.tools.map((x) => (x.id === e.id ? { ...x, output: e.text } : x)) }
@@ -703,5 +734,8 @@ export function undoOf(t: Extract<Turn, { kind: 'action' }>): (() => void | Prom
 
 /** When a run ends, anything still marked running didn't report back. */
 function settle(tools: ToolCall[]): ToolCall[] {
-  return tools.map((t) => (t.status === 'running' ? { ...t, status: 'stopped' } : t.status === 'stopping' ? { ...t, status: 'stopped' } : t))
+  return tools.map((t) => {
+    const s = t.status === 'running' || t.status === 'stopping' ? { ...t, status: 'stopped' as const } : t
+    return s.task?.status === 'running' ? { ...s, task: { ...s.task, status: 'stopped' } } : s
+  })
 }

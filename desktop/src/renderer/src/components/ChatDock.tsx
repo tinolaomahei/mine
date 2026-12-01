@@ -39,8 +39,10 @@ function peekOf(turns: Turn[], harness: string): { key: string; text: string; wh
   if (!last) return null
   if (last.kind === 'agent') {
     const working = last.state === 'running'
+    const sub = [...last.tools].reverse().find((t) => t.task?.status === 'running')
     const tool = [...last.tools].reverse().find((t) => t.status === 'running')
-    const text = last.text ? tail(last.text) : working ? (tool ? `Working: ${tool.name}` : 'Working on it…') : (last.error ?? '')
+    const doing = sub ? `Subagent: ${sub.task?.doing ?? sub.task?.about ?? sub.name}` : tool ? `Working: ${tool.name}` : 'Working on it…'
+    const text = last.text ? tail(last.text) : working ? doing : (last.error ?? '')
     return text ? { key: `${last.id}.${last.state}`, text, who: harness } : null
   }
   if (last.kind === 'action')

@@ -86,14 +86,22 @@ export type RunRequest = {
 /** A run on another computer that carries on without mine, and what mine knows of it. */
 export type DetachedInfo = { runId: string; conversationId?: string; computer: string; alone: boolean; startedAt: number }
 
+/** Where a subagent the agent started has got to. */
+export type TaskStatus = 'running' | 'done' | 'error' | 'stopped'
+
 export type AgentEvent = { runId: string } & (
   | { type: 'session'; ref: string }
   | { type: 'delta'; text: string }
-  /** A tool call started, or its input became known (same id). */
-  | { type: 'tool'; id: string; name: string; input?: unknown }
+  /** A tool call started, or its input became known (same id). `parent`: the subagent call it was made inside. */
+  | { type: 'tool'; id: string; name: string; input?: unknown; parent?: string }
   /** Live output so far (replaces earlier output). */
   | { type: 'tool-output'; id: string; text: string }
   | { type: 'tool-end'; id: string; ok: boolean; output?: string }
+  /**
+   * A subagent, keyed by the tool call that started it, and only what changed:
+   * its kind and task, what it's doing now, what it last said, its report.
+   */
+  | { type: 'task'; id: string; status?: TaskStatus; kind?: string; about?: string; doing?: string; said?: string; report?: string; uses?: number }
   | { type: 'done' }
   | { type: 'error'; message: string }
   /** A run on another computer went out of reach (it keeps working there), or came back. */
