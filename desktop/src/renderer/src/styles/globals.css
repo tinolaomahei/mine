@@ -538,6 +538,40 @@ html[data-platform='darwin'] .titlebar {
   overflow-wrap: anywhere;
 }
 
+/* what the person typed, as Markdown on the solid bubble: the page's
+   colours are for paper, so here everything follows the bubble's own text */
+.said .md > * + * {
+  margin-top: 0.5em;
+}
+
+.said .md :is(strong, b, a, code),
+.said .md li::marker {
+  color: inherit;
+}
+
+.said .md blockquote {
+  border-left-color: currentColor;
+  color: inherit;
+  opacity: 0.8;
+}
+
+.said .md :is(code, pre, th) {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+}
+
+.said .md pre code {
+  background: none;
+}
+
+.said .md :is(hr, .md-table, th, td) {
+  border-color: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+.said .md input[type='checkbox'] {
+  accent-color: currentColor;
+}
+
 .caret {
   display: inline-block;
   width: 0.5em;

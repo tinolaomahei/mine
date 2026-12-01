@@ -189,9 +189,9 @@ export function Conversation({
                 <p className="mb-1.5 text-right font-mono text-[10.5px] text-neutral uppercase">
                   you {t.via === 'voice' ? 'said' : 'typed'}
                 </p>
-                <p className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
-                  {t.text}
-                </p>
+                <div className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
+                  <Markdown text={t.text} breaks />
+                </div>
                 {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
               </li>
             )
