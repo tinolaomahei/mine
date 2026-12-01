@@ -3,6 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powe
 import type { Answer, DetachedInfo, HarnessId, RunRequest, Settings } from '@shared/ipc'
 import { detectHarnesses } from './harness/detect'
 import { attachThere, cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
+import { cancelSignIn, onSignIn, signIn, signInCode, signInState } from './harness/login'
 import { detachedRun, detachedRuns, retryAway, setAlone } from './remote/detached'
 import { getSettings, setSettings } from './settings'
 import { feedSpeech, onHandsFree, onSpeechStatus, prepareSpeech, speechStatus, startListening, stopListening, stopSpeech, transcribe } from './speech/service'
@@ -11,12 +12,13 @@ import { forgetDecisionKeys, wireDecisions } from './decisions'
 import { wireVault } from './vault'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
+import { wireScreenshot } from './screenshot'
 import { wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, dataBrief, hiddenSources, stopUsingVault, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
+import { connectionsPipe, dataBrief, hiddenSources, pinRun, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
@@ -216,11 +218,13 @@ function wireIpc() {
     const workdir = req.workdir && (isFolder(req.workdir) || (isRemote(req.workdir) && !!getComputer(computerOf(req.workdir)!))) ? req.workdir : settings.workdir
     if (!harness) throw new Error('Pick a harness first.')
     runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
+    // it works on its conversation's screen, whichever one the person moves to
+    const screen = pinRun(req.runId, req.screen)
     emit('agent.run', { harness, on: isRemote(workdir) ? 'ssh' : 'this' })
     // what's syncing changes between runs, so each run is told afresh
     let brief = ''
     try {
-      brief = dataBrief()
+      brief = dataBrief(screen)
     } catch {
       /* no brief is better than no run */
     }
@@ -244,6 +248,7 @@ function wireIpc() {
     }, remote).finally(() => {
       // whatever it was still asking the person about no longer matters
       runs.delete(req.runId)
+      unpinRun(req.runId)
       dropPermissions(req.runId)
     })
   })
@@ -274,6 +279,14 @@ function wireIpc() {
   })
   ipcMain.handle('agent:cancel', (_e, runId: string) => cancelAgent(runId))
   ipcMain.handle('agent:stop-tool', (_e, runId: string, toolId: string) => stopTool(runId, toolId))
+  // signing an agent back in when its login ran out (main/harness/login.ts)
+  onSignIn((s) => win?.webContents.send('agent:sign-in', s))
+  ipcMain.handle('agent:sign-in', (_e, harness: string): Promise<Answer> | Answer =>
+    isHarness(String(harness)) ? signIn(harness as HarnessId) : { ok: false, error: `Unknown agent: ${harness}` },
+  )
+  ipcMain.handle('agent:sign-in-code', (_e, code: string) => signInCode(code))
+  ipcMain.handle('agent:sign-in-cancel', () => cancelSignIn())
+  ipcMain.handle('agent:sign-in-state', () => signInState())
 }
 
 /** The data store, for the window (widgets reach it through here) and change events. */
@@ -302,6 +315,7 @@ app.whenReady().then(() => {
   watchTheme(() => win)
   wireData()
   wireFiles()
+  wireScreenshot()
   wireWidgets(() => win)
   wireScreens(() => win)
   wirePermissions(() => win)
@@ -367,6 +381,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   cancelAll()
+  cancelSignIn()
   closeAllSessions()
   stopBridge()
   stopSpeech()

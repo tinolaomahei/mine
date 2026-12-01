@@ -185,12 +185,35 @@ const update = (c: Connection, patch: Partial<Connection>) => {
 // --- screens ------------------------------------------------------------------------------
 
 const allScreens = () => loadScreens().map((s) => s.id)
-/** Where something new goes: the screen in view, or every screen if none is. */
-const here = () => (showing ? [showing] : allScreens())
+/** Where something new goes: the screen given (the one in view), or every screen if none is. */
+const here = (screen: string | null = showing) => (screen ? [screen] : allScreens())
 const onScreen = (c: Connection, screen: string | null) => !screen || c.screens.includes(screen)
 
 export function setShowing(screen: string | null) {
   showing = screen
+}
+
+/**
+ * The screen each agent run started on. A run keeps working with that screen's
+ * connections while the person moves to another one, so several can run side by side.
+ */
+const runScreens = new Map<string, string | null>()
+
+/** Pin a run to its conversation's screen (the one in view if it has none, or that screen's gone). */
+export function pinRun(runId: string, screen?: unknown): string | null {
+  const at = typeof screen === 'string' && allScreens().includes(screen) ? screen : showing
+  runScreens.set(runId, at)
+  return at
+}
+
+export function unpinRun(runId: string) {
+  runScreens.delete(runId)
+}
+
+/** The screen an agent's request works on: its run's, else the one in view. */
+const screenFor = (req?: Record<string, any>): string | null => {
+  const run = req?.run ? String(req.run) : ''
+  return runScreens.has(run) ? runScreens.get(run)! : showing
 }
 
 /** Widgets showing what a connection syncs look again, now that it shows somewhere else. */
@@ -225,17 +248,17 @@ export function hiddenSources(screen: string | null = showing): Set<string> {
   return new Set(store.sources.filter((s) => away.has(s.connection)).map((s) => s.id))
 }
 
-/** A connection an agent may use: one on the screen in view. */
-const seen = (id: string) => {
+/** A connection an agent may use: one on its screen. */
+const seen = (id: string, screen: string | null) => {
   const c = find(id)
-  if (!onScreen(c, showing)) throw new Error(`${c.name} (${c.id}) is on another screen, so it isn’t yours to use here. The person can add it to this screen in the screen’s settings.`)
+  if (!onScreen(c, screen)) throw new Error(`${c.name} (${c.id}) is on another screen, so it isn’t yours to use here. The person can add it to this screen in the screen’s settings.`)
   return c
 }
 
-/** A source an agent may touch: one of a connection on the screen in view. */
-function ownSource(id: string) {
+/** A source an agent may touch: one of a connection on its screen. */
+function ownSource(id: string, screen: string | null) {
   const s = store.sources.find((x) => x.id === id)
-  if (s) seen(s.connection)
+  if (s) seen(s.connection, screen)
 }
 
 // --- values, hosts and headers ------------------------------------------------------
@@ -409,8 +432,8 @@ export function routeTarget(id: string) {
   return { name: c.name, connected: c.status === 'connected', hosts: hostsOf(c), fields: { ...c.fields }, send: sender(c) }
 }
 
-/** A connection an agent may name in a route: one on the screen in view. */
-export const routeConnection = (id: string) => seen(id).id
+/** A connection an agent may name in a route: one on its run's screen. */
+export const routeConnection = (id: string, run?: unknown) => seen(id, screenFor({ run })).id
 
 type Call = SourceDef['call']
 
@@ -1056,7 +1079,7 @@ const plain = (v: unknown): Record<string, unknown> => (v && typeof v === 'objec
 
 /** An agent making a widget of an MCP App: fetch its page and write it in, waiting for the person's OK. */
 async function saveAppWidget(req: Record<string, any>) {
-  const c = seen(String(req.connection ?? ''))
+  const c = seen(String(req.connection ?? ''), screenFor(req))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet.`)
   if (c.way.kind !== 'mcp') throw new Error(`${c.name} isn’t an MCP server, so it has no apps.`)
   const tool = (await toolsOf(c)).find((t) => t.name === String(req.tool ?? ''))
@@ -1163,11 +1186,11 @@ function reachedBy(w: Way) {
 }
 
 /** What an agent sees: no secrets, no tokens, just what's there and what's left to do. */
-export function agentView() {
+export function agentView(at: string | null = showing) {
   const all = connectionsState()
-  const connections = all.connections.filter((c) => onScreen(c, showing))
+  const connections = all.connections.filter((c) => onScreen(c, at))
   const st = { ...all, connections, sources: all.sources.filter((s) => connections.some((c) => c.id === s.connection)) }
-  const screen = showing ? loadScreens().find((s) => s.id === showing) : undefined
+  const screen = at ? loadScreens().find((s) => s.id === at) : undefined
   return {
     ...(screen ? { screen: `${screen.name}. These are its connections. Other screens have their own, which you can’t see or use from here.` } : {}),
     services: st.services.map((s) => ({ id: s.id, name: s.name, what: s.what, group: s.group, ways: s.ways.map((w) => ({ index: w.index, label: w.label, kind: w.kind, ready: w.ready, ...(w.why ? { why: w.why } : {}) })), readyMadeSources: Object.values(s.sources ?? {}).flat().map((x) => x.title) })),
@@ -1188,8 +1211,8 @@ export function agentView() {
 }
 
 /** A line or two per connection for the start of every agent run, so it knows what the person's own data already holds. */
-export function dataBrief(): string {
-  const v = agentView()
+export function dataBrief(at: string | null = showing): string {
+  const v = agentView(at)
   const lines = v.connections
     .filter((c) => c.status === 'connected')
     .map((c) => {
@@ -1213,7 +1236,7 @@ async function agentCommand(c: Connection, req: Record<string, unknown>, ask: As
 }
 
 async function agentCall(req: Record<string, any>, ask: Ask) {
-  const c = seen(String(req.connection ?? ''))
+  const c = seen(String(req.connection ?? ''), screenFor(req))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet. The person has ${stepsLeft(c)} step(s) left on its checklist.`)
   if (c.way.kind === 'local') return agentCommand(c, req, ask)
   if (c.way.kind === 'mcp') {
@@ -1232,7 +1255,7 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
 }
 
 async function agentTools(req: Record<string, any>) {
-  const c = seen(String(req.connection ?? ''))
+  const c = seen(String(req.connection ?? ''), screenFor(req))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet.`)
   if (c.way.kind === 'mcp') {
     const tools = await mcpFor(c).tools()
@@ -1355,14 +1378,15 @@ export function wireConnections(win: () => BrowserWindow | undefined) {
 /** What mine's MCP server (run by the agent) can ask for, over the pipe. */
 export function connectionsPipe(ask: Ask) {
   return {
-    connections: () => agentView(),
+    // each run works with the screen it started on (pinRun), not whichever is in view now
+    connections: (req: Record<string, any>) => agentView(screenFor(req)),
     suggestConnection: async (req: Record<string, any>) => {
       // one mine doesn't know shows its own logo, so the person can tell what it is
       const own = async () => {
         if (!req.logo) throw new Error('Give logo: the https address of the service’s logo, or its website, so the person can see which service this is.')
-        return addCustom({ ...req, logo: await fetchLogo(String(req.logo)) })
+        return addCustom({ ...req, logo: await fetchLogo(String(req.logo)) }, here(screenFor(req)))
       }
-      const c = req.service ? addService(String(req.service), 'agent', { why: req.why, way: typeof req.way === 'number' ? req.way : undefined, fields: req.fields }) : await own()
+      const c = req.service ? addService(String(req.service), 'agent', { why: req.why, way: typeof req.way === 'number' ? req.way : undefined, fields: req.fields, screens: here(screenFor(req)) }) : await own()
       return { id: c.id, name: c.name, status: c.status, steps: c.steps.map((s) => s.label), stepsLeft: stepsLeft(c) }
     },
     connectionTools: (req: Record<string, any>) => agentTools(req),
@@ -1371,10 +1395,10 @@ export function connectionsPipe(ask: Ask) {
       const text = typeof v === 'string' ? v : JSON.stringify(v)
       return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (cut at 20,000 characters; ask for less)` : text
     },
-    saveSource: (req: Record<string, any>) => (seen(String(req.connection ?? '')), saveSource(req, 'agent')),
+    saveSource: (req: Record<string, any>) => (seen(String(req.connection ?? ''), screenFor(req)), saveSource(req, 'agent')),
     saveAppWidget: (req: Record<string, any>) => saveAppWidget(req),
-    removeSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), removeSource(String(req.id ?? ''))),
-    syncSource: (req: Record<string, any>) => (ownSource(String(req.id ?? '')), runSource(String(req.id ?? ''))),
-    hiddenSources: () => [...hiddenSources()],
+    removeSource: (req: Record<string, any>) => (ownSource(String(req.id ?? ''), screenFor(req)), removeSource(String(req.id ?? ''))),
+    syncSource: (req: Record<string, any>) => (ownSource(String(req.id ?? ''), screenFor(req)), runSource(String(req.id ?? ''))),
+    hiddenSources: (req: Record<string, any>) => [...hiddenSources(screenFor(req))],
   }
 }

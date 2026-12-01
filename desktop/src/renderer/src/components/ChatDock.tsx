@@ -68,10 +68,15 @@ export const DockComposer = forwardRef<
     onSend: () => void
     onStop: () => void
     onMic: () => void
+    /** The slash command menu: shown above the box, and first to see its keys. */
+    slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
+    /** How full the agent's context is. */
+    meter?: ReactNode
   }
->(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic }, ref) {
+>(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter }, ref) {
   const empty = !draft.trim()
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash?.onKeyDown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       onSend()
@@ -79,7 +84,8 @@ export const DockComposer = forwardRef<
   }
   return (
     <div className="shrink-0 border-t border-rule/70 p-2.5">
-      <p className="truncate px-1.5 pb-1.5 font-mono text-[10.5px] text-neutral" aria-live="polite">
+      <p className="flex min-w-0 items-center gap-2 px-1.5 pb-1.5 font-mono text-[10.5px] text-neutral">
+        <span className="min-w-0 flex-1 truncate" aria-live="polite">
         {note ??
           (mic === 'ambient'
             ? 'Listening for your voice · tap the mic to pause'
@@ -90,8 +96,11 @@ export const DockComposer = forwardRef<
               : running
                 ? `${harness} is working · esc stops`
                 : `To ${harness} · space talks`)}
+        </span>
+        {meter}
       </p>
-      <div className="composer flex items-end gap-1.5 !rounded-[1.375rem] p-1.5">
+      <div className="composer relative flex items-end gap-1.5 !rounded-[1.375rem] p-1.5">
+        {slash?.menu}
         <div ref={voiceRef} className="dock-mic" data-state={mic}>
           <button
             type="button"

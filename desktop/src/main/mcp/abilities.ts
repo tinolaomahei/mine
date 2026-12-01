@@ -28,7 +28,8 @@ export function app<T>(method: string, args: Record<string, unknown> = {}, wait 
     let buf = ''
     sock.setEncoding('utf8')
     sock.setTimeout(wait, () => sock.destroy(new Error('mine didn’t answer.')))
-    sock.on('connect', () => sock.write(JSON.stringify({ ...args, method, token }) + '\n'))
+    // the run goes with every ask, so mine answers for the screen this run started on
+    sock.on('connect', () => sock.write(JSON.stringify({ run: process.env.MINE_RUN_ID ?? '', ...args, method, token }) + '\n'))
     sock.on('data', (c) => (buf += c))
     sock.on('end', () => {
       try {

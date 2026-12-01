@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
 import type { CommandsState } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
-import type { ConversationSummary, HarnessId, HarnessInfo, Settings, ThemePref } from '@shared/ipc'
+import { canSignIn, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
 import { GRID, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
@@ -40,6 +40,9 @@ import { ThemeToast } from '@/components/ThemeToast'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
 import { TypeWay } from '@/components/TypeWay'
+import { SignInCard } from '@/components/SignIn'
+import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
+import { findMentions } from '@/lib/mentions'
 import { VoiceWay } from '@/components/VoiceWay'
 import { AbilitiesContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type RunFrom } from '@/lib/abilities'
 import { stopIntent } from '@/lib/intent'
@@ -145,7 +148,9 @@ export default function App() {
 
   const harness = harnesses?.find((h) => h.id === settings?.harness && h.found)
   const found = useMemo(() => (harnesses ?? []).filter((h) => h.found), [harnesses])
-  const convo = useConversation(harness, settings?.workdir)
+  // the screen a new conversation belongs to: the one in use (kept current below, once screens are known)
+  const screenNow = useRef<string | null>(null)
+  const convo = useConversation(harness, settings?.workdir, screenNow)
   const [flash, setFlash] = useState<string | null>(null)
   const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const say = (text: string) => {
@@ -393,6 +398,7 @@ export default function App() {
   const scope: Scope = useMemo(() => ({ screen: here, names: Object.fromEntries(screens.map((s) => [s.id, s.name])) }), [here, screens])
   const everywhere: Scope = useMemo(() => ({ ...scope, screen: null }), [scope])
   useEffect(() => void window.mine.connections.showing(here), [here])
+  screenNow.current = here
 
   // a screen that's gone (deleted, or never saved) falls back to another one
   useEffect(() => {
@@ -596,13 +602,43 @@ export default function App() {
     const notes = [s.folder && (await goToFolder(s.name, s.folder)), s.theme && (await switchTheme(s.name, s.theme))].filter(Boolean)
     if (notes.length) say(notes.join(' '))
   }
+  // each screen keeps its own conversation: the one last had there, by screen id
+  // (only when the conversation changes, not the screen, so a switch never claims the one being left)
+  const screenConvs = useRef<Record<string, string>>(remembered('mine.screenConvs', {}))
+  const hereRef = useRef(here)
+  hereRef.current = here
+  useEffect(() => {
+    const at = hereRef.current
+    if (!at || !convo.id || !convo.turns.length || screenConvs.current[at] === convo.id) return
+    screenConvs.current = { ...screenConvs.current, [at]: convo.id }
+    remember('mine.screenConvs', screenConvs.current)
+  }, [convo.id, convo.turns.length])
+
+  /**
+   * Moving to another screen moves to its conversation: the one last had there
+   * if it's still around, else a new one in the screen's folder. The one left
+   * keeps going in the background.
+   */
+  const conversationFor = async (s: Screen) => {
+    const had = screenConvs.current[s.id]
+    if (had && had === convo.id) return true
+    if (had && (convo.live.some((c) => c.id === had) || recent.some((c) => c.id === had)) && (await openConversation(had))) return true
+    convo.reset()
+    return false
+  }
+
   const appliedFor = useRef<string | null>(null)
   useEffect(() => {
     if (stage?.kind !== 'screen' || !settings || !look || !themesReady.current || appliedFor.current === stage.id) return
     const s = screens.find((x) => x.id === stage.id)
     if (!s) return
+    const switched = appliedFor.current !== null
     appliedFor.current = s.id
-    void applyScreen(s)
+    void (async () => {
+      // a conversation picked up again carries on in its own folder
+      const resumed = switched && (await conversationFor(s))
+      await applyScreen(resumed ? { ...s, folder: undefined } : s)
+    })()
   }, [stage, settings, look, themes, screens])
 
   /** Set what a screen switches to, and switch now if it's the screen in use. */
@@ -1083,6 +1119,32 @@ export default function App() {
         return { say: 'Stopping it.', quiet: true }
       },
     },
+    ...(harness && canSignIn(harness.id)
+      ? [
+          {
+            name: 'sign-in-agent',
+            title: `Sign in to ${harness.name}`,
+            description: `Sign in to ${harness.name} again in the browser, for when its login has run out or expired. Same as typing /login.`,
+            examples: [`sign in to ${harness.name}`, 'log in again', 'my login expired', 'fix the authentication error'],
+            params: {},
+            canUndo: false,
+            run: async () => ({ say: await startSignIn(), quiet: true }),
+          } satisfies AppCommand,
+          {
+            name: 'compact-conversation',
+            title: 'Compact the conversation',
+            description: `Have ${harness.name} summarise this conversation so far to free up its context. It also does this by itself when the context is nearly full. Same as typing /compact.`,
+            examples: ['compact the conversation', 'free up some context', 'summarise and compact', 'the context is full'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              if (!convo.context) return { say: 'There’s nothing to compact yet.', quiet: true }
+              void convo.send('/compact', 'text')
+              return { say: convo.running ? 'It compacts once this finishes.' : 'Compacting the conversation.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(recent.some((c) => c.id !== convo.id)
       ? [
           {
@@ -2494,6 +2556,55 @@ export default function App() {
     return true
   }
 
+  // ---- signing the agent back in, when its login runs out ----------------------
+  const [signIn, setSignIn] = useState<SignInState>({ state: 'idle' })
+  /** The reply that failed for want of a login, to ask again once signed in. */
+  const [signInRetry, setSignInRetry] = useState<string | null>(null)
+  useEffect(() => {
+    void window.mine.agent.signInState().then(setSignIn)
+    return window.mine.agent.onSignIn(setSignIn)
+  }, [])
+  const startSignIn = async (retry?: string) => {
+    if (!harness || !canSignIn(harness.id)) throw new Error(`mine can’t sign ${harness?.name ?? 'this agent'} in. Sign in from a terminal.`)
+    if (convo.remote) throw new Error(`This conversation runs on another computer. Sign in there: run claude auth login in its terminal.`)
+    setSignInRetry(retry ?? null)
+    if (chatRef.current === 'button') setChat('panel')
+    const r = await window.mine.agent.signIn(harness.id)
+    if (!r.ok) throw new Error(r.error)
+    return `Signing in to ${harness.name}: finish in your browser.`
+  }
+  const signInCard =
+    signIn.state !== 'idle' && harness
+      ? (compact: boolean) => (
+          <SignInCard
+            state={signIn}
+            agent={found.find((h) => h.id === signIn.harness)?.name ?? harness.name}
+            compact={compact}
+            onAgain={() => void startSignIn(signInRetry ?? undefined).catch((e: Error) => say(e.message))}
+            onRetry={
+              signInRetry
+                ? () => {
+                    void window.mine.agent.cancelSignIn()
+                    convo.retry(signInRetry)
+                    setSignInRetry(null)
+                  }
+                : undefined
+            }
+            onClose={() => {
+              void window.mine.agent.cancelSignIn()
+              setSignInRetry(null)
+            }}
+          />
+        )
+      : null
+  /** From a reply that failed because the login ran out: sign in, then offer to ask again. */
+  const signInFrom = (turnId: string) => void startSignIn(turnId).catch((e: Error) => say(e.message))
+  /** Slash commands mine answers itself: the agent's own only work in its terminal. */
+  const OUR_SLASH: Record<string, () => void> = {
+    login: () => void startSignIn().then(say, (e: Error) => say(e.message)),
+    clear: () => (convo.reset(), say('Started a new conversation.')),
+  }
+
   // Everything said or typed goes through the fast intent layer first.
   // "Stop" is caught on the spot; commands and widgets run instantly through the
   // decisions model; everything else goes to the agent (or waits its turn).
@@ -2511,7 +2622,17 @@ export default function App() {
         return say(ok ? 'Stopped that command. The agent keeps going.' : 'That one already finished.')
       }
     }
-    if (decisionsOn && settings && harness) {
+    // a slash command is for the agent as typed, except the few that only work in its own terminal
+    if (text.startsWith('/')) {
+      const name = text.slice(1).split(/\s/)[0].toLowerCase()
+      const ours = OUR_SLASH[name]
+      if (ours) return void ours()
+      window.mine.events.emit('message.sent', { via, to: 'agent' })
+      if (convo.running) say('Got it. That’s next.')
+      return void convo.send(text, via)
+    }
+    // a message that @mentions context is for the agent
+    if (decisionsOn && settings && harness && !findMentions(text).length) {
       const r = await window.mine.decisions.route(text, {
         workdir: settings.workdir,
         appearance: settings.theme,
@@ -2543,6 +2664,17 @@ export default function App() {
   }
   const speech = useSpeech(voiceRef, (text) => void route(text, 'voice'), !!settings?.handsFree)
   speechRef.current = speech
+
+  // typing "/" lists the agent's slash commands, and mine's own few
+  const slashOurs = useMemo<Slash[]>(
+    () => [
+      ...(harness && canSignIn(harness.id) ? [{ name: 'login', about: `Sign in to ${harness.name} again`, mine: true }] : []),
+      { name: 'clear', about: 'Start a new conversation', mine: true },
+    ],
+    [harness?.id],
+  )
+  const slashMenu = useSlashMenu({ draft, setDraft, agentCommands: convo.commands, ours: slashOurs, run: (t) => void route(t, 'text') })
+  const meter = <ContextMeter context={convo.context} compacting={convo.compacting} />
 
   // commands and agents asking the window to do things
   useEffect(() => {
@@ -3099,18 +3231,22 @@ export default function App() {
                     onHand={(id) => void convo.handToAgent(id)}
                     onSetView={convo.setView}
                     onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
+                    onSignIn={signInFrom}
                   />
                 }
                 composer={
                   <>
-                    {shownAsks.length > 0 && (
+                    {(shownAsks.length > 0 || signInCard) && (
                       <div className="scroll-soft flex max-h-[60%] shrink-0 flex-col gap-2 overflow-y-auto border-t border-rule/70 px-2.5 pt-2.5">
+                        {signInCard?.(true)}
                         {shownAsks.map((a) => (
                           <PermissionPrompt key={a.id} ask={a} compact />
                         ))}
                       </div>
                     )}
                     <DockComposer
+                    slash={slashMenu}
+                    meter={meter}
                     ref={dockInputRef}
                     draft={draft}
                     setDraft={setDraft}
@@ -3194,12 +3330,14 @@ export default function App() {
                 onHand={(id) => void convo.handToAgent(id)}
                 onSetView={convo.setView}
                 onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
+                onSignIn={signInFrom}
               />
             )}
 
-            <div className={empty ? 'flex flex-1 items-start pt-6' : 'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
-              {shownAsks.length > 0 && (
+            <div className={empty ? 'flex flex-1 flex-col pt-6' :'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
+              {(shownAsks.length > 0 || signInCard) && (
                 <div className="mx-auto mb-3 flex w-full max-w-[42rem] flex-col gap-2 px-6">
+                  {signInCard?.(false)}
                   {shownAsks.map((a) => (
                     <PermissionPrompt key={a.id} ask={a} />
                   ))}
@@ -3248,6 +3386,8 @@ export default function App() {
                       onSend={sendDraft}
                       onStop={convo.stop}
                       onSwitch={() => switchTo('voice')}
+                      slash={slashMenu}
+                      meter={meter}
                     />
                   </div>
                 </div>

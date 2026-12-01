@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { AgentEvent, HeardSpeech, MineApi, Settings, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
+import type { AgentEvent, HeardSpeech, MineApi, Settings, SignInState, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
 import type { VaultState } from '@shared/vault'
 import type { EventsState } from '@shared/events'
 
@@ -198,6 +198,14 @@ const api: MineApi = {
     detached: () => ipcRenderer.invoke('agent:detached'),
     attach: (runId) => ipcRenderer.invoke('agent:attach', runId),
     alone: (runId, on) => ipcRenderer.invoke('agent:alone', runId, on),
+    signIn: (harness) => ipcRenderer.invoke('agent:sign-in', harness),
+    signInCode: (code) => ipcRenderer.invoke('agent:sign-in-code', code),
+    cancelSignIn: () => ipcRenderer.invoke('agent:sign-in-cancel'),
+    signInState: () => ipcRenderer.invoke('agent:sign-in-state'),
+    onSignIn: (cb) => listen<SignInState>('agent:sign-in', cb),
+  },
+  context: {
+    screenshot: () => ipcRenderer.invoke('context:screenshot'),
   },
 }
 

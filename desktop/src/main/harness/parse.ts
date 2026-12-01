@@ -15,6 +15,10 @@ export type Parsed =
   | { type: 'tool-end'; id: string; ok: boolean; output?: string }
   /** A subagent's progress, keyed by the tool call that started it. Fields are only what changed. */
   | { type: 'task'; id: string; status?: TaskStatus; kind?: string; about?: string; doing?: string; said?: string; report?: string; uses?: number }
+  | { type: 'commands'; names: string[] }
+  | { type: 'context'; used?: number; window?: number }
+  | { type: 'compacting'; on: boolean }
+  | { type: 'compacted'; trigger: 'auto' | 'manual'; before?: number; after?: number }
   | { type: 'final'; text: string }
   | { type: 'error'; message: string }
 
@@ -49,13 +53,45 @@ function taskStatus(s: unknown): TaskStatus {
   return 'stopped'
 }
 
+const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined)
+
+/** What a model call's usage says the thread takes up: everything it was sent, and what it wrote back. */
+function contextOf(u: Json | undefined): number | undefined {
+  if (!u) return undefined
+  const sum = (num(u.input_tokens) ?? 0) + (num(u.cache_read_input_tokens) ?? 0) + (num(u.cache_creation_input_tokens) ?? 0) + (num(u.output_tokens) ?? 0)
+  return sum > 0 ? sum : undefined
+}
+
 /** Claude Code: `-p --output-format stream-json --verbose --include-partial-messages` */
 function claude(): Parser {
   let wrote = false
+  let model: string | undefined
   return (line) => {
     const e = json(line)
     if (!e) return []
-    if (e.type === 'system' && e.subtype === 'init' && e.session_id) return [{ type: 'session', ref: e.session_id }]
+    if (e.type === 'system' && e.subtype === 'init') {
+      model = typeof e.model === 'string' ? e.model : undefined
+      const out: Parsed[] = e.session_id ? [{ type: 'session', ref: e.session_id }] : []
+      // the ones only its own terminal can run are no use here
+      const terminal = new Set<string>(Array.isArray(e.terminal_slash_commands) ? e.terminal_slash_commands : [])
+      if (Array.isArray(e.slash_commands))
+        out.push({ type: 'commands', names: e.slash_commands.filter((n: unknown): n is string => typeof n === 'string' && !terminal.has(n) && !n.startsWith('__')) })
+      return out
+    }
+    // compacting: Claude Code does it on its own as the context fills, or when sent /compact
+    if (e.type === 'system' && e.subtype === 'status') {
+      if (e.status === 'compacting') return [{ type: 'compacting', on: true }]
+      if (e.compact_result !== undefined) return [{ type: 'compacting', on: false }]
+      return []
+    }
+    if (e.type === 'system' && e.subtype === 'compact_boundary') {
+      const m = e.compact_metadata ?? {}
+      const after = num(m.post_tokens)
+      return [
+        { type: 'compacted', trigger: m.trigger === 'manual' ? 'manual' : 'auto', before: num(m.pre_tokens), after },
+        ...(after !== undefined ? [{ type: 'context' as const, used: after }] : []),
+      ]
+    }
     if (e.type === 'system' && typeof e.tool_use_id === 'string') {
       const id = e.tool_use_id
       const uses = typeof e.usage?.tool_uses === 'number' ? e.usage.tool_uses : undefined
@@ -100,18 +136,26 @@ function claude(): Parser {
       }
       return []
     }
-    // the complete assistant message carries each tool call's full input
-    if (e.type === 'assistant')
-      return (e.message?.content ?? [])
+    // the complete assistant message carries each tool call's full input, and how big the thread is now
+    if (e.type === 'assistant') {
+      const out: Parsed[] = (e.message?.content ?? [])
         .filter((c: Json) => c.type === 'tool_use')
         .map((c: Json) => ({ type: 'tool', id: c.id, name: c.name, input: c.input }))
+      // a local command's reply (/context, /cost) is made up, and its usage is all zeros
+      const used = e.message?.model === '<synthetic>' ? undefined : contextOf(e.message?.usage)
+      if (used !== undefined) out.push({ type: 'context', used })
+      return out
+    }
     if (e.type === 'user')
       return (Array.isArray(e.message?.content) ? e.message.content : [])
         .filter((c: Json) => c.type === 'tool_result')
         .map((c: Json) => ({ type: 'tool-end', id: c.tool_use_id, ok: !c.is_error, output: text(c.content) }))
     if (e.type === 'result') {
-      if (e.is_error) return [{ type: 'error', message: String(e.result ?? e.subtype ?? 'Claude Code failed') }]
-      return wrote ? [] : [{ type: 'final', text: String(e.result ?? '') }]
+      const usage: Json = e.modelUsage ?? {}
+      const window = num(model ? usage[model]?.contextWindow : undefined) ?? Math.max(0, ...Object.values(usage).map((u) => num((u as Json)?.contextWindow) ?? 0))
+      const out: Parsed[] = window ? [{ type: 'context', window }] : []
+      if (e.is_error) return [...out, { type: 'error', message: String(e.result ?? e.errors?.[0] ?? e.subtype ?? 'Claude Code failed') }]
+      return wrote ? out : [...out, { type: 'final', text: String(e.result ?? '') }]
     }
     return []
   }

@@ -226,8 +226,8 @@ function checkRoute(input: Record<string, any>, by: 'person' | 'agent'): RouteDe
   const format: RouteFormat = input.format === 'json' ? 'json' : 'posthog'
   if (!https(input.url)) throw new Error('url must be the https address events are sent to.')
   if (!input.connection) throw new Error('A route goes through one of the person’s connections: give connection.')
-  // an agent may only use a connection on the screen in view
-  const connection = by === 'agent' ? routeConnection(String(input.connection)) : String(input.connection)
+  // an agent may only use a connection on its run's screen
+  const connection = by === 'agent' ? routeConnection(String(input.connection), input.run) : String(input.connection)
   const t = routeTarget(connection)
   if (!t) throw new Error('There’s no connection like that.')
   const host = new URL(String(input.url)).host

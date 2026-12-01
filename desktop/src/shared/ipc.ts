@@ -80,6 +80,8 @@ export type RunRequest = {
   workdir?: string
   /** The conversation it's in, so a run on another computer can be found again after mine restarts. */
   conversationId?: string
+  /** The screen the conversation belongs to: the run works with its connections, whichever screen is in view. */
+  screen?: string | null
   /** On another computer: allow what needs a yes without asking ("keep going on your own"). Only ever the person's choice. */
   alone?: boolean
 }
@@ -103,11 +105,34 @@ export type AgentEvent = { runId: string } & (
    * its kind and task, what it's doing now, what it last said, its report.
    */
   | { type: 'task'; id: string; status?: TaskStatus; kind?: string; about?: string; doing?: string; said?: string; report?: string; uses?: number }
+  /** The slash commands the agent takes (Claude Code says so as it starts). */
+  | { type: 'commands'; names: string[] }
+  /** How full its context is, in tokens: what the thread uses now, and how much fits. Fields are only what's known. */
+  | { type: 'context'; used?: number; window?: number }
+  /** It's summarising the thread so far to free up context. */
+  | { type: 'compacting'; on: boolean }
+  /** It summarised the thread: on its own as it filled ('auto'), or because it was asked ('manual'). */
+  | { type: 'compacted'; trigger: 'auto' | 'manual'; before?: number; after?: number }
   | { type: 'done' }
   | { type: 'error'; message: string }
   /** A run on another computer went out of reach (it keeps working there), or came back. */
   | { type: 'away'; away: boolean; computer: string }
 )
+
+/** Signing an agent back in (Claude Code's `claude auth login`), as it goes. */
+export type SignInState =
+  | { state: 'idle' }
+  /** Waiting on the browser. `url`: the sign-in page, if the browser didn't open. `asks`: it wants a code pasted. */
+  | { state: 'waiting'; harness: HarnessId; url?: string; asks?: boolean }
+  | { state: 'done'; harness: HarnessId }
+  | { state: 'failed'; harness: HarnessId; message: string }
+
+/** Agents mine can sign back in without a terminal (main/harness/login.ts). */
+export const canSignIn = (harness: HarnessId) => harness === 'claude'
+
+/** An agent's error that signing in again fixes: an expired or missing login. */
+export const needsSignIn = (message: string | undefined) =>
+  !!message && /failed to authenticate|claude auth login|\/login\b|not logged in|oauth token (has )?expired|invalid api key|please run \/login/i.test(message)
 
 export type ThemeState = {
   theme: Theme
@@ -129,6 +154,8 @@ export type ConversationRecord = {
   /** Each harness's own session handle, so reopening continues the same thread. */
   sessions: Partial<Record<HarnessId, string>>
   turns: unknown[]
+  /** The screen it was started on. Its agent uses that screen's connections. */
+  screen?: string
 }
 
 export type ConversationSummary = Pick<ConversationRecord, 'id' | 'title' | 'harness' | 'workdir' | 'createdAt' | 'updatedAt'> & {
@@ -408,5 +435,17 @@ export interface MineApi {
     attach(runId: string): Promise<void>
     /** "Keep going on your own" for a run on another computer. Only ever from the person. */
     alone(runId: string, on: boolean): Promise<Answer<boolean>>
+    /** Sign the agent in again in the browser, on this computer. Only Claude Code for now. */
+    signIn(harness: HarnessId): Promise<Answer>
+    /** The code the sign-in page showed, when the browser couldn't hand it back by itself. */
+    signInCode(code: string): Promise<Answer>
+    cancelSignIn(): Promise<void>
+    signInState(): Promise<SignInState>
+    onSignIn(cb: (s: SignInState) => void): Unsubscribe
+  }
+  /** What @mentions in a message bring in (renderer/src/lib/mentions.ts). */
+  context: {
+    /** The screen the pointer is on, as a PNG in the temp folder. Answers its path. */
+    screenshot(): Promise<Answer<string>>
   }
 }

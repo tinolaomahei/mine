@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CommandView as View } from '@shared/commands'
+import { needsSignIn } from '@shared/ipc'
 import { undoOf, type ToolCall, type Turn } from '@/lib/useConversation'
 import { Approval } from './Approval'
 import { CommandView } from './CommandView'
@@ -7,10 +8,16 @@ import { Markdown } from './Markdown'
 import { Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { statusOf, ToolChip } from './ToolChip'
+import { ImageThumbs, ToolImages } from './ToolImages'
 
 // The harness loading its own tool definitions: not the person's concern.
 const HIDDEN = new Set(['ToolSearch'])
 const SHOW = 8
+
+/** The images on the person's message, so the reply below doesn't show them again. */
+const imagesOn = (t?: Turn) => (t?.kind === 'user' ? t.images : undefined)
+
+const kTokens =(n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 function Tools({ tools, onStop }: { tools: ToolCall[]; onStop?: (id: string) => void }) {
   const [all, setAll] = useState(false)
@@ -51,8 +58,11 @@ export function Conversation({
   onHand,
   onSetView,
   onAlone,
+  onSignIn,
   compact,
 }: {
+  /** Sign the agent in again, after this reply failed because its login ran out. */
+  onSignIn?: (turnId: string) => void
   /** Tighter, for the panel beside a screen. */
   compact?: boolean
   turns: Turn[]
@@ -106,7 +116,7 @@ export function Conversation({
         className={cn('flex flex-col', compact ? 'gap-6 px-4 pt-4 pb-4' : 'mx-auto max-w-[42rem] gap-8 px-6 pt-8 pb-6')}
         aria-label="Conversation"
       >
-        {turns.map((t) => {
+        {turns.map((t, at) => {
           if (t.kind === 'note')
             return (
               <li key={t.id} className="flex items-center gap-3 font-mono text-[10.5px] text-neutral uppercase">
@@ -182,6 +192,7 @@ export function Conversation({
                 <p className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
                   {t.text}
                 </p>
+                {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
               </li>
             )
           return (
@@ -190,7 +201,27 @@ export function Conversation({
                 <span className="size-1.5 rounded-full bg-bloom-deep" aria-hidden="true" />
                 {t.harness}
               </p>
+              {t.compacted?.map((k, i) => (
+                <p key={i} className="mb-3 flex items-center gap-3 font-mono text-[10.5px] text-neutral uppercase">
+                  <span className="h-px flex-1 bg-rule" />
+                  {k.trigger === 'auto' ? 'Context nearly full: summarised the thread' : 'Summarised the thread'}
+                  {k.before !== undefined && k.after !== undefined && ` · ${kTokens(k.before)} → ${kTokens(k.after)}`}
+                  <span className="h-px flex-1 bg-rule" />
+                </p>
+              ))}
+              {t.compacting && (
+                <p className="mb-3 font-mono text-[10.5px] text-neutral uppercase" aria-live="polite">
+                  Summarising the thread to free up context…
+                </p>
+              )}
+              {t.gathering && t.state === 'running' && (
+                <p className="mb-3 font-mono text-[10.5px] text-neutral uppercase" aria-live="polite">
+                  {t.gathering}
+                </p>
+              )}
               <Tools tools={t.tools} onStop={t.state === 'running' ? onStopTool : undefined} />
+              {/* its paths are on the other computer, which mine can't read from here */}
+              {!t.remote && <ToolImages tools={t.tools} shown={imagesOn(turns[at - 1])} />}
               {(t.text || t.state === 'running') && (
                 <div className="prose-agent">
                   {t.text && <Markdown text={t.text} />}
@@ -226,9 +257,21 @@ export function Conversation({
                     Stopped
                   </p>
                 ) : (
-                  <p className="mt-2 rounded-lg border border-signal/30 bg-signal/5 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-signal">
-                    {t.error}
-                  </p>
+                  <>
+                    <p className="mt-2 rounded-lg border border-signal/30 bg-signal/5 px-3 py-2 font-mono text-[11.5px] whitespace-pre-wrap text-signal">
+                      {t.error}
+                    </p>
+                    {/* its login ran out: sign back in from here, then try again */}
+                    {onSignIn && needsSignIn(t.error) && (
+                      <button
+                        type="button"
+                        onClick={() => onSignIn(t.id)}
+                        className="mt-2 h-8 rounded-full bg-solid px-3.5 text-[0.8125rem] font-semibold text-on-solid transition-colors hover:bg-solid-hover"
+                      >
+                        Sign in to {t.harness} again
+                      </button>
+                    )}
+                  </>
                 ))}
               {t.views?.map((v, i) => (
                 <div key={i} className="mt-3">

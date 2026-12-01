@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommandView } from '@shared/commands'
 import type { ConversationRecord, HarnessId, HarnessInfo, TaskStatus } from '@shared/ipc'
+import { bringContext, findMentions } from './mentions'
 
 export type ToolStatus = 'running' | 'done' | 'error' | 'stopping' | 'stopped'
 
@@ -33,7 +34,8 @@ export type ToolCall = {
 }
 
 export type Turn =
-  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text' }
+  /** images: what its @mentions brought in to show (paths on this computer). */
+  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[] }
   | {
       id: string
       kind: 'agent'
@@ -50,6 +52,14 @@ export type Turn =
       alone?: boolean
       /** Widgets and views the agent showed under its reply. */
       views?: CommandView[]
+      /** How full the agent's context was, in tokens, as of this reply. */
+      context?: Context
+      /** mine is bringing in what the message @mentioned, before the agent starts ("Screenshot in 3s"). */
+      gathering?: string
+      /** It's summarising the thread to free up context right now. */
+      compacting?: boolean
+      /** Times it summarised the thread during this reply. */
+      compacted?: { trigger: 'auto' | 'manual'; before?: number; after?: number }[]
     }
   | { id: string; kind: 'note'; text: string }
   /** Something mine did itself via the fast decisions layer, without the agent. */
@@ -73,7 +83,24 @@ export type Turn =
   /** Something an agent made, waiting for the person's OK. */
   | { id: string; kind: 'approval'; item: 'command' | 'widget'; name: string }
 
+/** How full an agent's context is: what the thread takes up, and how much fits (once known). */
+export type Context = { used: number; window?: number }
+
 const uid = (): string => crypto.randomUUID()
+
+// The slash commands each agent takes, as it last said, so the menu has them before the first run.
+const COMMANDS_KEY = (h: string) => `mine.slash.${h}`
+// before an agent has run once and said, the ones it's sure to take
+const FIRST: Record<string, string[]> = { claude: ['compact', 'context', 'usage', 'init', 'review', 'security-review'] }
+export function knownCommands(harness: string | undefined): string[] {
+  if (!harness) return []
+  try {
+    const v = JSON.parse(localStorage.getItem(COMMANDS_KEY(harness)) ?? 'null')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : (FIRST[harness] ?? [])
+  } catch {
+    return FIRST[harness] ?? []
+  }
+}
 
 /** The command a tool runs, if it runs one (used for display and voice matching). */
 export function commandOf(input: unknown): string | undefined {
@@ -150,6 +177,8 @@ type Live = {
   /** The agent and folder this conversation runs with. */
   harness?: Agent
   workdir?: string
+  /** The screen it started on: its agent keeps that screen's connections, whichever is in view. Set by its first message. */
+  screen?: string | null
   /** Turns exactly as opened from disk; viewing a conversation isn't changing it. */
   opened: Turn[] | null
   /** Something happened in it while it wasn't on screen. */
@@ -196,6 +225,7 @@ const recordOf = (c: Live): ConversationRecord => ({
   updatedAt: Date.now(),
   sessions: c.sessions,
   turns: toStored(c.turns),
+  ...(c.screen ? { screen: c.screen } : {}),
 })
 
 /** At most this many stay open; the oldest quiet ones go back to past conversations. */
@@ -206,7 +236,7 @@ const MAX_OPEN = 8
  * the background, each with its own agent, folder and thread. What's returned
  * is the one on screen, plus the list of them all.
  */
-export function useConversation(harness: HarnessInfo | undefined, workdir: string | undefined) {
+export function useConversation(harness: HarnessInfo | undefined, workdir: string | undefined, screenNow: { current: string | null }) {
   const harnessRef = useRef(harness)
   harnessRef.current = harness
   const workdirRef = useRef(workdir)
@@ -220,6 +250,8 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   const convsRef = useRef(convs)
   const [activeId, setActiveId] = useState(() => Object.keys(convs)[0])
   const activeRef = useRef(activeId)
+  // the slash commands each agent said it takes, freshest first
+  const [commandsOf, setCommandsOf] = useState<Record<string, string[]>>({})
 
   // ---- saving: each conversation a moment after it stops changing ----
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
@@ -270,6 +302,8 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     )
 
   // ---- sending ----
+  /** Runs still bringing in their @mentions, so stop can stop that too. */
+  const gathering = useRef(new Map<string, AbortController>())
   const sendIn = async (convId: string, text: string, via: 'voice' | 'text') => {
     const c = convsRef.current[convId]
     const h = c?.harness ?? agentNow()
@@ -282,30 +316,53 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     }
     const runId = uid()
     const folder = c.workdir ?? workdirRef.current
+    // a conversation belongs to the screen it started on, so it can run there while the person works on another
+    const screen = c.screen !== undefined ? c.screen : screenNow.current
     const remote = folder?.startsWith('ssh://') ?? false
+    // a slash command goes exactly as typed, or the agent won't see it as one; what mine had to say waits for the next message
+    const slash = said.startsWith('/')
     // no session for this harness yet, but there's history: bring it up to speed
-    const joining = !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
-    const prompt = (joining ? recap(c.turns) : '') + c.preface + said
+    const joining = !slash && !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
+    let prompt = slash ? said : (joining ? recap(c.turns) : '') + c.preface + said
+    const saidId = uid()
     update(convId, (x) => ({
       ...x,
-      preface: '',
+      preface: slash ? x.preface : '',
       harness: h,
       workdir: folder,
+      screen,
       runId,
       runHarness: h.id,
       turns: [
         ...x.turns,
-        { id: uid(), kind: 'user', text: said, via },
+        { id: saidId, kind: 'user', text: said, via },
         { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
     try {
-      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder, conversationId: convId })
+      // what the message @mentions (lib/mentions.ts), brought in before the agent starts
+      if (!slash && findMentions(said).length) {
+        const ctl = new AbortController()
+        gathering.current.set(runId, ctl)
+        const status = (s: string) =>
+          setTurnsOf(convId, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, gathering: s || undefined } : t)))
+        try {
+          const got = await bringContext(said, { remote, status, signal: ctl.signal })
+          prompt += got.text
+          // shown on the message straight away, before the agent opens them
+          if (got.images.length)
+            setTurnsOf(convId, (ts) => ts.map((t) => (t.id === saidId && t.kind === 'user' ? { ...t, images: got.images } : t)))
+        } finally {
+          gathering.current.delete(runId)
+          status('')
+        }
+      }
+      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder, conversationId: convId, screen })
     } catch (err) {
       update(convId, (x) => ({
         ...x,
         runId: x.runId === runId ? null : x.runId,
-        turns: x.turns.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, state: 'error', error: String(err) } : t)),
+        turns: x.turns.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, state: 'error', error: err instanceof Error ? err.message : String(err) } : t)),
       }))
     }
   }
@@ -322,6 +379,14 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
         if (e.type === 'session') {
           const h = c.runHarness ?? c.harness?.id
           if (h) update(c.id, (x) => ({ ...x, sessions: { ...x.sessions, [h]: e.ref } }))
+          return
+        }
+        if (e.type === 'commands') {
+          const h = c.runHarness ?? c.harness?.id
+          if (h) {
+            localStorage.setItem(COMMANDS_KEY(h), JSON.stringify(e.names))
+            setCommandsOf((m) => ({ ...m, [h]: e.names }))
+          }
           return
         }
         setTurnsOf(c.id, (ts) =>
@@ -363,10 +428,20 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
                 }
               case 'away':
                 return { ...t, away: e.away ? e.computer : undefined }
+              case 'context': {
+                // until this run says how much fits, what the last one said still holds
+                const window = e.window ?? t.context?.window ?? contextBefore(ts, t.id)?.window
+                const used = e.used ?? t.context?.used ?? contextBefore(ts, t.id)?.used
+                return used === undefined ? t : { ...t, context: { used, ...(window ? { window } : {}) } }
+              }
+              case 'compacting':
+                return { ...t, compacting: e.on || undefined }
+              case 'compacted':
+                return { ...t, compacting: undefined, compacted: [...(t.compacted ?? []), { trigger: e.trigger, before: e.before, after: e.after }] }
               case 'done':
-                return { ...t, state: 'done', text: t.text.trim(), tools: settle(t.tools), away: undefined }
+                return { ...t, state: 'done', text: t.text.trim(), tools: settle(t.tools), away: undefined, compacting: undefined }
               case 'error':
-                return { ...t, state: 'error', error: e.message, tools: settle(t.tools), away: undefined }
+                return { ...t, state: 'error', error: e.message, tools: settle(t.tools), away: undefined, compacting: undefined }
             }
           }),
         )
@@ -393,7 +468,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
           const rec = got.record
           const turns = fromStored(rec.turns, d.runId)
           const h = rec.harness ? { id: rec.harness, name: (turns.find((t) => t.id === d.runId) as { harness?: string } | undefined)?.harness ?? rec.harness } : agentNow()
-          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness }
+          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness, screen: rec.screen }
           convsRef.current = { ...convsRef.current, [c.id]: c }
           setConvs(convsRef.current)
         } else update(d.conversationId, (x) => ({ ...x, runId: d.runId, turns: fromStored(x.turns, d.runId) }))
@@ -499,6 +574,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       ...fresh(at.agent ?? agentNow(), keeps ? rec.workdir : workdirRef.current),
       id: rec.id,
       createdAt: rec.createdAt,
+      screen: rec.screen,
       turns,
       opened: turns,
       // its folder is gone, so its sessions can't resume: start fresh here
@@ -547,12 +623,14 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
 
   const stop = useCallback(() => {
     const r = active()?.runId
+    if (r) gathering.current.get(r)?.abort()
     if (r) void window.mine.agent.cancel(r)
   }, [])
 
   /** Stop the agent in any open conversation. */
   const stopIn = useCallback((id: string) => {
     const r = convsRef.current[id]?.runId
+    if (r) gathering.current.get(r)?.abort()
     if (r) void window.mine.agent.cancel(r)
   }, [])
 
@@ -665,11 +743,24 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
 
   const clearQueued = useCallback(() => update(activeRef.current, (x) => (x.queued ? { ...x, queued: null } : x)), [])
 
+  /** Ask again what the person said that this reply was to (after signing back in, say). */
+  const retry = useCallback((turnId: string) => {
+    const ts = active()?.turns ?? []
+    const at = ts.findIndex((t) => t.id === turnId)
+    const asked = ts.slice(0, at < 0 ? ts.length : at).reverse().find((t) => t.kind === 'user')
+    if (asked?.kind === 'user') void sendInRef.current(activeRef.current, asked.text, 'text')
+  }, [])
+
   const c = convs[activeId] ?? Object.values(convs)[0]
   const turns = c?.turns ?? []
   const runId = c?.runId ?? null
   const current = turns.find((t) => t.kind === 'agent' && t.id === runId)
   const runningTools = current?.kind === 'agent' ? current.tools.filter((t) => t.status === 'running') : []
+  // how full the agent's context is: as of its latest reply, while it's still the same agent and thread
+  const sameThread = !!c?.harness && !!c.sessions[c.harness.id]
+  const context = sameThread ? contextBefore(turns) : undefined
+  const harnessId = c?.harness?.id ?? harness?.id
+  const commands = useMemo(() => (harnessId ? (commandsOf[harnessId] ?? knownCommands(harnessId)) : []), [harnessId, commandsOf])
 
   const live = useMemo<LiveConversation[]>(
     () =>
@@ -706,6 +797,15 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     setAlone,
     /** The run on screen is on another computer, keeping going on its own. */
     runningThere: current?.kind === 'agent' && !!current.remote,
+    /** How full the agent's context is in this conversation, once it has said. */
+    context,
+    /** It's compacting the thread right now. */
+    compacting: current?.kind === 'agent' && !!current.compacting,
+    /** The slash commands this conversation's agent takes. */
+    commands,
+    retry,
+    /** This conversation runs on another computer. */
+    remote: c?.workdir?.startsWith('ssh://') ?? false,
     alone: current?.kind === 'agent' && !!current.alone,
     reset,
     open,
@@ -729,6 +829,16 @@ export function undoOf(t: Extract<Turn, { kind: 'action' }>): (() => void | Prom
   if (t.undo) return t.undo
   const c = t.command
   if (c && c.undoState !== undefined) return () => void window.mine.commands.undo(c.name, c.undoState)
+  return undefined
+}
+
+/** The latest context size the agent reported, before `turnId` (or in all of them). */
+function contextBefore(turns: Turn[], turnId?: string): Context | undefined {
+  const at = turnId ? turns.findIndex((t) => t.id === turnId) : turns.length
+  for (let i = (at < 0 ? turns.length : at) - 1; i >= 0; i--) {
+    const t = turns[i]
+    if (t.kind === 'agent' && t.context) return t.context
+  }
   return undefined
 }
 

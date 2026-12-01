@@ -1,4 +1,4 @@
-import { forwardRef, type KeyboardEvent } from 'react'
+import { forwardRef, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowUp, Mic, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -14,9 +14,14 @@ export const TypeWay = forwardRef<
     onSend: () => void
     onStop: () => void
     onSwitch: () => void
+    /** The slash command menu: shown above the box, and first to see its keys. */
+    slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
+    /** How full the agent's context is. */
+    meter?: ReactNode
   }
->(function TypeWay({ draft, setDraft, running, harness, onSend, onStop, onSwitch }, ref) {
+>(function TypeWay({ draft, setDraft, running, harness, onSend, onStop, onSwitch, slash, meter }, ref) {
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash?.onKeyDown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       // while the agent works, Enter queues this as the next message
@@ -31,7 +36,8 @@ export const TypeWay = forwardRef<
         <Mic />
       </WaySwitch>
 
-      <div className="composer mx-auto w-full max-w-[40rem]">
+      <div className="composer relative mx-auto w-full max-w-[40rem]">
+        {slash?.menu}
         <label htmlFor="prompt" className="sr-only">
           Tell mine what you want
         </label>
@@ -46,7 +52,9 @@ export const TypeWay = forwardRef<
           className="max-h-56 min-h-[3.75rem] resize-none border-0 bg-transparent px-5 pt-4 pb-1 font-serif text-[1.125rem] leading-[1.5] shadow-none placeholder:text-neutral focus-visible:ring-0 md:text-[1.125rem] dark:bg-transparent"
         />
         <div className="flex items-center justify-between gap-3 pr-2.5 pb-2.5 pl-5">
-          <p className="truncate font-mono text-[10.5px] text-neutral">
+          <p className="flex min-w-0 items-center gap-2 font-mono text-[10.5px] text-neutral">
+            {meter}
+            <span className="truncate">
             {running ? (
               <>
                 <kbd className="font-mono">esc</kbd> stop <span aria-hidden="true">·</span> <kbd className="font-mono">↵</kbd> queue next
@@ -57,6 +65,7 @@ export const TypeWay = forwardRef<
                 <span aria-hidden="true">·</span> to {harness}
               </>
             )}
+            </span>
           </p>
           {running && empty ? (
             <Button

@@ -59,6 +59,7 @@ function save(r: ConversationRecord) {
     updatedAt: Number(r.updatedAt) || Date.now(),
     sessions: r.sessions ?? {},
     turns: r.turns,
+    ...(typeof r.screen === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(r.screen) ? { screen: r.screen } : {}),
   }
   mkdirSync(dir(), { recursive: true })
   const file = fileOf(clean.id)
