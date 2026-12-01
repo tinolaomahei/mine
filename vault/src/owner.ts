@@ -45,7 +45,9 @@ export async function endSession(env: Env, req: Request) {
 export function sameOrigin(req: Request) {
   const url = new URL(req.url)
   const origin = req.headers.get('origin')
-  if (origin) return origin === url.origin
+  // `null` is what a page with a strict referrer policy sends; the browser's own
+  // Sec-Fetch-Site still says where the request came from
+  if (origin && origin !== 'null') return origin === url.origin
   const site = req.headers.get('sec-fetch-site')
   return site === 'same-origin'
 }

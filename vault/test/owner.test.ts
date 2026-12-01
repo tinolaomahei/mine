@@ -48,8 +48,11 @@ describe('owner pages need a passkey session', () => {
     expect((await o.post('/owner/connections/github/forget', {}, { csrf: null })).status).toBe(403)
     expect((await o.post('/owner/connections/github/forget', {}, { csrf: 'wrong' })).status).toBe(403)
     expect((await o.post('/owner/connections/github/forget', {}, { origin: 'https://evil.example' })).status).toBe(403)
+    expect((await o.post('/owner/connections/github/forget', {}, { origin: 'null' })).status).toBe(403)
+    expect((await o.post('/owner/connections/github/forget', {}, { origin: 'null', site: 'cross-site' })).status).toBe(403)
     expect((await vault('/connections/github', { headers: d.auth })).status).toBe(200)
-    expect((await o.post('/owner/connections/github/forget')).status).toBe(303)
+    // a form on the vault's own page, under a strict referrer policy, says `Origin: null`
+    expect((await o.post('/owner/connections/github/forget', {}, { origin: 'null', site: 'same-origin' })).status).toBe(303)
     expect((await vault('/connections/github', { headers: d.auth })).status).toBe(404)
   })
 

@@ -9,7 +9,7 @@ export function page(title: string, body: string, init: { status?: number; heade
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <title>${esc(title)}</title>
 <link rel="stylesheet" href="/assets/vault.css">
 <script src="/assets/vault.js" defer></script>
@@ -23,7 +23,9 @@ ${body}
       'content-type': 'text/html; charset=utf-8',
       'content-security-policy': CSP,
       'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
+      // not no-referrer: under that, browsers send `Origin: null` with a form
+      // POST, and sameOrigin() would turn away the owner's own buttons
+      'referrer-policy': 'same-origin',
       'cache-control': 'no-store',
       ...init.headers,
     },

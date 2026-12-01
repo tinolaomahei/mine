@@ -36,13 +36,14 @@ export async function owner() {
     cookie,
     csrf,
     get: (path: string) => vault(path, { headers: { cookie } }),
-    post: (path: string, form: Record<string, string> = {}, opts: { csrf?: string | null; origin?: string | null } = {}) => {
+    post: (path: string, form: Record<string, string> = {}, opts: { csrf?: string | null; origin?: string | null; site?: string } = {}) => {
       const body = new URLSearchParams(form)
       const c = opts.csrf === undefined ? csrf : opts.csrf
       if (c !== null) body.set('csrf', c)
       const headers: Record<string, string> = { cookie, 'content-type': 'application/x-www-form-urlencoded' }
       const o = opts.origin === undefined ? ORIGIN : opts.origin
       if (o !== null) headers.origin = o
+      if (opts.site) headers['sec-fetch-site'] = opts.site
       return vault(path, { method: 'POST', headers, body, redirect: 'manual' })
     },
   }
