@@ -1,4 +1,4 @@
-import { hostMatches } from '@shared/connections'
+import { hostMatches, type WriteVerb } from '@shared/connections'
 import type { Sender } from './send'
 
 // Reading a service's web API: plain GETs, with the person's token only ever
@@ -58,6 +58,27 @@ export async function apiGet(opts: { send: Sender; path: string; query?: Record<
     }
   }
   throw new Error('Too many redirects.')
+}
+
+/**
+ * A change through a connection: one of the verbs its way lists, with a JSON
+ * body. Only ever after the person said yes to this exact call. Redirects are
+ * refused rather than followed, so a body never goes somewhere it wasn't sent.
+ */
+export async function apiWrite(opts: { send: Sender; method: WriteVerb; path: string; query?: Record<string, string>; body?: unknown }): Promise<unknown> {
+  const body = opts.body === undefined ? undefined : typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)
+  const headers: Record<string, string> = { accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }
+  const { res: r, url } = await opts.send({ method: opts.method, path: opts.path, query: opts.query, headers, body, redirect: 'error', timeout: TIMEOUT })
+  const text = await r.text()
+  if (r.status === 401) throw Object.assign(new Error(`${url.host} said no (401). The token may be wrong or expired.`), { unauthorized: true, status: 401 })
+  if (r.status === 403) throw Object.assign(new Error(`${url.host} said no (403) to ${opts.method} ${url.pathname}. The token may be missing access to it.`), { unauthorized: true, status: 403 })
+  if (!r.ok) throw new Error(`${url.host} answered ${r.status}: ${text.slice(0, 400)}`)
+  if (!text) return { ok: true, status: r.status }
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
 }
 
 // --- ICS ---------------------------------------------------------------------------

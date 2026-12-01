@@ -10,7 +10,7 @@ import { allowedHost, fill } from './api'
 // arguments stays a literal {{token}} and never becomes the person's token.
 
 export type Outbound = {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   /** From the connection's definition: may hold {{key}} placeholders. */
   base: string
   /** From the caller, never filled: appended to base, or a full https address of its own. */

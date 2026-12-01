@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ExternalLink, KeyRound, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react'
-import { commandLine, isCommandCall, isToolCall, stepDone, stepsLeft, type CommandCall, type Connection, type ConnectionsState, type Field, type ServiceInfo, type SourceInfo, type Step } from '@shared/connections'
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ExternalLink, KeyRound, Loader2, PencilLine, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { commandLine, isCommandCall, isToolCall, stepDone, stepsLeft, writesOf, type CommandCall, type Connection, type ConnectionsState, type Field, type ServiceInfo, type SourceInfo, type Step } from '@shared/connections'
 import type { Answer } from '@shared/ipc'
 import { setupLeft, useLogos } from '@/lib/useConnections'
 import { useVault } from '@/lib/useVault'
@@ -473,6 +473,7 @@ export function ConnectionCard({ c, service, sources }: { c: Connection; service
   // signing in isn't open until mine is registered with the service
   const wayNow = service?.ways.find((w) => w.index === c.wayIndex)
   const goTo = whereTo(c)
+  const writes = writesOf(c.way)
   const waiting = mine.filter((s) => !s.approved).length
   const connected = c.status === 'connected'
 
@@ -540,6 +541,12 @@ export function ConnectionCard({ c, service, sources }: { c: Connection; service
                 ? `You sign in on ${c.name}’s own page. mine keeps the access it gives encrypted on this computer, and only uses it with ${goTo.join(', ')}.`
                 : `What you paste is kept encrypted on this computer and only ever sent to ${goTo.join(', ')}. Agents never see it.`}
             </p>
+            {writes.length > 0 && (
+              <p className="mt-1.5 flex items-start gap-1.5 text-[0.75rem] leading-snug text-muted-foreground">
+                <PencilLine className="mt-px size-3.5 shrink-0" />
+                {`Agents can also change things in ${c.name} through it (${writes.join(', ')}). mine asks you before every change, and “allow all” never covers one. Syncs only read.`}
+              </p>
+            )}
             {otherWays.length > 0 && !connected && (
               <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem]">
                 <span className="text-muted-foreground">Or:</span>

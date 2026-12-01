@@ -12,6 +12,8 @@ import {
   pickDocs,
   slug,
   stepsLeft,
+  WRITE_VERBS,
+  writesOf,
   type ApiCall,
   type CommandCall,
   type CommandFormat,
@@ -27,6 +29,7 @@ import {
   type ToolCall,
   type Way,
   type WayInfo,
+  type WriteVerb,
 } from '@shared/connections'
 import type { PackedConnection, PackedSource } from '@shared/collections'
 import { APP_MIME, siteHosts, sitesWanted, uiResourceOf, visibilityOf, type AppSites, type AppSpec } from '@shared/mcp-apps'
@@ -37,7 +40,7 @@ import { loadScreens } from '../screens'
 import { emit } from '../events'
 import { homeOut, isHomePath, looksSecret, queryLooksSecret, tokensIn } from '../leaks'
 import { deleteSecrets, getSecret, setSecret } from '../secrets'
-import { apiGet, fill } from './api'
+import { apiGet, apiWrite, fill } from './api'
 import { fetchLogo, isLogo } from './logo'
 import { runCommand } from './command'
 import { McpClient, resultData, Unauthorized, type RemoteTool } from './mcp-client'
@@ -640,6 +643,12 @@ export function addCustom(input: Record<string, any>, screens = here()): Connect
   if (w.kind === 'api') {
     if (!w.base || !Array.isArray(w.hosts) || !w.hosts.length) throw new Error('An api way needs base and hosts (the only hosts the token may go to).')
     if (w.auth === 'oauth' && (!https(w.oauth?.authorize) || !https(w.oauth?.token))) throw new Error('oauth needs https authorize and token addresses.')
+    if (w.writes !== undefined) {
+      if (!Array.isArray(w.writes) || w.writes.some((v) => !(WRITE_VERBS as readonly string[]).includes(String(v).toUpperCase())))
+        throw new Error(`way.writes lists the verbs it may change things with: any of ${WRITE_VERBS.join(', ')}.`)
+      w.writes = writesOf({ ...w, writes: w.writes.map((v) => String(v).toUpperCase()) as WriteVerb[] })
+      if (!w.writes.length) delete w.writes
+    }
   }
   if (w.auth === 'fields' && typeof w.headers !== 'object') throw new Error('A fields way needs headers, e.g. { "Authorization": "Bearer {{token}}" }.')
   noTokensIn(w)
@@ -829,6 +838,7 @@ function checkTool(c: Connection, raw: unknown): ToolCall {
 function checkApi(c: Connection, raw: unknown): ApiCall {
   const r = record(raw)
   if (typeof r.path !== 'string') throw new Error(`${c.name} is a web API connection: call needs { path, query?, format? }.`)
+  if (r.method !== undefined && String(r.method).toUpperCase() !== 'GET') throw new Error('A source only reads, so its call is always a GET. Make a change with connection_call instead.')
   const query = r.query ? Object.fromEntries(Object.entries(record(r.query)).map(([k, v]) => [k, String(v)])) : undefined
   for (const [k, v] of Object.entries(query ?? {})) if (queryLooksSecret(k, v)) throw new Error(`call.query.${k} has what looks like a real token in it. Tokens go in the connection’s fields and headers, never in a source.`)
   const format = r.format === 'ics' || r.format === 'json' ? r.format : undefined
@@ -1182,7 +1192,8 @@ export function wireAppCalls(ask: Ask) {
 function reachedBy(w: Way) {
   if (w.kind === 'local') return 'programs on this computer: call { command, args, cwd?, format? }'
   if (w.kind === 'mcp') return `MCP tools at ${w.url}`
-  return `web API at ${w.base.includes('{{') ? '(the person’s address)' : w.base}`
+  const writes = writesOf(w)
+  return `web API at ${w.base.includes('{{') ? '(the person’s address)' : w.base}${writes.length ? `; can change things with ${writes.join(', ')} (the person OKs each)` : ''}`
 }
 
 /** What an agent sees: no secrets, no tokens, just what's there and what's left to do. */
@@ -1251,7 +1262,36 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
     }
     return callService(c, { tool, args: req.args ?? {} })
   }
-  return callService(c, { path: String(req.path ?? ''), query: req.query, format: req.format })
+  const method = String(req.method ?? 'GET').toUpperCase()
+  if (method === 'GET') {
+    if (req.body !== undefined) throw new Error('A GET has no body.')
+    return callService(c, { path: String(req.path ?? ''), query: req.query, format: req.format })
+  }
+  return agentWrite(c, method, req, ask)
+}
+
+/**
+ * A change through a web API connection: only a verb its way lists, and only
+ * after the person says yes to this exact call. "Allow all" never covers it.
+ */
+async function agentWrite(c: Connection, method: string, req: Record<string, any>, ask: Ask) {
+  const allowed = writesOf(c.way)
+  if (!(WRITE_VERBS as readonly string[]).includes(method)) throw new Error(`method is GET or one of ${WRITE_VERBS.join(', ')}.`)
+  if (!allowed.includes(method as WriteVerb))
+    throw new Error(allowed.length ? `${c.name} can only change things with ${allowed.join(', ')}.` : `${c.name} only reads: its connection doesn’t list any verbs that change things.`)
+  const path = String(req.path ?? '')
+  if (!path) throw new Error('Give the path to send it to.')
+  const query = req.query ? Object.fromEntries(Object.entries(record(req.query)).map(([k, v]) => [k, String(v)])) : undefined
+  const r = await ask(`${c.name}: ${method} ${path}`, req.body ?? {}, req.run ? String(req.run) : undefined, c.name)
+  if (!r.allow) throw new Error(r.message ?? 'The person said no.')
+  const once = (fresh: boolean) => apiWrite({ send: sender(c, fresh), method: method as WriteVerb, path, query, body: req.body })
+  try {
+    return await once(false)
+  } catch (err) {
+    // an expired sign-in gets one refresh; a change is never retried for anything else
+    if ((err as { status?: number }).status === 401 && c.way.auth === 'oauth' && tokensOf(c)?.refresh) return once(true)
+    throw err
+  }
 }
 
 async function agentTools(req: Record<string, any>) {
@@ -1276,8 +1316,10 @@ async function agentTools(req: Record<string, any>) {
     }
   const s = catalogue.find((x) => x.id === c.service)
   const index = c.wayIndex ?? -1
+  const writes = writesOf(c.way)
   return {
-    kind: 'web API (GET only)',
+    kind: writes.length ? `web API: reads with GET; changes with ${writes.join(', ')}, each one only after the person says yes` : 'web API (GET only)',
+    ...(writes.length ? { change: `connection_call { connection, method: "${writes[0]}", path, body } makes one change, after the person OKs it. Sources only read.` } : {}),
     base: c.way.base.includes('{{') ? fill(c.way.base, c.fields) : c.way.base,
     hosts: hostsOf(c),
     readyMadeSources: index >= 0 ? s?.sources?.[index] ?? [] : [],

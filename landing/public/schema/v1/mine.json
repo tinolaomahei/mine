@@ -108,6 +108,12 @@
       "type": "object",
       "additionalProperties": { "type": "string" }
     },
+    "writes": {
+      "description": "The verbs agents may also change things with through a web API. The app asks the person before every such call; syncs only ever read.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["POST", "PUT", "PATCH", "DELETE"] }
+    },
     "way": {
       "description": "How to reach the service.",
       "oneOf": [
@@ -132,6 +138,7 @@
             "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
             "headers": { "$ref": "#/$defs/headers" },
             "test": { "type": "object", "properties": { "path": { "type": "string" }, "account": { "type": "string" } } },
+            "writes": { "$ref": "#/$defs/writes" },
             "label": { "type": "string" }
           }
         },
@@ -155,6 +162,7 @@
               }
             },
             "test": { "type": "object", "properties": { "path": { "type": "string" }, "account": { "type": "string" } } },
+            "writes": { "$ref": "#/$defs/writes" },
             "label": { "type": "string" }
           }
         },

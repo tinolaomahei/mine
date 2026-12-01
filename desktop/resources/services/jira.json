@@ -48,7 +48,11 @@
       "test": {
         "path": "/rest/api/3/myself",
         "account": "displayName"
-      }
+      },
+      "writes": [
+        "POST",
+        "PUT"
+      ]
     }
   ],
   "steps": {

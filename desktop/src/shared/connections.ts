@@ -25,10 +25,16 @@ export type Field = {
   help?: string
 }
 
+/** The verbs a web API way may use to change something. Each such call asks the person first. */
+export const WRITE_VERBS = ['POST', 'PUT', 'PATCH', 'DELETE'] as const
+export type WriteVerb = (typeof WRITE_VERBS)[number]
+
 /**
  * How mine reaches a service, in the order it prefers them.
  * - mcp: the service's own remote MCP server.
- * - api: its web API, read with plain GET requests.
+ * - api: its web API, read with plain GET requests. writes lists the verbs an
+ *   agent may also use to change things, each call only after the person says yes.
+ *   Sources only ever read.
  * oauth means signing in through the browser; fields means the person pastes
  * what's needed (an API token, a secret calendar address).
  * Header values and the base address can use {{key}} for a field's value and
@@ -47,6 +53,7 @@ export type Way =
       headers: Record<string, string>
       /** A GET that proves it works, and the field of the answer that names the account. */
       test?: { path: string; account?: string }
+      writes?: WriteVerb[]
       label?: string
     }
   | {
@@ -56,6 +63,7 @@ export type Way =
       auth: 'oauth'
       oauth: { authorize: string; token: string; scopes: string[]; client: string; extra?: Record<string, string> }
       test?: { path: string; account?: string }
+      writes?: WriteVerb[]
       label?: string
     }
   | { kind: 'local'; auth: 'none'; label?: string }
@@ -69,7 +77,10 @@ const quoteArg = (a: string) => (a && !/[\s"'`$&|<>;(){}^%!]/.test(a) ? a : `"${
 
 export const commandLine = (c: { command: string; args: string[] }) => [c.command, ...c.args].map(quoteArg).join(' ')
 
-export const isCommandCall = (c: SourceDef['call']): c is CommandCall => 'command' in c
+/** The verbs a connection's way lets an agent change things with: none unless it's a web API that lists them. */
+export const writesOf = (w: Way): WriteVerb[] => (w.kind === 'api' && Array.isArray(w.writes) ? WRITE_VERBS.filter((v) => w.writes!.includes(v)) : [])
+
+export const isCommandCall =(c: SourceDef['call']): c is CommandCall => 'command' in c
 export const isToolCall = (c: SourceDef['call']): c is ToolCall => 'tool' in c
 
 /** One thing the person does to connect. mine adds sign-in, fields and the test itself. */

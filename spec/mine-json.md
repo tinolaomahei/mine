@@ -163,6 +163,8 @@ A `way` takes one of these shapes:
 | `api` | `oauth` | The same, signing in with `oauth.authorize`, `oauth.token`, `oauth.scopes` and a **public** `oauth.client` id. |
 | `local` | `none` | Programs already signed in on the person's computer, such as `gh`, `az` or `glab`. |
 
+An `api` way may also list `writes`: the verbs (`POST`, `PUT`, `PATCH`, `DELETE`) agents may use to change things through it, such as moving a Jira issue. The app asks the person before every such call, and "allow all" never covers one. Syncs only ever read. Without `writes`, the way only reads.
+
 Templates: `{{key}}` is a field's value and `{{base64:a:b}}` is `a:b` in base64, for Basic auth. A header value is a template, never a literal token.
 
 `steps` are extra things the person does to connect: `link` (somewhere to go), `confirm` (a box to tick) or `note`. The app adds sign-in, the fields and a test of its own.
