@@ -6,13 +6,15 @@ import { esc, type Env } from './util'
 
 const vaultName = (env: Env) => env.VAULT_NAME || 'Your mine vault'
 
+const back = (href: string, label = 'Back') => `<a class="back" href="${esc(href)}">${esc(label)}</a>`
+
 export function keyPage(env: Env, fresh: string) {
   return page(
     'Set the vault’s key',
     `<h1>One more step</h1>
-<p>${esc(vaultName(env))} needs a key to lock your secrets with. It keeps the key apart from everything else, so nobody can read your secrets from its storage alone.</p>
+<p class="lede">${esc(vaultName(env))} needs a key to lock your secrets with. It keeps the key apart from everything else, so nobody can read your secrets from its storage alone.</p>
 <p>Here’s a new key, made just now and not kept anywhere:</p>
-<p><code class="key">${esc(fresh)}</code></p>
+<code class="key">${esc(fresh)}</code>
 <ol>
 <li>Copy it, and keep a copy somewhere safe, like your password manager.</li>
 <li>In Cloudflare, open <b>Workers &amp; Pages</b>, then this Worker, then <b>Settings</b>, <b>Variables and Secrets</b>.</li>
@@ -28,7 +30,7 @@ export function setupPage(env: Env, next: string) {
   return page(
     'Set up your vault',
     `<h1>Set up ${esc(vaultName(env))}</h1>
-<p>This vault keeps the keys mine uses for your connections, so they never sit on your computer.</p>
+<p class="lede">This vault keeps the keys mine uses for your connections, so they never sit on your computer.</p>
 <p>First, make it yours. Paste the vault’s key (the <code>VAULT_KEY</code> you set when you deployed it), then make a passkey. Only you can sign in after this, with that passkey.</p>
 <label for="setup-key">The vault’s key</label>
 <input type="password" id="setup-key" autocomplete="off" spellcheck="false">
@@ -40,9 +42,7 @@ export function setupPage(env: Env, next: string) {
 export function signInPage(env: Env, next: string, lead = '') {
   return page(
     'Sign in',
-    `<h1>Sign in to ${esc(vaultName(env))}</h1>
-${lead}
-<p>Use your passkey.</p>
+    `${lead || `<h1>Sign in to ${esc(vaultName(env))}</h1><p class="lede">Your passkey is the only way in.</p>`}
 <p><button data-passkey="signin" data-next="${esc(next)}">Sign in with your passkey</button></p>
 <p id="msg" class="warn" role="alert"></p>`,
     { status: 401 },
@@ -50,7 +50,7 @@ ${lead}
 }
 
 export function message(title: string, body: string, status = 200) {
-  return page(title, `<h1>${esc(title)}</h1><p>${body}</p><p><a href="/">Back to the vault</a></p>`, { status })
+  return page(title, `<h1>${esc(title)}</h1><p class="lede">${body}</p><p><a href="/">Back to the vault</a></p>`, { status })
 }
 
 const STATUS_WORDS = { connected: 'Ready', todo: 'Needs its details', broken: 'Needs signing in again' } as const
@@ -72,47 +72,58 @@ function changes(cur: Def, next: Def) {
   return out
 }
 
+const initial = (name: string) => esc((name.trim()[0] ?? '?').toUpperCase())
+
 type DeviceRow = { id: string; name: string; created: number; last_used: number | null; revoked: number | null }
 
 export async function dashboard(env: Env, csrf: string) {
   const rows = (await env.DB.prepare('SELECT * FROM connections ORDER BY id').all<Row>()).results
   const devices = (await env.DB.prepare('SELECT id, name, created, last_used, revoked FROM devices ORDER BY created DESC').all<DeviceRow>()).results
   const pending = rows.filter((r) => r.pending)
-  let html = `<div class="row"><h1 class="grow">${esc(vaultName(env))}</h1>${form('/sign-out', csrf, '<button class="quiet">Sign out</button>')}</div>`
+  const live = devices.filter((d) => !d.revoked).length
+  let html = `<div class="hero"><h1>${esc(vaultName(env))}</h1><div class="stats"><span><b>${rows.length}</b>${rows.length === 1 ? 'connection' : 'connections'}</span><span><b>${live}</b>${live === 1 ? 'computer' : 'computers'}</span></div></div>
+<p class="lede">The keys mine uses for your connections live here, not on your computers.</p>`
 
   if (pending.length) {
-    html += `<h2>Changes waiting for you</h2><p class="soft">mine asked to change these. Until you say yes, they keep working the old way.</p>`
+    html += `<h2>Changes waiting for you <span class="count">${pending.length}</span></h2><p class="soft small">mine asked to change these. Until you say yes, they keep working the old way.</p><div class="stack">`
     for (const r of pending) {
       const cur = JSON.parse(r.def) as Def
       const next = JSON.parse(r.pending!) as Def
-      html += `<div class="card"><p><b>${esc(next.name)}</b></p><ul>${changes(cur, next)
+      html += `<div class="card pending"><div class="conn"><span class="mono" aria-hidden="true">${initial(next.name)}</span><div class="grow"><div class="name">${esc(next.name)}</div><ul>${changes(cur, next)
         .map((c) => `<li>${c}</li>`)
-        .join('')}</ul><div class="row">${form(`/owner/connections/${r.id}/approve`, csrf, '<button>Allow the change</button>')}${form(`/owner/connections/${r.id}/reject`, csrf, '<button class="quiet">Keep it as it was</button>')}</div></div>`
+        .join('')}</ul></div></div><div class="row actions">${form(`/owner/connections/${r.id}/approve`, csrf, '<button class="sm">Allow the change</button>')}${form(`/owner/connections/${r.id}/reject`, csrf, '<button class="quiet sm">Keep it as it was</button>')}</div></div>`
     }
+    html += `</div>`
   }
 
-  html += `<h2>Connections</h2>`
-  if (!rows.length) html += `<p class="soft">None yet. They appear here when you connect something in mine.</p>`
+  html += `<h2>Connections <span class="count">${rows.length}</span></h2>`
+  if (!rows.length) html += `<div class="empty">None yet. They appear here when you connect something in mine.</div>`
+  else html += `<div class="stack">`
   for (const r of rows) {
     const d = JSON.parse(r.def) as Def
     const s = await statusOf(env, r)
-    html += `<div class="card"><div class="row"><b class="grow">${esc(d.name)}</b><span class="soft small">${STATUS_WORDS[s.status]}</span></div>
-<p class="small soft">Its secrets only go to ${hostsList(d)}${r.read_only ? '. Read only.' : '.'}</p>
-<div class="row"><a class="button" href="/connections/${r.id}/connect">${d.auth === 'oauth' ? 'Sign in' : 'Add its details'}</a>
-${form(`/owner/connections/${r.id}/read-only`, csrf, `<input type="hidden" name="on" value="${r.read_only ? '0' : '1'}"><button class="quiet">${r.read_only ? 'Let it change things' : 'Make it read only'}</button>`)}
-${form(`/owner/connections/${r.id}/forget`, csrf, '<button class="quiet">Forget it</button>')}</div></div>`
+    html += `<div class="card"><div class="conn"><span class="mono" aria-hidden="true">${initial(d.name)}</span><div class="grow"><div class="name">${esc(d.name)}${r.read_only ? '<span class="tag">Read only</span>' : ''}</div>
+<p class="sub">Its secrets only go to ${hostsList(d)}</p></div><span class="pill ${s.status}">${STATUS_WORDS[s.status]}</span></div>
+<div class="row actions"><a class="button sm${s.status === 'connected' ? ' quiet' : ''}" href="/connections/${r.id}/connect">${d.auth === 'oauth' ? 'Sign in' : 'Add its details'}</a>
+${form(`/owner/connections/${r.id}/read-only`, csrf, `<input type="hidden" name="on" value="${r.read_only ? '0' : '1'}"><button class="quiet sm">${r.read_only ? 'Let it change things' : 'Make it read only'}</button>`)}<span class="sp"></span>
+${form(`/owner/connections/${r.id}/forget`, csrf, '<button class="danger sm">Forget it</button>')}</div></div>`
   }
+  if (rows.length) html += `</div>`
 
-  html += `<h2>Computers</h2>`
-  if (!devices.length) html += `<p class="soft">No computers yet. Pair one from mine’s Settings.</p>`
-  for (const d of devices) {
-    html += `<div class="card row"><div class="grow"><b>${esc(d.name)}</b><br><span class="small soft">Paired ${when(d.created)}${d.last_used ? `, last used ${when(d.last_used)}` : ''}</span></div>${
-      d.revoked ? '<span class="soft small">Removed</span>' : form(`/owner/devices/${d.id}/revoke`, csrf, '<button class="quiet">Remove</button>')
-    }</div>`
-  }
+  html += `<h2>Computers <span class="count">${live}</span></h2>`
+  if (!devices.length) html += `<div class="empty">No computers yet. Pair one from mine’s Settings.</div>`
+  else
+    html += `<div class="list">${devices
+      .map(
+        (d) =>
+          `<div class="item${d.revoked ? ' removed' : ''}"><span class="device-icon" aria-hidden="true"></span><div class="grow"><div class="name">${esc(d.name)}</div><span class="small soft">Paired ${when(d.created)}${d.last_used ? `, last used ${when(d.last_used)}` : ''}</span></div>${
+            d.revoked ? '<span class="pill">Removed</span>' : form(`/owner/devices/${d.id}/revoke`, csrf, '<button class="danger sm">Remove</button>')
+          }</div>`,
+      )
+      .join('')}</div>`
 
-  html += `<h2>More</h2><ul class="plain"><li><a href="/log">What’s been sent</a></li><li><a href="#" data-passkey="add" data-csrf="${esc(csrf)}" data-next="/">Add another passkey</a></li></ul><p id="msg" class="warn" role="alert"></p>`
-  return page(vaultName(env), html)
+  html += `<h2>More</h2><div class="list"><a class="item" href="/log">What’s been sent</a><a class="item" href="#" data-passkey="add" data-csrf="${esc(csrf)}" data-next="/">Add another passkey</a></div><p id="msg" class="warn" role="alert"></p>`
+  return page(vaultName(env), html, { layout: 'wide', actions: form('/sign-out', csrf, '<button class="quiet sm">Sign out</button>') })
 }
 
 export async function logPage(env: Env) {
@@ -126,25 +137,33 @@ export async function logPage(env: Env) {
       device: string | null
     }>()
   ).results
+  const kind = (s: number) => (s >= 200 && s < 400 ? 'ok' : s >= 400 ? 'bad' : '')
   const body = rows.length
-    ? `<table><tr><th>When</th><th>Computer</th><th>Connection</th><th>Request</th><th>Answer</th></tr>${rows
-        .map((r) => `<tr><td>${when(r.at)}</td><td>${esc(r.device ?? 'removed')}</td><td>${esc(r.connection)}</td><td>${esc(r.method)} ${esc(r.host)}</td><td>${r.status}</td></tr>`)
-        .join('')}</table>`
-    : '<p class="soft">Nothing yet.</p>'
-  return page('What’s been sent', `<p><a href="/">Back</a></p><h1>What’s been sent</h1><p class="soft">Every request a computer made through the vault, newest first. Just where it went and what came back, never what was in it.</p>${body}`)
+    ? `<div class="table"><table><thead><tr><th>When</th><th>Computer</th><th>Connection</th><th>Request</th><th>Answer</th></tr></thead><tbody>${rows
+        .map(
+          (r) =>
+            `<tr><td class="t">${when(r.at)}</td><td>${esc(r.device ?? 'removed')}</td><td>${esc(r.connection)}</td><td><span class="verb">${esc(r.method)}</span>${esc(r.host)}</td><td><span class="pill ${kind(r.status)}">${r.status}</span></td></tr>`,
+        )
+        .join('')}</tbody></table></div>`
+    : '<div class="empty">Nothing yet.</div>'
+  return page(
+    'What’s been sent',
+    `<div class="spacer"></div>${back('/')}<h1>What’s been sent</h1><p class="lede">Every request a computer made through the vault, newest first. Just where it went and what came back, never what was in it.</p><h2>Latest <span class="count">${rows.length}</span></h2>${body}`,
+    { layout: 'wide' },
+  )
 }
 
 export function pairPage(env: Env, code: string, name: string, csrf: string | null, here: string) {
   const short = code.slice(0, 6)
   const top = `<h1>Pair a computer</h1>
-<p><b>${esc(name)}</b> wants to use ${esc(vaultName(env))}.</p>
+<p class="lede"><b>${esc(name)}</b> wants to use ${esc(vaultName(env))}.</p>
 <p>mine shows these letters. Only say yes if they match exactly:</p>
-<p><code class="big">${esc(short)}</code></p>`
+<code class="big">${esc(short)}</code>`
   if (!csrf) return signInPage(env, here, top)
   return page(
     'Pair a computer',
     `${top}
-<p class="soft">Once paired, this computer can use your connections through the vault. It can’t see your secrets, and you can remove it here any time.</p>
+<p class="soft small">Once paired, this computer can use your connections through the vault. It can’t see your secrets, and you can remove it here any time.</p>
 <div class="row">${form('/pair/approve', csrf, `<input type="hidden" name="code" value="${esc(code)}"><button>They match. Pair it</button>`)}${form(
       '/pair/deny',
       csrf,
@@ -158,8 +177,8 @@ export async function connectPage(env: Env, r: Row, csrf: string, held: Set<stri
   const s = await statusOf(env, r)
   const pinned = new Set(pinnedKeys(d))
   const needs = d.fields.filter((f) => f.secret || pinned.has(f.key))
-  let html = `<p><a href="/">Back</a></p><h1>${esc(d.name)}</h1>${note}
-<p>Its secrets only ever go to ${hostsList(d)}, over https.</p>`
+  let html = `${back('/')}<div class="conn"><span class="mono" aria-hidden="true">${initial(d.name)}</span><div class="grow"><h1>${esc(d.name)}</h1></div><span class="pill ${s.status}">${STATUS_WORDS[s.status]}</span></div>${note}
+<p class="sub">Its secrets only ever go to ${hostsList(d)}, over https.</p>`
   if (r.pending) html += `<p class="warn">mine asked to change how this connection works. <a href="/">Have a look</a> before you add anything.</p>`
   if (s.status === 'connected') html += `<p class="soft">It’s ready. You can close this tab and go back to mine${needs.length ? ', or change its details below' : ''}.</p>`
 
@@ -187,9 +206,10 @@ export async function connectPage(env: Env, r: Row, csrf: string, held: Set<stri
 export function clientPage(d: Def, id: string, csrf: string, signIn: string, redirect: string, why: string) {
   return page(
     d.name,
-    `<p><a href="/connections/${esc(id)}/connect">Back</a></p><h1>${esc(d.name)} needs one more thing</h1>
-<p>${esc(why)} Register an app with it (it may call this an OAuth app or client), and give it this address to send you back to:</p>
-<p><code>${esc(redirect)}</code></p>
+    `${back(`/connections/${id}/connect`)}<h1>${esc(d.name)} needs one more thing</h1>
+<p class="lede">${esc(why)}</p>
+<p>Register an app with it (it may call this an OAuth app or client), and give it this address to send you back to:</p>
+<code class="key">${esc(redirect)}</code>
 <p>Then paste what it gives you here. The vault keeps them locked like your other secrets.</p>
 ${form(
   `/connections/${id}/connect/client`,

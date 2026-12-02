@@ -5,6 +5,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
+  // mine's fonts, so the vault's pages look like mine. Served before the Worker runs.
+  "assets": { "directory": "./public" },
   "vars": {
     // What mine calls this vault.
     "VAULT_NAME": "mine vault"
