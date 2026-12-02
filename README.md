@@ -23,6 +23,7 @@ Every feature in the app is also a command, so anything you can click you can al
 | --- | --- |
 | [`desktop/`](desktop) | The app: Electron, React and TypeScript. Its [README](desktop/README.md) explains how it all fits together. |
 | [`landing/`](landing) | The landing page: Vite and React. |
+| [`vault/`](vault) | A vault for your secrets, deployable to Cloudflare in one click. Its [README](vault/README.md) explains it. |
 
 ## Downloading it
 

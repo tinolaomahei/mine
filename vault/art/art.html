@@ -1,0 +1,145 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The vault's README artwork. render.sh turns each #name into a PNG in ../assets. -->
+<style>
+  @font-face { font-family: "Familjen Grotesk"; src: url(../public/fonts/familjen-grotesk.woff2) format("woff2"); font-weight: 400 700; }
+  @font-face { font-family: "Newsreader"; src: url(../public/fonts/newsreader.woff2) format("woff2"); font-weight: 200 800; }
+  @font-face { font-family: "Martian Mono"; src: url(../public/fonts/martian-mono.woff2) format("woff2"); font-weight: 100 800; }
+  :root {
+    --plum: oklch(19% 0.045 330);
+    --plum-2: oklch(23% 0.05 330);
+    --plum-3: oklch(27% 0.055 330);
+    --line: oklch(36% 0.06 332);
+    --ring: oklch(48% 0.09 335);
+    --paper: oklch(96% 0.014 350);
+    --paper-muted: oklch(80% 0.04 345);
+    --paper-faint: oklch(66% 0.05 340);
+    --gum: oklch(81% 0.14 352);
+    --ok: oklch(76% 0.14 150);
+  }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  .art { display: none; position: absolute; inset: 0; overflow: hidden; border-radius: 28px; /* 2.2% of 1280, like .github/banner.png */ }
+  .bg { background: radial-gradient(120% 120% at 80% 50%, var(--plum-2), var(--plum) 60%); }
+  .word { font-family: "Familjen Grotesk"; font-weight: 700; color: var(--paper); letter-spacing: -0.045em; line-height: 0.8; }
+  .word i { font-style: normal; color: var(--gum); }
+  .lede { font-family: "Newsreader"; font-weight: 400; color: var(--paper); letter-spacing: -0.01em; line-height: 1.18; }
+  .mono { font-family: "Martian Mono"; font-weight: 400; color: var(--paper-muted); letter-spacing: 0.02em; }
+  .mono b { color: var(--gum); font-weight: 400; }
+  .ui { font-family: "Familjen Grotesk"; color: var(--paper); }
+
+  /* ── how it works ─────────────────────────────────────────── */
+  #how .head { position: absolute; left: 64px; top: 52px; }
+  #how .head .mono { font-size: 13px; text-transform: uppercase; letter-spacing: .14em; color: var(--paper-faint); }
+  #how .head .lede { font-size: 34px; margin-top: 12px; }
+  .flow { position: absolute; left: 64px; right: 64px; top: 196px; display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 72px; align-items: center; }
+  .node { position: relative; border: 1.5px solid var(--line); border-radius: 22px; padding: 26px 26px 24px; background: oklch(21% 0.048 330 / .85); }
+  .node.vault { border-color: var(--gum); background: var(--plum-3); box-shadow: 0 0 0 8px oklch(81% 0.14 352 / .07), 0 30px 80px -30px oklch(81% 0.14 352 / .35); padding-top: 30px; }
+  .node .kicker { font-family: "Martian Mono"; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--paper-faint); }
+  .node .title { font-family: "Familjen Grotesk"; font-weight: 650; font-size: 27px; color: var(--paper); letter-spacing: -0.02em; margin-top: 8px; display: flex; align-items: center; gap: 12px; }
+  .node .note { font-family: "Newsreader"; font-size: 17px; color: var(--paper-muted); margin-top: 6px; line-height: 1.3; }
+  .chip { display: block; margin-top: 18px; font-family: "Martian Mono"; font-size: 12.5px; color: var(--paper); background: oklch(15% 0.035 330); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; white-space: nowrap; }
+  .chip .k { color: var(--paper-faint); }
+  .chip .ph { color: var(--gum); }
+  .chip .sec { color: var(--ok); }
+  .steps { list-style: none; padding: 0; margin-top: 18px; display: grid; gap: 10px; }
+  .steps li { font-family: "Familjen Grotesk"; font-size: 17px; color: var(--paper); display: flex; gap: 12px; align-items: center; }
+  .steps li::before { content: attr(data-n); flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-family: "Martian Mono"; font-size: 11px; color: var(--plum); background: var(--gum); }
+  .mark-m { display: inline-flex; align-items: baseline; font-weight: 700; font-size: 30px; letter-spacing: -0.04em; line-height: 1; }
+  .mark-m::after { content: ""; width: .22em; height: .22em; margin-left: .04em; border-radius: 50%; background: var(--gum); }
+  .svc { display: grid; gap: 8px; margin-top: 18px; }
+  .svc span { font-family: "Martian Mono"; font-size: 12.5px; color: var(--paper-muted); border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px; }
+  .arrow { position: absolute; top: 50%; width: 72px; height: 2px; background: var(--gum); }
+  .arrow::after { content: ""; position: absolute; right: -2px; top: -5px; border: 6px solid transparent; border-left: 9px solid var(--gum); border-right: 0; }
+  .arrow.back { top: calc(50% + 26px); background: var(--ring); transform: scaleX(-1); }
+  .arrow.back::after { border-left-color: var(--ring); }
+  .node > .arrow { right: -73.5px; }
+  .vault-mark { position: absolute; right: 22px; top: -34px; width: 68px; height: 68px; }
+  .promises { position: absolute; left: 64px; right: 64px; bottom: 48px; display: flex; gap: 28px; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 24px; }
+  .promises .mono { font-size: 13px; }
+  .promises .mono b { margin-right: 10px; }
+</style>
+</head>
+<body>
+
+<!-- README banner: "vault." beside the mark, a keyhole inside mine's rings -->
+<section class="art bg" id="banner">
+  <svg class="rings" id="rings" style="position:absolute;inset:0" width="1280" height="440" viewBox="0 0 1280 440"></svg>
+  <div style="position:absolute; left:84px; top:50%; transform:translateY(-50%);">
+    <div class="mono" style="font-size:15px; letter-spacing:.16em; text-transform:uppercase; color:var(--paper-faint); margin-bottom:26px;">mine<b style="margin:0 .6em">•</b>for your secrets</div>
+    <div class="word" style="font-size:168px;">vault<i>.</i></div>
+    <div class="lede" style="font-size:30px; margin-top:30px; max-width:640px;">Keeps the keys to your tools off your computer, where your agents can’t reach them.</div>
+    <div class="mono" style="font-size:13.5px; margin-top:26px;">secrets go in, never out <b>•</b> one click on cloudflare <b>•</b> yours alone</div>
+  </div>
+</section>
+
+<!-- How it works -->
+<section class="art bg" id="how">
+  <div class="head">
+    <div class="mono">how the vault works</div>
+    <div class="lede">Your agent uses your tools. It never holds the keys.</div>
+  </div>
+  <div class="flow">
+    <div class="node">
+      <div class="kicker">your computer</div>
+      <div class="title"><span class="mark-m">m</span> mine and your agent</div>
+      <div class="note">Ask for your GitHub issues. mine sends the request with a blank where the token goes.</div>
+      <span class="chip"><span class="k">Authorization:</span> Bearer <span class="ph">{{token}}</span></span>
+      <div class="arrow"></div><div class="arrow back"></div>
+    </div>
+    <div class="node vault">
+      <svg class="vault-mark" viewBox="0 0 100 100">
+        <circle cx="50" cy="50" r="48" fill="oklch(23% 0.05 330)" stroke="oklch(48% 0.09 335)" stroke-width="2"/>
+        <circle cx="50" cy="50" r="33" fill="none" stroke="oklch(81% 0.14 352)" stroke-width="6"/>
+        <circle cx="50" cy="44" r="9" fill="oklch(81% 0.14 352)"/>
+        <path d="M45 48 L41 66 L59 66 L55 48 Z" fill="oklch(81% 0.14 352)"/>
+      </svg>
+      <div class="kicker">on cloudflare, yours</div>
+      <div class="title">Your vault</div>
+      <ul class="steps">
+        <li data-n="1">Checks the computer is one you paired</li>
+        <li data-n="2">Only sends to hosts you allowed</li>
+        <li data-n="3">Fills in the secret and sends it on</li>
+        <li data-n="4">Logs where it went, never what</li>
+      </ul>
+      <div class="arrow"></div><div class="arrow back"></div>
+    </div>
+    <div class="node">
+      <div class="kicker">the service</div>
+      <div class="title">GitHub, Linear, Jira…</div>
+      <div class="note">Gets a normal signed-in request, and answers.</div>
+      <span class="chip"><span class="k">Authorization:</span> Bearer <span class="sec">ghp_8f2c••••••</span></span>
+      <div class="svc"><span>api.github.com</span></div>
+    </div>
+  </div>
+  <div class="promises">
+    <div class="mono"><b>•</b>Secrets go in, never out</div>
+    <div class="mono"><b>•</b>Only you change the rules, with your passkey</div>
+    <div class="mono"><b>•</b>Remove a computer any time</div>
+  </div>
+</section>
+
+<script>
+  const which = location.hash.slice(1)
+  document.getElementById(which).style.display = 'block'
+  if (which === 'banner') {
+    // growth rings around a keyhole, like the root README's banner
+    const W = 1280, H = 440, cx = W * 0.8, cy = H * 0.5, r0 = H * 0.13
+    let out = ''
+    for (let i = 1; i <= 16; i++) {
+      const r = r0 * 1.45 + i * H * 0.075
+      const o = Math.max(0.12, 0.85 - i * 0.05)
+      out += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="oklch(48% 0.09 335)" stroke-width="1.4" opacity="${o}"/>`
+    }
+    const g = 'oklch(81% 0.14 352)'
+    out += `<circle cx="${cx}" cy="${cy}" r="${r0}" fill="none" stroke="${g}" stroke-width="${H * 0.018}"/>`
+    const k = r0 * 0.42
+    out += `<circle cx="${cx}" cy="${cy - k * 0.35}" r="${k * 0.62}" fill="${g}"/>`
+    out += `<path d="M${cx - k * 0.3} ${cy - k * 0.1} L${cx - k * 0.52} ${cy + k * 1.05} L${cx + k * 0.52} ${cy + k * 1.05} L${cx + k * 0.3} ${cy - k * 0.1} Z" fill="${g}"/>`
+    document.getElementById('rings').innerHTML = out
+  }
+</script>
+</body>
+</html>
