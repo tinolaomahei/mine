@@ -329,6 +329,22 @@ input {
   margin: 0 auto;
 }
 
+/* the voice landscape runs edge to edge behind everything in the hero */
+.hero {
+  position: relative;
+  isolation: isolate;
+}
+
+.hero-backdrop {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: calc(50% - 50vw);
+  width: 100vw;
+  height: 100%;
+  pointer-events: none;
+}
+
 .hero-title {
   font-family: var(--font-display);
   font-weight: 700;
@@ -401,6 +417,7 @@ input {
 }
 
 .stage-rings {
+  display: block;
   width: 100%;
   aspect-ratio: 1;
   overflow: visible;

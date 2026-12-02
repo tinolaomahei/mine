@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Rings } from '../lib/rings'
 import { prefersReducedMotion } from '../lib/useInView'
+import { VoiceLandscape } from '../lib/voiceLandscape'
 import { DownloadButton } from './Download'
 
 const SCRIPT =
@@ -31,6 +31,7 @@ export function Hero() {
   useEffect(() => () => window.clearInterval(timer.current), [])
 
   function start() {
+    pressed.current = true
     window.clearInterval(timer.current)
     if (prefersReducedMotion()) {
       setCount(words.length)
@@ -50,7 +51,19 @@ export function Hero() {
     }, 115)
   }
 
+  // press the mic for them a second after the page loads, unless they already have
+  const startRef = useRef(start)
+  startRef.current = start
+  const pressed = useRef(false)
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (!pressed.current) startRef.current()
+    }, 1000)
+    return () => window.clearTimeout(t)
+  }, [])
+
   function stop() {
+    pressed.current = true
     window.clearInterval(timer.current)
     setCount(words.length)
     setPhase('done')
@@ -60,6 +73,7 @@ export function Hero() {
 
   return (
     <header className="hero" id="top">
+      <VoiceLandscape className="hero-backdrop" learned={detected.length} listening={phase === 'listening'} />
       <div className="hero-copy">
         <h1 className="hero-title">
           Start with
@@ -82,18 +96,8 @@ export function Hero() {
       </div>
 
       <div className={`stage is-${phase}`}>
-        <svg className="stage-rings" viewBox="0 0 400 400" aria-hidden="true">
-          <Rings
-            cx={200}
-            cy={200}
-            from={78}
-            step={19}
-            count={7}
-            seed={11}
-            wobble={0.04}
-            ringClass={(i) => (i < detected.length ? 'ring is-learned' : 'ring')}
-          />
-        </svg>
+        {/* holds the mic's square; the landscape behind the hero is the art */}
+        <div className="stage-rings" aria-hidden="true" />
 
         <button
           type="button"
