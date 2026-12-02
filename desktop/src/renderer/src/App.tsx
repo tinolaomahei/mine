@@ -633,6 +633,28 @@ export default function App() {
     return false
   }
 
+  /**
+   * A conversation from another folder, now on a screen with a folder of its
+   * own: ask once whether it moves there. It keeps its folder unless they say so.
+   */
+  const askedToMove = useRef(new Set<string>())
+  const offerScreenFolder = async (c: { id: string; workdir?: string; said: boolean }) => {
+    const s = screens.find((x) => x.id === hereRef.current)
+    if (!s?.folder || !c.said || !c.workdir || c.workdir.startsWith('ssh://') || sameFolder(s.folder, c.workdir)) return
+    const key = `${c.id} ${s.id}`
+    if (askedToMove.current.has(key)) return
+    askedToMove.current.add(key)
+    const yes = await sure({
+      title: `Move this conversation to ${s.name}’s folder?`,
+      body: `It works in ${c.workdir}. ${s.name} works in ${s.folder}. If it moves, its agent carries on there from your next message.`,
+      yes: 'Move it',
+      no: 'Keep its folder',
+    })
+    if (yes && convoIdRef.current === c.id && hereRef.current === s.id) await applyScreen({ name: s.name, folder: s.folder })
+  }
+  const convoIdRef = useRef(convo.id)
+  convoIdRef.current = convo.id
+
   const appliedFor = useRef<string | null>(null)
   useEffect(() => {
     if (stage?.kind !== 'screen' || !settings || !look || !themesReady.current || appliedFor.current === stage.id) return
@@ -644,6 +666,8 @@ export default function App() {
       // a conversation picked up again carries on in its own folder
       const resumed = switched && (await conversationFor(s))
       await applyScreen(resumed ? { ...s, folder: undefined } : s)
+      // still the one on screen when it was already this screen's
+      if (resumed && convoIdRef.current === convo.id) void offerScreenFolder({ id: convo.id, workdir: convo.workdir, said: convo.turns.length > 0 })
     })()
   }, [stage, settings, look, themes, screens])
 
@@ -982,6 +1006,7 @@ export default function App() {
     if (to) {
       await follow(to)
       setSetup((s) => (s === 'edit' ? null : s))
+      void offerScreenFolder({ id, workdir: to.workdir, said: convo.live.some((c) => c.id === id && !c.empty) })
       return true
     }
     const got = await window.mine.conversations.get(id)
@@ -994,6 +1019,7 @@ export default function App() {
     convo.open(record, { workdirExists, agent: agent && { id: agent.id, name: agent.name } })
     await follow({ workdir: workdirExists ? record.workdir : undefined, harness: agent?.id })
     setSetup((s) => (s === 'edit' ? null : s))
+    if (workdirExists) void offerScreenFolder({ id, workdir: record.workdir, said: record.turns.length > 0 })
     if (!workdirExists && record.workdir) say(`Its folder is gone, so this carries on in ${settings.workdir}.`)
     else if (record.harness && !agent) say(`${record.harness} isn’t installed, so ${harness?.name} picks this up.`)
     return true

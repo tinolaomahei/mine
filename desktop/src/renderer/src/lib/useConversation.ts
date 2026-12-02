@@ -806,6 +806,8 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     retry,
     /** This conversation runs on another computer. */
     remote: c?.workdir?.startsWith('ssh://') ?? false,
+    /** The folder this conversation works in. */
+    workdir: c?.workdir,
     alone: current?.kind === 'agent' && !!current.alone,
     reset,
     open,
