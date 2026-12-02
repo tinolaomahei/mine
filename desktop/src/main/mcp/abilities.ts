@@ -3,7 +3,7 @@
 // writes files; the running app picks them up, and asks the person to approve
 // anything new before it runs.
 
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { dirname, join, resolve, sep } from 'node:path'
 import { compileFunction } from 'node:vm'
@@ -83,7 +83,7 @@ export const ABILITY_TOOLS = [
   },
   {
     name: 'save_widget',
-    description: `Create or replace a mine widget.\n\n${WIDGET_GUIDE}\n\nAfter saving, show it with show_widget; mine asks the person to approve it first.`,
+    description: `Create or replace a mine widget.\n\n${WIDGET_GUIDE}\n\nA new widget goes straight onto the person's screen, waiting for their OK; replacing one leaves it where it is.`,
     inputSchema: obj(
       {
         name: { type: 'string', description: 'lowercase-with-dashes; the folder name' },
@@ -225,7 +225,7 @@ You never see what the person types into a secret field, and you can't fill one 
 
 Try the tool with connection_call first to see its result. mock is { toolResult }: a realistic, made-up result in the tool's own shape ({ content: [...], structuredContent?: {...} }) that the marketplace preview shows instead of calling the tool. Never the person's real data.
 
-The person must approve it before it shows (and again after any change). Then show it with show_widget, or put it on their screen with run_command add-widget.`,
+A new one goes straight onto the person's screen. They must approve it before it shows (and again after any change). show_widget shows it in the conversation too.`,
     inputSchema: obj(
       {
         connection: str,
@@ -383,6 +383,7 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       const bad = data.find((c: string) => !COLLECTION.test(c))
       if (bad) return { text: `"${bad}" isn't a collection name. Use lowercase letters, digits, - and _.`, isError: true }
       const dir = join(DIR, 'widgets', n)
+      const isNew = !existsSync(dir)
       const meta = { title: input.title, description: input.description, examples: input.examples ?? [], data, size: input.size, minSize: input.minSize }
       writeAtomic(join(dir, 'widget.json'), JSON.stringify(meta, null, 2))
       writeAtomic(join(dir, 'index.html'), String(input.html ?? ''))
@@ -393,7 +394,13 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
         writeAtomic(file, String(text))
       }
       await app('reloadWidgets').catch(() => null)
-      return { text: `Saved widget ${n}. Show it with show_widget; mine will ask the person to approve it first (and again after any change).` }
+      // a new widget goes straight onto the person's screen, where it waits for their OK
+      const placed = isNew && (await app('place', { name: n }).then(() => true, () => false))
+      return {
+        text: placed
+          ? `Saved widget ${n} and put it on the person’s screen, where it waits for their OK (and again after any change). Don’t add it again; show_widget also shows it in the conversation.`
+          : `Saved widget ${n}. mine will ask the person to approve it (and again after any change). Show it with show_widget.`,
+      }
     }
     case 'remove_widget': {
       const n = String(input.name ?? '')
@@ -444,13 +451,18 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       return { text: await app<string>('connectionCall', { ...rest, ...(verb !== undefined ? { verb } : {}), run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000) }
     }
     case 'save_app_widget': {
+      const had = new Set((await app<WidgetInfo[]>('widgets').catch(() => [])).filter((w) => w.source === 'yours').map((w) => w.name))
       const r = await app<{ name: string; title: string; resource: string; wants: string[]; error?: string }>('saveAppWidget', input, 60_000)
       if (r.error) return { text: `Saved ${r.name}, but it doesn’t load: ${r.error}`, isError: true }
+      // a new one goes straight onto the person's screen, where it waits for their OK
+      const placed = !had.has(r.name) && (await app('place', { name: r.name }).then(() => true, () => false))
       const blocked = r.wants.length
         ? ` Its page loads from ${r.wants.join(', ')}. It may reach those sites and no others, and the approval card tells the person so.`
         : ''
       return {
-        text: `Saved ${r.title} as widget ${r.name}, from ${r.resource}. mine is asking the person to approve it; it won’t show until they do. Then show it with show_widget or add it to their screen.${blocked}`,
+        text: placed
+          ? `Saved ${r.title} as widget ${r.name}, from ${r.resource}, and put it on the person’s screen, where it waits for their OK. Don’t add it again; show_widget also shows it in the conversation.${blocked}`
+          : `Saved ${r.title} as widget ${r.name}, from ${r.resource}. mine is asking the person to approve it; it won’t show until they do. Then show it with show_widget.${blocked}`,
       }
     }
     case 'save_source': {

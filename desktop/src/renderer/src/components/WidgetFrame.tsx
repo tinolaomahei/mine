@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LayoutDashboard, RotateCw, Wrench } from 'lucide-react'
+import { Eye, EyeOff, LayoutDashboard, RotateCw, Wrench } from 'lucide-react'
 import type { WidgetMock, WidgetPlace } from '@shared/widgets'
 import { useAbilities } from '@/lib/abilities'
 import { useMcpAppHost } from '@/lib/mcpAppHost'
@@ -42,7 +42,7 @@ export function WidgetFrame({
   onNote?: (text: string) => void
   className?: string
 }) {
-  const { widgets, run, ask, addToScreen, screen, widgetError, fixWidget } = useAbilities()
+  const { widgets, run, ask, addToScreen, screen, widgetError, fixWidget, chatHidden, hideInChat } = useAbilities()
   // older conversations refer to the person's widgets by folder name
   const w = widgets.find((x) => x.id === id) ?? widgets.find((x) => x.name === id && x.source === 'yours')
   const ref = useRef<HTMLIFrameElement>(null)
@@ -214,9 +214,33 @@ export function WidgetFrame({
       </div>
     )
 
+  // folded away: just its name, and a way to open it out again
+  if (chatHidden.has(w.id))
+    return (
+      <button
+        type="button"
+        onClick={() => hideInChat(w.id, false)}
+        aria-label={`Show ${w.title}`}
+        title={`Show ${w.title}`}
+        className={cn('inline-flex items-center gap-1.5 rounded-full border border-rule bg-surface px-3 py-1 font-sans text-[12px] text-neutral hover:bg-paper-2 hover:text-ink', className)}
+      >
+        <Eye className="size-3.5" aria-hidden="true" />
+        {w.title}
+      </button>
+    )
+
   return (
     <figure className={cn('group/widget relative overflow-hidden rounded-xl border border-rule bg-surface', className)} aria-label={w.title}>
       <div className="absolute top-1.5 right-1.5 z-10 flex gap-0.5 rounded-full bg-surface opacity-0 transition-opacity group-hover/widget:opacity-100 focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={() => hideInChat(w.id, true)}
+          aria-label={`Hide ${w.title}`}
+          title="Hide"
+          className="grid size-7 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+        >
+          <EyeOff className="size-3.5" />
+        </button>
         <button
           type="button"
           onClick={() => addToScreen(w.id, props)}

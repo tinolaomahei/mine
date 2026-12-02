@@ -477,11 +477,29 @@ export default function App() {
   const targetScreen = () => currentScreen ?? screens.find((s) => s.id === lastScreen.current) ?? screens[0] ?? null
   const widgetById = (id: string) => widgets.find((w) => w.id === id) ?? widgets.find((w) => w.name === id && w.source === 'yours')
 
-  /** Put a widget on a screen (a new one if there are none). */
-  const addToScreen = (widget: string, screen?: string | null, props?: Record<string, unknown>) => {
+  /** Widgets the person folded away in the conversation; every showing of one folds together. */
+  const [chatHidden, setChatHidden] = useState<ReadonlySet<string>>(() => new Set())
+  const hideInChat = useCallback(
+    (id: string, hidden: boolean) =>
+      setChatHidden((s) => {
+        if (s.has(id) === hidden) return s
+        const next = new Set(s)
+        if (hidden) next.add(id)
+        else next.delete(id)
+        return next
+      }),
+    [],
+  )
+
+  /**
+   * Put a widget on a screen (a new one if there are none). Unapproved only
+   * when an agent just made it: it shows its approval card there, and nothing
+   * of it runs until the person clicks Approve.
+   */
+  const addToScreen = (widget: string, screen?: string | null, props?: Record<string, unknown>, unapproved = false) => {
     const w = widgetById(widget)
     if (!w) throw new Error('There’s no widget like that.')
-    if (!w.approved) throw new Error(`${w.title} needs your OK first.`)
+    if (!w.approved && !unapproved) throw new Error(`${w.title} needs your OK first.`)
     const target = screen === undefined ? targetScreen() : screen ? screens.find((s) => s.id === screen) : null
     const dest = target ?? screensApi.create()
     const item = screensApi.addWidget(dest.id, w, props)
@@ -2439,6 +2457,33 @@ export default function App() {
           } satisfies AppCommand,
         ]
       : []),
+    ...(widgets.some((w) => w.approved && !w.error)
+      ? [
+          {
+            name: 'hide-widget-in-chat',
+            title: 'Hide or show a widget in the conversation',
+            description: 'Fold a widget shown in the conversation down to its name, or open it out again. It stays on any screen it’s on.',
+            examples: ['hide that widget', 'collapse the clock in the chat', 'show the to-dos widget again', 'fold away the weather card'],
+            params: {
+              widget: {
+                description: 'Which widget',
+                options: widgets
+                  .filter((w) => w.approved && !w.error)
+                  .map((w) => ({ value: w.id, description: `${w.title}${chatHidden.has(w.id) ? ' (hidden)' : ''}` })),
+              },
+              show: { description: 'Hide it or show it', options: [{ value: 'hide', description: 'Hide it' }, { value: 'show', description: 'Show it again' }] },
+            },
+            canUndo: true,
+            run: ({ widget, show }: Record<string, string>) => {
+              const w = widgetById(widget)
+              if (!w) throw new Error('There’s no widget like that.')
+              const hide = show !== 'show'
+              hideInChat(w.id, hide)
+              return { say: `${hide ? 'Hid' : 'Showed'} ${w.title}`, quiet: true, undo: () => hideInChat(w.id, !hide) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(currentScreen?.items.length
       ? (() => {
           const s = currentScreen
@@ -2719,6 +2764,31 @@ export default function App() {
     return () => (a(), b())
   }, [convo.reset, convo.stop, convo.send, convo.showView])
 
+  // an agent's new widget: onto the screen straight away, once the list has it
+  const toPlace = useRef<string[]>([])
+  const placeRef = useRef(() => {})
+  placeRef.current = () => {
+    toPlace.current = toPlace.current.filter((name) => {
+      if (!widgetById(name)) return true
+      try {
+        const { screen } = addToScreen(name, undefined, undefined, true)
+        openScreen(screen.id)
+      } catch {
+        // gone again before it landed
+      }
+      return false
+    })
+  }
+  useEffect(
+    () =>
+      window.mine.widgets.onPlace(({ name }) => {
+        toPlace.current.push(name)
+        placeRef.current()
+      }),
+    [],
+  )
+  useEffect(() => placeRef.current(), [widgets])
+
   // from a widget in the conversation: pin it, then show where it went
   const addRef = useRef((_w: string, _p?: Record<string, unknown>) => {})
   addRef.current = (widget, props) => {
@@ -2745,8 +2815,10 @@ export default function App() {
       screen: here,
       widgetError,
       fixWidget: (id, error) => void fixWidgetRef.current(id, error),
+      chatHidden,
+      hideInChat,
     }),
-    [commands, widgets, here, widgetError],
+    [commands, widgets, here, widgetError, chatHidden, hideInChat],
   )
 
   useEffect(() => {

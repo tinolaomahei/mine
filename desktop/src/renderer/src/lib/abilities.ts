@@ -80,6 +80,10 @@ export type Abilities = {
   widgetError: (id: string, error: string | null) => void
   /** Hand a broken widget and its error straight to the agent to fix. */
   fixWidget: (id: string, error?: string) => void
+  /** Widgets folded away in the conversation, by id. */
+  chatHidden: ReadonlySet<string>
+  /** Fold a widget away in the conversation, or bring it back. */
+  hideInChat: (id: string, hidden: boolean) => void
 }
 
 export const AbilitiesContext = createContext<Abilities>({
@@ -92,6 +96,8 @@ export const AbilitiesContext = createContext<Abilities>({
   screen: null,
   widgetError: () => {},
   fixWidget: () => {},
+  chatHidden: new Set(),
+  hideInChat: () => {},
 })
 
 export const useAbilities = () => useContext(AbilitiesContext)

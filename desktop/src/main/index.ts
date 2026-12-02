@@ -356,6 +356,8 @@ app.whenReady().then(() => {
       reloadWidgets: () => reloadWidgets(),
       themes: () => listThemes(),
       show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}, req.run ? String(req.run) : undefined),
+      // a widget an agent just made goes on the person's screen, waiting for their OK there
+      place: (req) => win?.webContents.send('widgets:place', { name: String(req.name ?? '') }),
       // an agent asking the person before it does something; only their click answers
       permission: (req) => ask(String(req.tool ?? ''), req.input, req.run ? String(req.run) : undefined),
       // the tools the person uses every day (see main/connections)

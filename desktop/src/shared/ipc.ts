@@ -215,6 +215,8 @@ export interface MineApi {
     onChange(cb: (w: WidgetInfo[]) => void): Unsubscribe
     /** An agent or command asking to show a widget. */
     onShow(cb: (req: { name: string; props: Record<string, unknown>; run?: string }) => void): Unsubscribe
+    /** An agent's new widget, to put on the person's screen (it waits for their OK there). */
+    onPlace(cb: (req: { name: string }) => void): Unsubscribe
   }
   permissions: {
     /** Requests waiting on the person right now. */

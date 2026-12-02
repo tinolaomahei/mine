@@ -52,6 +52,7 @@ const api: MineApi = {
     mock: (id) => ipcRenderer.invoke('widgets:mock', id),
     onChange: (cb) => listen('widgets:changed', cb),
     onShow: (cb) => listen('widgets:show', cb),
+    onPlace: (cb) => listen('widgets:place', cb),
   },
   permissions: {
     list: () => ipcRenderer.invoke('permissions:list'),
