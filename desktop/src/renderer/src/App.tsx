@@ -610,6 +610,9 @@ export default function App() {
   useEffect(() => {
     const at = hereRef.current
     if (!at || !convo.id || !convo.turns.length || screenConvs.current[at] === convo.id) return
+    // a conversation in another folder isn't this screen's, even when it's carried on here
+    const folder = screens.find((s) => s.id === at)?.folder
+    if (folder && settings?.workdir && !sameFolder(folder, settings.workdir)) return
     screenConvs.current = { ...screenConvs.current, [at]: convo.id }
     remember('mine.screenConvs', screenConvs.current)
   }, [convo.id, convo.turns.length])
@@ -621,8 +624,11 @@ export default function App() {
    */
   const conversationFor = async (s: Screen) => {
     const had = screenConvs.current[s.id]
-    if (had && had === convo.id) return true
-    if (had && (convo.live.some((c) => c.id === had) || recent.some((c) => c.id === had)) && (await openConversation(had))) return true
+    const known = had ? (convo.live.find((c) => c.id === had) ?? recent.find((c) => c.id === had)) : undefined
+    // one that works in another folder than the screen's isn't picked up: the screen's folder wins
+    const fits = !!known && (!s.folder || !known.workdir || sameFolder(s.folder, known.workdir))
+    if (had && had === convo.id && (fits || !known)) return true
+    if (known && fits && (await openConversation(known.id))) return true
     convo.reset()
     return false
   }
