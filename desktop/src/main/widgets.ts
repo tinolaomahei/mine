@@ -7,6 +7,7 @@ import type { PackedFile } from '@shared/collections'
 import { appCsp, readAppSpec } from '@shared/mcp-apps'
 import { GRID, WIDGET_NAME, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
 import { approve, forget, hashOf, isApproved } from './approvals'
+import { FILE_TYPES, filePath } from './data-files'
 import { themeState } from './theme'
 
 // Widgets are served over mine-widget:// with a strict content policy: inline
@@ -20,6 +21,9 @@ export const SCHEME = 'mine-widget'
 export const widgetsDir = () => join(app.getPath('userData'), 'widgets')
 export const nativeDir = () => join(__dirname, '../../resources/widgets')
 const NATIVE = '.native'
+const PREVIEW = '.preview'
+/** Where a widget finds the files its collections keep: /_files/<collection>/<name>. */
+const KEPT = '/_files/'
 
 const MAX_FILES = 60
 const MAX_BYTES = 5 * 1024 * 1024
@@ -251,6 +255,8 @@ const BRIDGE = `(() => {
       put: (c, doc) => call('data.put', c, doc),
       patch: (c, id, fields) => call('data.patch', c, id, fields),
       remove: (c, id) => call('data.remove', c, id),
+      // keep an image, video or audio (a Blob, ArrayBuffer or data: URL) on disk for c; resolves to { src, type, bytes }
+      file: (c, bytes) => call('data.file', c, bytes),
       watch(c, fn) {
         if (!watchers.has(c)) watchers.set(c, new Set())
         watchers.get(c).add(fn)
@@ -286,14 +292,41 @@ function appIn(dir: string) {
   }
 }
 
+/**
+ * A file one of the widget's collections keeps (data-files.ts), with ranges so
+ * video seeks. Only from a collection the widget declares, and never in a
+ * preview, which runs on sample data alone.
+ */
+function serveKept(req: Request, id: string, path: string, preview: boolean) {
+  const [, collection = '', name = ''] = path.split('/').slice(1)
+  const missing = respond('Not found', 'text/plain', 404)
+  if (preview || !widgets().find((w) => w.id === id)?.data.includes(collection)) return missing
+  const file = filePath(app.getPath('userData'), collection, name)
+  if (!file) return missing
+  const type = FILE_TYPES[extname(name).slice(1)] ?? 'application/octet-stream'
+  const bytes = readFileSync(file)
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
+  if (!range || (!range[1] && !range[2])) return respond(bytes, type)
+  const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]))
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
+  if (start > end || start >= bytes.length) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${bytes.length}` } })
+  return new Response(new Uint8Array(bytes.subarray(start, end + 1)), {
+    status: 206,
+    headers: { 'content-type': type, 'content-security-policy': CSP, 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+  })
+}
+
 function serve(req: Request) {
   const url = new URL(req.url)
-  const host = url.hostname
+  let host = url.hostname
   if (host === '_') {
     if (url.pathname === '/base.css') return respond(baseCss(), TYPES['.css'])
     if (url.pathname === '/bridge.js') return respond(BRIDGE, TYPES['.js'])
     return respond('Not found', 'text/plain', 404)
   }
+  // a marketplace preview loads from <id>.preview, so it can be told apart from the real thing
+  const preview = host.endsWith(PREVIEW)
+  if (preview) host = host.slice(0, -PREVIEW.length)
   const at = dirOf(host)
   if (!at) return respond('Not found', 'text/plain', 404)
   const dir = at.dir
@@ -307,6 +340,7 @@ function serve(req: Request) {
   if (!ok) return respond('This widget isn’t approved.', 'text/plain', 403)
   // sample data goes to the host, not the widget
   if (url.pathname === '/mock.json') return respond('Not found', 'text/plain', 404)
+  if (url.pathname.startsWith(KEPT)) return serveKept(req, host, url.pathname, preview)
   const path = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)
   const file = resolve(dir, '.' + path)
   if (!file.startsWith(dir + sep)) return respond('Not found', 'text/plain', 404)

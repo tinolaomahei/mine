@@ -95,6 +95,7 @@ window.mine (all async except props, place and preview):
 - mine.data.list(collection, where?) / get(collection, id) / put(collection, doc) / patch(collection, id, fields) / remove(collection, id)
   docs are JSON objects; put without an id makes one; createdAt and updatedAt are added
 - mine.data.watch(collection, callback): runs callback whenever that collection changes (from anywhere). Returns a stop function. Re-render from the data there.
+- Images, video and audio in data: never base64 in documents. The agent's save_file (from a web address or a file) and mine.data.file(collection, blob) (from a paste, drop or file input) keep them on disk and resolve to { src }; store that src in the document and use it as is in <img src>, <video> or <audio>. It loads only in a widget whose data lists that collection. In mock.json, use images in the widget's own folder ("sample.png") instead.
 - mine.run(command, params): run a mine command
 - mine.ask(text): hand a request to the agent, as if the person said it
 - mine.open(url): open a link in the browser (an issue, an event). Only https links to the person's connected services open; it answers false otherwise. Call it from a click.

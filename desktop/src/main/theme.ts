@@ -110,7 +110,7 @@ When the person tells you what they do day to day, or names a tool they use ("I 
 3. Once a connection says connected, look at connection_tools, try a small read with connection_call to see the shape, then save_source to keep it syncing into the collection (the person approves it). Then put the widget on their screen with run_command add-widget.
 Keep it short and practical; the checklist does the explaining.`
 
-  const tools = `Use the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, and for usage events list_events and save_event_route.`
+  const tools = `Use the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, save_file (images, video and audio kept on disk for a collection, never base64 in documents), and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, and for usage events list_events and save_event_route.`
 
   /** Where you are, for an agent on another computer. */
   const away = (name: string, withTools: boolean) =>

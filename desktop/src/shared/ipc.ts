@@ -358,7 +358,7 @@ export interface MineApi {
   onShortcut(cb: (name: 'close-tab') => void): Unsubscribe
   data: {
     /** With a screen, what other screens' connections synced stays out of it. */
-    call(method: 'collections' | 'list' | 'get' | 'put' | 'patch' | 'remove', args: unknown[], screen?: string | null): Promise<unknown>
+    call(method: 'collections' | 'list' | 'get' | 'put' | 'patch' | 'remove' | 'file', args: unknown[], screen?: string | null): Promise<unknown>
     onChange(cb: (collection: string) => void): Unsubscribe
   }
   decisions: {

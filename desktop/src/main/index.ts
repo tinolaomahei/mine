@@ -23,7 +23,8 @@ import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
 import { adapter } from './harness/registry'
-import { dataCall, dataDir } from './data-store'
+import { collectionText, dataCall, dataDir } from './data-store'
+import { sweepFiles } from './data-files'
 import { mkdirSync, statSync, watch } from 'node:fs'
 import { computerOf, isRemote, locationOf, parseLocation } from '@shared/computers'
 import { getComputer, remoteFolder, remoteFolderThere, remoteHarnesses, wireComputers } from './remote/computers'
@@ -302,6 +303,14 @@ function wireData() {
     clearTimeout(timers.get(collection))
     timers.set(collection, setTimeout(() => win?.webContents.send('data:changed', collection), 60))
   })
+  // kept files (data-files.ts) no document mentions any more, cleared once things have settled
+  setTimeout(() => {
+    try {
+      sweepFiles(dir, (c) => collectionText(dir, c))
+    } catch (err) {
+      console.error('Sweeping kept files failed:', err)
+    }
+  }, 60_000)
 }
 
 app.whenReady().then(() => {

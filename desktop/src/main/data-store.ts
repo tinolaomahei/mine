@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { dropFiles, saveFile } from './data-files'
 
 // mine's local data store: named collections of JSON documents, one file per
 // collection in userData/data. Commands, widgets and agents all share it. The
@@ -123,7 +124,26 @@ export const data = {
   },
   drop(userDir: string, collection: string) {
     rmSync(fileOf(userDir, collection), { force: true })
+    dropFiles(userDir, collection)
   },
+}
+
+/** A collection's JSON as it is on disk, for finding which kept files it still mentions. */
+export function collectionText(userDir: string, collection: string): string | null {
+  try {
+    return readFileSync(fileOf(userDir, collection), 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/** Bytes for a kept file, from whatever a caller sent: a Uint8Array, an ArrayBuffer or a data: URL. */
+function bytesOf(v: unknown): Uint8Array {
+  if (v instanceof Uint8Array) return v
+  if (v instanceof ArrayBuffer) return new Uint8Array(v)
+  const m = typeof v === 'string' ? /^data:[^;,]*(;base64)?,(.*)$/s.exec(v) : null
+  if (m) return m[1] ? Buffer.from(m[2], 'base64') : Buffer.from(decodeURIComponent(m[2]), 'utf8')
+  throw new Error('Save a file from its bytes (a Blob, ArrayBuffer or data: URL).')
 }
 
 /** Every data method by name, for callers that dispatch on a string. */
@@ -146,6 +166,9 @@ export function dataCall(userDir: string, method: string, args: unknown[], hidde
       return data.patch(userDir, c, String(a), b)
     case 'remove':
       return !away(data.get(userDir, c, String(a))) && data.remove(userDir, c, String(a))
+    case 'file':
+      // keep an image (or video, or audio) on disk for this collection; documents keep its src
+      return saveFile(userDir, c, bytesOf(a))
   }
   throw new Error(`mine.data.${method}() isn't something mine can do.`)
 }

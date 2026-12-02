@@ -10,6 +10,7 @@ import { compileFunction } from 'node:vm'
 import { COMMAND_GUIDE, COMMAND_NAME, type CommandsState } from '@shared/commands'
 import { WIDGET_GUIDE, WIDGET_NAME, type WidgetInfo } from '@shared/widgets'
 import { COLLECTION, dataCall } from '../data-store'
+import { downloadFile, saveLocalFile } from '../data-files'
 import { saveTheme } from '../theme-store'
 import type { ThemePatch } from '@shared/theme'
 import type { ThemeInfo } from '@shared/themes'
@@ -147,6 +148,19 @@ export const ABILITY_TOOLS = [
     inputSchema: obj({ collection: str, id: str, fields: { type: 'object' } }, ['collection', 'id', 'fields']),
   },
   { name: 'data_remove', description: 'Delete a document.', inputSchema: obj({ collection: str, id: str }, ['collection', 'id']) },
+  {
+    name: 'save_file',
+    description:
+      'Keep an image, video or audio file on disk for a collection, instead of putting base64 in its documents. Give url (a public https address; mine downloads it, sending no one’s details) or path (a file on this computer). It answers with a src like "/_files/<collection>/<name>.png": put that in a document’s field, and a widget that lists the collection in its data shows it with <img src> (or <video>/<audio>), as is. The same bytes saved twice are one file; files no document mentions are cleared after a day. png, jpg, gif, webp, avif, svg, ico, mp4, webm, mp3, wav and ogg, up to 25 MB.',
+    inputSchema: obj(
+      {
+        collection: str,
+        url: { type: 'string', description: 'A public https address to download.' },
+        path: { type: 'string', description: 'Or a file on this computer to copy in.' },
+      },
+      ['collection'],
+    ),
+  },
   {
     name: 'list_connections',
     description:
@@ -469,6 +483,16 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       return { text: json(dataCall(DIR, 'patch', [input.collection, input.id, input.fields], await hidden())) }
     case 'data_remove':
       return { text: dataCall(DIR, 'remove', [input.collection, input.id], await hidden()) ? 'Removed.' : 'There was no such document.' }
+    case 'save_file': {
+      const c = String(input.collection ?? '')
+      if (!input.url === !input.path) return { text: 'Give url or path, one of them.', isError: true }
+      try {
+        const r = input.url ? await downloadFile(DIR, c, String(input.url)) : saveLocalFile(DIR, c, String(input.path))
+        return { text: json(r) }
+      } catch (err) {
+        return { text: `mine couldn’t keep that file: ${(err as Error).message}`, isError: true }
+      }
+    }
   }
   return { text: `Unknown tool ${name}`, isError: true }
 }

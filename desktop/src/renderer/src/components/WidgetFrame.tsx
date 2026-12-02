@@ -92,9 +92,19 @@ export function WidgetFrame({
       const reply = (ok: boolean, value?: unknown, err?: string) => post({ mine: 1, id: m.id, ok, value, error: err })
       try {
         if (m.method.startsWith('data.')) {
-          const op = m.method.slice(5) as 'list' | 'get' | 'put' | 'patch' | 'remove'
+          const op = m.method.slice(5) as 'list' | 'get' | 'put' | 'patch' | 'remove' | 'file'
           const c = String(args[0])
           if (!allowed.has(c)) throw new Error(`This widget didn’t ask for the “${c}” data, so it can’t use it.`)
+          if (op === 'file') {
+            // kept on disk for the collection; a preview keeps nothing and hands back a data: URL to show
+            const raw = args[1]
+            const blob = raw instanceof Blob ? raw : raw instanceof ArrayBuffer || ArrayBuffer.isView(raw) ? new Blob([raw as ArrayBuffer]) : null
+            if (store) {
+              const src = blob ? await new Promise<string>((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(blob) }) : String(raw ?? '')
+              return reply(true, { src, type: blob?.type ?? '', bytes: blob?.size ?? src.length })
+            }
+            return reply(true, await window.mine.data.call('file', [c, blob ? new Uint8Array(await blob.arrayBuffer()) : raw], screen))
+          }
           if (store) {
             const r = store(op, args)
             reply(true, r.value)
@@ -185,7 +195,7 @@ export function WidgetFrame({
       title={w.title}
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
-      src={`mine-widget://${w.id}/index.html#${hash}`}
+      src={`mine-widget://${w.id}${sample ? '.preview' : ''}/index.html#${hash}`}
       style={fill ? undefined : { height }}
       className={cn('block w-full border-0', fill && 'h-full')}
     />
