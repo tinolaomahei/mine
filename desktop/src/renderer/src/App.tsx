@@ -41,7 +41,8 @@ import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { History } from '@/components/History'
 import { Conversations } from '@/components/Conversations'
-import { ThemeToast } from '@/components/ThemeToast'
+import { ThemeWatch } from '@/components/ThemeWatch'
+import { announce, useStatus } from '@/lib/status'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
 import { TypeWay } from '@/components/TypeWay'
@@ -156,13 +157,11 @@ export default function App() {
   // the screen a new conversation belongs to: the one in use (kept current below, once screens are known)
   const screenNow = useRef<string | null>(null)
   const convo = useConversation(harness, settings?.workdir, screenNow)
-  const [flash, setFlash] = useState<string | null>(null)
-  const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // what mine is telling the person: it shows in the folder bar at the top (see lib/status.ts)
+  const status = useStatus()
   const say = (text: string) => {
     if (hushed()) return
-    setFlash(text)
-    clearTimeout(flashTimer.current)
-    flashTimer.current = setTimeout(() => setFlash(null), 4000)
+    announce(text)
   }
 
   // 'first' during onboarding, 'edit' when opened from settings
@@ -3345,6 +3344,8 @@ export default function App() {
   const listable = convo.live.length > 1 || recent.some((c) => c.id !== convo.id)
   const inApp = ready && !!harness && !setup && screensApi.screens !== null
   const inAppRef = useRef(inApp)
+  // the folder bar only shows in the app; before that (setting up), messages stay by the composer
+  const flash = !inApp && status ? status.text : null
   inAppRef.current = inApp
   const full = chat === 'full' || !inApp
   /** What the person is looking at, front first: the decisions model is offered only the commands for these. */
@@ -3593,7 +3594,7 @@ export default function App() {
       <CommandShelfContext.Provider value={putCommands}>
       <ScopeContext.Provider value={scope}>
       <div className="flex h-full flex-col">
-        <ThemeToast />
+        <ThemeWatch />
         <ConfirmHost />
         {explorer && (
           <Explorer
@@ -3628,6 +3629,7 @@ export default function App() {
             inApp && settings ? (
               <FolderBar
                 folder={settings.workdir}
+                message={status}
                 computers={computerList}
                 onComputer={(id) => void workOn(id).then(say, (e: Error) => say(e.message))}
                 onAddComputer={() => {

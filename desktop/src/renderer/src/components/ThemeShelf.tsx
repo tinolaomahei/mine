@@ -134,7 +134,7 @@ export function ThemeShelf({
   /** The look on screen now. */
   current: Theme | null
   filter: 'all' | 'native' | 'yours'
-  /** mine's theme toast offers the undo. */
+  /** The folder bar's theme message offers the undo. */
   onApply: (t: ThemeInfo) => void
   onSaveCurrent: () => void
   onRemove: (t: ThemeInfo) => void
