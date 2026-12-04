@@ -2,6 +2,8 @@
 // of generated text. mine uses one as a fast intent layer in front of the
 // agent. Providers differ in wire format; everything else is provider-agnostic.
 
+import type { Place } from './commands'
+
 export type DecisionProviderId = 'typesafe' | 'openai' | 'openrouter'
 
 /** systemone: TypeSafe's shape (state + keyed questions), also served by OpenRouter. openai: input + question list. */
@@ -89,12 +91,25 @@ export type RouteContext = {
   harness: string | null
   harnesses: { id: string; name: string }[]
   running: boolean
+  /** What the person is looking at, front first. Only commands for these places (or anywhere) are offered. */
+  here?: Place[]
 }
 
 export type RouteResult =
   | { kind: 'agent'; ms?: number; error?: string }
   /** A command (mine's own or the person's), with its choices made. */
-  | { kind: 'command'; name: string; title: string; params: Record<string, string>; confidence: number; ms: number; model: string; provider: string }
+  | {
+      kind: 'command'
+      name: string
+      title: string
+      params: Record<string, string>
+      confidence: number
+      ms: number
+      model: string
+      provider: string
+      /** How many stacked decisions it took. */
+      steps?: number
+    }
   /** Open one of the person's widgets. */
   | { kind: 'widget'; name: string; title: string; confidence: number; ms: number; model: string; provider: string }
 

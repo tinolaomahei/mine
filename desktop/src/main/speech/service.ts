@@ -9,7 +9,7 @@ let status: SpeechStatus = { state: 'missing', model: MODEL.label, bytes: MODEL_
 let listeners: ((s: SpeechStatus) => void)[] = []
 let downloading: Promise<void> | undefined
 
-type Hands = { onVoice: (s: VoiceState) => void; onHeard: (h: HeardSpeech) => void }
+type Hands = { onVoice: (s: VoiceState) => void; onHeard: (h: HeardSpeech) => void; onHearing: (text: string) => void }
 let hands: Hands | undefined
 let listening = false
 
@@ -66,6 +66,7 @@ function ensureWorker(): Promise<void> {
       if (m.type === 'loaded') resolve()
       else if (m.type === 'voice' && m.state) hands?.onVoice(m.state)
       else if (m.type === 'heard' && m.text) hands?.onHeard({ text: m.text, seconds: m.seconds ?? 0 })
+      else if (m.type === 'hearing' && m.text && listening) hands?.onHearing(m.text)
       else if (m.type === 'error' && !m.id && listening) hands?.onVoice('quiet')
       else if (m.type === 'result' && m.id) {
         pending.get(m.id)?.resolve(m.text ?? '')

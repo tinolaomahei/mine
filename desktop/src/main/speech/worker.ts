@@ -26,6 +26,18 @@ let vad: Vad | undefined
 let pending = new Float32Array(0)
 let speaking = false
 
+// While the person talks, what they've said so far is decoded every so often
+// and posted as 'hearing', so the window can show their words as they come.
+// The VAD's segment still makes the final text; this is only a preview.
+const PREROLL = RATE * 0.5
+let recent: Float32Array[] = [] // the last half second, so a preview starts with the first word
+let recentLength = 0
+let live: Float32Array[] = []
+let liveLength = 0
+let silent = 0 // samples since the VAD last heard speech, while a preview is open
+let lastPreview = 0
+let previewGap = RATE * 0.6
+
 function load(dir: string) {
   const sherpa = nodeRequire('sherpa-onnx-node')
   recognizer = new sherpa.OfflineRecognizer({
@@ -67,12 +79,73 @@ function listen(model: string) {
   )
   pending = new Float32Array(0)
   speaking = false
+  forget()
 }
 
 function unlisten() {
   vad = undefined
   pending = new Float32Array(0)
   setSpeaking(false)
+  forget()
+}
+
+function forget() {
+  recent = []
+  recentLength = 0
+  endLive()
+}
+
+function endLive() {
+  live = []
+  liveLength = 0
+  silent = 0
+  lastPreview = 0
+  previewGap = RATE * 0.6
+}
+
+function joined(parts: Float32Array[], length: number) {
+  const out = new Float32Array(length)
+  let o = 0
+  for (const p of parts) {
+    out.set(p, o)
+    o += p.length
+  }
+  return out
+}
+
+/** Keep the audio for a preview, and decode it again once enough more has come in. */
+function preview(samples: Float32Array) {
+  if (!speaking && liveLength) {
+    // a short gap mid-sentence keeps the preview going; a real pause ends in a
+    // segment (and endLive) well before this runs out
+    live.push(samples)
+    liveLength += samples.length
+    silent += samples.length
+    if (silent < RATE * 1.5) return
+    endLive()
+  }
+  if (!speaking) {
+    recent.push(samples)
+    recentLength += samples.length
+    while (recentLength - recent[0].length >= PREROLL) recentLength -= recent.shift()!.length
+    return
+  }
+  if (!liveLength) {
+    live = recent
+    liveLength = recentLength
+    recent = []
+    recentLength = 0
+  }
+  silent = 0
+  live.push(samples)
+  liveLength += samples.length
+  if (liveLength - lastPreview < previewGap || liveLength < RATE * MIN_SECONDS) return
+  lastPreview = liveLength
+  const began = Date.now()
+  const text = decode(joined(live, liveLength))
+  // a long stretch takes longer to decode; space previews out so the mic never falls behind
+  previewGap = Math.max(RATE * 0.6, ((Date.now() - began) / 1000) * RATE * 2)
+  if (text && !FILLER.test(text)) post({ type: 'hearing', text })
 }
 
 const post = (m: object) => process.parentPort.postMessage(m)
@@ -108,9 +181,11 @@ function feed(samples: Float32Array) {
   }
   pending = pending.slice(used)
   setSpeaking(vad.isDetected())
+  preview(samples)
   while (!vad.isEmpty()) {
     const segment = vad.front(false)
     vad.pop()
+    endLive()
     heard(segment)
   }
 }

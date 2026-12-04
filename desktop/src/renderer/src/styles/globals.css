@@ -817,6 +817,57 @@ html[data-platform='darwin'] .titlebar {
   opacity: 0.6;
 }
 
+/* the person's words as they speak: each one drifts up out of a soft blur,
+   and the lines glide up as a new one starts */
+.live-words {
+  position: relative;
+  width: 26rem;
+  max-width: 100%;
+  overflow: hidden;
+  transition: height 320ms var(--ease-out);
+}
+.live-words[data-clipped] {
+  mask-image: linear-gradient(to bottom, transparent, black 1rem);
+}
+.live-words > p {
+  transform: translateY(var(--lift, 0));
+  transition: transform 420ms var(--ease-out);
+}
+.live-word {
+  display: inline-block;
+  margin-right: 0.27em;
+  animation: word-in 520ms var(--ease-out) both;
+}
+.live-word:last-child {
+  margin-right: 0;
+}
+@keyframes word-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(0.4em);
+    color: var(--bloom-deep);
+  }
+  60% {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-word {
+    animation: word-fade 200ms linear both;
+  }
+  .live-words,
+  .live-words > p {
+    transition: none;
+  }
+}
+@keyframes word-fade {
+  from {
+    opacity: 0;
+  }
+}
+
 /* always listening: on, and waiting for the person to speak */
 .voice[data-state='ambient'] .rings path {
   stroke: var(--bloom-deep);

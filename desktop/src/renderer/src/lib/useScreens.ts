@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Screen, ScreenItem, WidgetInfo } from '@shared/widgets'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { arrangeMenu, canDrop, editGroup, findNode, moveNode, shiftNode, ungroup, type Drop } from '@shared/menu'
+import type { MenuGroup, MenuNode, Screen, ScreenItem, WidgetInfo } from '@shared/widgets'
 import { firstFree } from './grid'
 
-// The person's screens, kept in main (screens.json) and edited here. Changes
-// apply at once and save a moment later.
+// The person's screens, kept in main (screens.json) and edited here, with the
+// menu that orders and groups them. Changes apply at once and save a moment
+// later.
 
 const uid = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 12)
 
@@ -12,9 +14,15 @@ export function useScreens() {
   const latest = useRef<Screen[]>([])
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
+  const [menuRaw, setMenuRaw] = useState<MenuNode[]>([])
+  const latestMenu = useRef<MenuNode[]>([])
+  const menuTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+
   useEffect(() => {
-    void window.mine.screens.list().then((s) => {
+    void Promise.all([window.mine.screens.list(), window.mine.screens.menu()]).then(([s, m]) => {
       latest.current = s
+      latestMenu.current = m
+      setMenuRaw(m)
       setScreens(s)
     })
   }, [])
@@ -27,7 +35,9 @@ export function useScreens() {
   useEffect(() => {
     const flush = () => {
       clearTimeout(timer.current)
+      clearTimeout(menuTimer.current)
       void window.mine.screens.save(latest.current)
+      void window.mine.screens.saveMenu(latestMenu.current)
     }
     window.addEventListener('beforeunload', flush)
     return () => window.removeEventListener('beforeunload', flush)
@@ -39,6 +49,70 @@ export function useScreens() {
     setScreens(next)
     save()
   }, [])
+
+  /** Change the menu. It always starts from every screen being in it once. */
+  const changeMenu = useCallback((fn: (menu: MenuNode[]) => MenuNode[]) => {
+    const next = fn(arrangeMenu(latest.current, latestMenu.current))
+    latestMenu.current = next
+    setMenuRaw(next)
+    clearTimeout(menuTimer.current)
+    menuTimer.current = setTimeout(() => void window.mine.screens.saveMenu(latestMenu.current), 250)
+  }, [])
+
+  /** The menu as it shows: every screen once, new ones at the end. */
+  const menu = useMemo(() => arrangeMenu(screens ?? [], menuRaw), [screens, menuRaw])
+
+  /** Move a row of the menu. Onto a screen it makes a new group of the two, and returns that group's id. */
+  const moveInMenu = useCallback(
+    (id: string, drop: Drop, groupName = 'New group'): string | null => {
+      const now = arrangeMenu(latest.current, latestMenu.current)
+      if (!canDrop(now, id, drop)) return null
+      const gid = uid()
+      changeMenu((m) => moveNode(m, id, drop, { id: gid, name: groupName }))
+      return drop.where === 'into' && findNode(now, drop.target)?.kind === 'screen' ? gid : null
+    },
+    [changeMenu],
+  )
+
+  const shiftInMenu = useCallback((id: string, way: 'up' | 'down' | 'top' | 'bottom') => changeMenu((m) => shiftNode(m, id, way)), [changeMenu])
+
+  /** A new, empty group at the end of the menu (or of a group). */
+  const newGroup = useCallback(
+    (name: string, inside?: string | null) => {
+      const g: MenuGroup = { kind: 'group', id: uid(), name: name.trim().slice(0, 60) || 'New group', open: true, items: [] }
+      changeMenu((m) => (inside ? editGroup(m, inside, (p) => ({ ...p, open: true, items: [...p.items, g] })) : [...m, g]))
+      return g
+    },
+    [changeMenu],
+  )
+
+  const setGroup = useCallback(
+    (id: string, patch: { name?: string; icon?: string | null; open?: boolean }) =>
+      changeMenu((m) =>
+        editGroup(m, id, (g) => {
+          const next = { ...g }
+          if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 60) || g.name
+          if (patch.icon === null) delete next.icon
+          else if (patch.icon) next.icon = patch.icon
+          if (patch.open !== undefined) next.open = patch.open
+          return next
+        }),
+      ),
+    [changeMenu],
+  )
+
+  /** Take a group away; what was in it stays where the group was. Returns a way to put it back. */
+  const removeGroup = useCallback(
+    (id: string) => {
+      const before = arrangeMenu(latest.current, latestMenu.current)
+      changeMenu((m) => ungroup(m, id))
+      return () => changeMenu(() => before)
+    },
+    [changeMenu],
+  )
+
+  /** Put the menu back as it was. */
+  const setMenu = useCallback((m: MenuNode[]) => changeMenu(() => m), [changeMenu])
 
   const touch = (s: Screen, patch: Partial<Screen>): Screen => ({
     ...s,
@@ -84,6 +158,21 @@ export function useScreens() {
             if (patch[k] === null) delete next[k]
             else if (patch[k]) next[k] = patch[k]
           }
+          return next
+        }),
+      ),
+    [change],
+  )
+
+  /** A screen's icon in the menu. null clears it. */
+  const setIcon = useCallback(
+    (id: string, icon: string | null) =>
+      change((all) =>
+        all.map((s) => {
+          if (s.id !== id) return s
+          const next = touch(s, {})
+          if (icon) next.icon = icon
+          else delete next.icon
           return next
         }),
       ),
@@ -163,6 +252,15 @@ export function useScreens() {
 
   return {
     screens,
+    menu,
+    latestMenu,
+    moveInMenu,
+    shiftInMenu,
+    newGroup,
+    setGroup,
+    removeGroup,
+    setMenu,
+    setIcon,
     create,
     rename,
     setDefaults,

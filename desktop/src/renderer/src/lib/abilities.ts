@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useId, useRef } from 'react'
 import type { AppCommandInfo, CommandsState, CommandView } from '@shared/commands'
 import type { WidgetInfo } from '@shared/widgets'
 
@@ -33,11 +33,50 @@ async function quietly<T>(nested: boolean, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Add or take away one part's commands, by the part's id. */
+export type PutCommands = (id: string, cmds: AppCommand[] | null) => void
+
+export const CommandShelfContext = createContext<PutCommands>(() => {})
+
+const infosOf = (cmds: AppCommand[]) => cmds.map(({ run: _run, ...info }) => info)
+
+/**
+ * A part of mine adds the commands for what it shows, for as long as it's
+ * showing. Unmounted, they're gone, so the decisions model is only offered
+ * what the person can see. Call it with everything the part's buttons, toggles
+ * and menus do; the list can change from render to render.
+ */
+export function useCommands(cmds: AppCommand[]) {
+  const put = useContext(CommandShelfContext)
+  const id = useId()
+  const ref = useRef(cmds)
+  ref.current = cmds
+  const key = JSON.stringify(infosOf(cmds))
+
+  useEffect(() => {
+    const infos = JSON.parse(key) as AppCommandInfo[]
+    put(
+      id,
+      infos.map((info) => ({
+        ...info,
+        // always the latest render's run, so it sees current state
+        run: (params, said, from) => {
+          const c = ref.current.find((x) => x.name === info.name)
+          if (!c) throw new Error(`mine has no ${info.name} right now.`)
+          return c.run(params, said, from)
+        },
+      })),
+    )
+  }, [put, id, key])
+
+  useEffect(() => () => put(id, null), [put, id])
+}
+
 /** Register mine's own commands with main and answer agents that run them. */
 export function useAppCommands(cmds: AppCommand[]) {
   const ref = useRef(cmds)
   ref.current = cmds
-  const infos = JSON.stringify(cmds.map(({ run: _run, ...info }) => info))
+  const infos = JSON.stringify(infosOf(cmds))
 
   useEffect(() => {
     void window.mine.commands.registerApp(JSON.parse(infos))

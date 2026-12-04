@@ -68,6 +68,24 @@ export const ABILITY_TOOLS = [
     inputSchema: obj({}),
   },
   {
+    name: 'ui_context',
+    description:
+      'What the person sees in mine right now: the screen in view, every widget on it (with the collections each shows, where it sits and its props), and the widget they selected, with the sources and connections that fill its data. When they ask about "this", "it" or "here", or about something on their screen, look here first. It changes as they click around.',
+    inputSchema: obj({}),
+  },
+  {
+    name: 'get_widget',
+    description:
+      'Everything about one widget, mine’s own or the person’s: its setup (widget.json: title, description, the collections it reads, size), the screens it’s placed on with their props, each collection it shows with a few sample documents and a count, the sources and connections that fill them (what each calls, how it picks fields, when it last synced, any error), and its files with their text (index.html, scripts, mock.json). Use it before answering about what a widget shows, explaining why it looks wrong, or changing it. Give file to read one long file in full.',
+    inputSchema: obj(
+      {
+        name: { type: 'string', description: 'Its id ("work.native", "todo-list"), folder name or title.' },
+        file: { type: 'string', description: 'Optional: one file in its folder, by relative path, to read in full.' },
+      },
+      ['name'],
+    ),
+  },
+  {
     name: 'save_command',
     description: `Create or replace a mine command: an instant action the fast decisions model can pick from what the person says, with no agent involved. Use it when the person wants mine to be able to do something new and quick (minimize the window, open a folder, log a thing).\n\n${COMMAND_GUIDE}\n\nThe person must approve it in mine before it runs. Tell them it's waiting for their OK. Once approved, test it with run_command.`,
     inputSchema: obj(
@@ -91,6 +109,9 @@ export const ABILITY_TOOLS = [
         description: { type: 'string', description: 'What it is and does. The decisions model reads this.' },
         examples: { ...strs, description: '2-5 ways the person might ask to see it.' },
         data: { ...strs, description: 'Collections it reads or changes.' },
+        camera: { type: 'boolean', description: 'true if it shows the webcam’s live video (mine.camera). The person’s approval names it.' },
+        microphone: { type: 'boolean', description: 'true if it hears the microphone (mine.microphone), e.g. to record video with sound. The person’s approval names it.' },
+        folders: { ...strs, description: 'Full paths of folders on this computer it plays videos, pictures or sound from (mine.folders). The person’s approval names them.' },
         html: { type: 'string', description: 'index.html: the whole widget, inline CSS and JS.' },
         mock: {
           type: 'object',
@@ -160,6 +181,12 @@ export const ABILITY_TOOLS = [
       },
       ['collection'],
     ),
+  },
+  {
+    name: 'camera_still',
+    description:
+      'Take a still from the person’s webcam (the camera they chose in mine), to see what’s in front of it. mine asks the person first, every time unless they said always for this folder. It answers with the path of a PNG: Read it to see it. Give collection to keep it there too: you get a src like "/_files/<collection>/<name>.png" to put in a document, so a widget that lists the collection shows it. For a live feed in a widget, make a widget with "camera": true instead (see save_widget).',
+    inputSchema: obj({ collection: { type: 'string', description: 'Optional: a collection to keep the still for, so widgets can show it.' } }),
   },
   {
     name: 'list_connections',
@@ -340,6 +367,33 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
           .join('\n'),
       }
     }
+    case 'ui_context':
+      return { text: json(await app('uiContext')) }
+    case 'get_widget': {
+      const file = input.file ? String(input.file) : undefined
+      const d = await app<Record<string, any>>('widgetDetail', { name: String(input.name ?? ''), ...(file ? { file } : {}) })
+      if (file) return { text: `${d.file} in ${d.widget}:\n\n${d.text}` }
+      // what its collections hold now: a count and a few documents each, as data_list would show them
+      const away = await hidden()
+      for (const [c, about] of Object.entries((d.collections ?? {}) as Record<string, Record<string, unknown>>)) {
+        try {
+          const docs = dataCall(DIR, 'list', [c], away) as unknown[]
+          about.documents = docs.length
+          about.sample = docs.slice(0, 3)
+        } catch (err) {
+          about.unreadable = (err as Error).message
+        }
+      }
+      const { files = [], ...rest } = d
+      return {
+        text: [
+          json(rest),
+          ...(files as { path: string; bytes: number; text?: string; note?: string }[]).map((f) =>
+            f.text !== undefined ? `--- ${f.path} (${f.bytes} bytes)\n${f.text}` : `--- ${f.path} (${f.bytes} bytes): ${f.note}`,
+          ),
+        ].join('\n\n'),
+      }
+    }
     case 'save_command': {
       const n = String(input.name ?? '')
       if (!COMMAND_NAME.test(n)) return { text: 'name must be lowercase-with-dashes, like minimize-window.', isError: true }
@@ -384,7 +438,17 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       if (bad) return { text: `"${bad}" isn't a collection name. Use lowercase letters, digits, - and _.`, isError: true }
       const dir = join(DIR, 'widgets', n)
       const isNew = !existsSync(dir)
-      const meta = { title: input.title, description: input.description, examples: input.examples ?? [], data, size: input.size, minSize: input.minSize }
+      const meta = {
+        title: input.title,
+        description: input.description,
+        examples: input.examples ?? [],
+        data,
+        ...(input.camera === true ? { camera: true } : {}),
+        ...(input.microphone === true ? { microphone: true } : {}),
+        ...(Array.isArray(input.folders) && input.folders.length ? { folders: input.folders.map(String) } : {}),
+        size: input.size,
+        minSize: input.minSize,
+      }
       writeAtomic(join(dir, 'widget.json'), JSON.stringify(meta, null, 2))
       writeAtomic(join(dir, 'index.html'), String(input.html ?? ''))
       if (input.mock && typeof input.mock === 'object') writeAtomic(join(dir, 'mock.json'), JSON.stringify(input.mock, null, 2))
@@ -433,6 +497,24 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       const { name: _n, ...patch } = (input.theme ?? {}) as Record<string, unknown>
       const r = saveTheme(join(DIR, 'themes'), name, String(input.description ?? ''), patch as ThemePatch)
       return r.error ? { text: `That theme isn’t valid: ${r.error}`, isError: true } : { text: `Saved ${name} to the theme marketplace (as ${r.id}). The person can apply it from there.` }
+    }
+    case 'camera_still': {
+      const c = input.collection ? String(input.collection) : ''
+      if (c && !COLLECTION.test(c)) return { text: `"${c}" isn't a collection name. Use lowercase letters, digits, - and _.`, isError: true }
+      try {
+        // it may wait for the person to say yes
+        const r = await app<{ path: string; src?: string }>('cameraStill', { collection: c, run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000)
+        return {
+          text: [
+            `A still from the person’s camera, taken just now, is at ${r.path}. Read it to see it.`,
+            r.src ? `It’s kept for ${c} as src "${r.src}": put that in a document there and widgets listing ${c} show it.` : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        }
+      } catch (err) {
+        return { text: `No still: ${(err as Error).message}`, isError: true }
+      }
     }
     case 'list_connections':
       return { text: json(await app('connections')) }

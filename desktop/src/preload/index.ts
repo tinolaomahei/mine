@@ -50,6 +50,7 @@ const api: MineApi = {
     remove: (name) => ipcRenderer.invoke('widgets:remove', name),
     reveal: (name) => ipcRenderer.invoke('widgets:reveal', name),
     mock: (id) => ipcRenderer.invoke('widgets:mock', id),
+    folder: (id, index, path) => ipcRenderer.invoke('widgets:folder', id, index, path),
     onChange: (cb) => listen('widgets:changed', cb),
     onShow: (cb) => listen('widgets:show', cb),
     onPlace: (cb) => listen('widgets:place', cb),
@@ -114,6 +115,9 @@ const api: MineApi = {
   screens: {
     list: () => ipcRenderer.invoke('screens:list'),
     save: (screens) => ipcRenderer.invoke('screens:save', screens),
+    menu: () => ipcRenderer.invoke('screens:menu'),
+    saveMenu: (menu) => ipcRenderer.invoke('screens:saveMenu', menu),
+    select: (screen, item) => ipcRenderer.invoke('screens:select', screen, item),
   },
   computers: {
     list: () => ipcRenderer.invoke('computers:list'),
@@ -173,6 +177,7 @@ const api: MineApi = {
     feed: (samples) => ipcRenderer.send('speech:feed', samples),
     onVoice: (cb) => listen<VoiceState>('speech:voice', cb),
     onHeard: (cb) => listen<HeardSpeech>('speech:heard', cb),
+    onHearing: (cb) => listen<string>('speech:hearing', cb),
   },
   updates: {
     state: () => ipcRenderer.invoke('updates:state'),
@@ -207,6 +212,11 @@ const api: MineApi = {
   },
   context: {
     screenshot: () => ipcRenderer.invoke('context:screenshot'),
+  },
+  camera: {
+    save: (png, collection) => ipcRenderer.invoke('camera:save', png, collection),
+    onCapture: (cb) => listen('camera:capture', cb),
+    captured: (id, png, error) => ipcRenderer.invoke('camera:captured', id, png, error),
   },
 }
 

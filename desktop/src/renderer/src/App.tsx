@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
-import type { CommandsState } from '@shared/commands'
+import { canDrop, groupsOf } from '@shared/menu'
+import type { CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
+import { useVault } from './lib/useVault'
 import { canSignIn, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
-import { GRID, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
+import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
 import type { Connection } from '@shared/connections'
 import { computerOf, isRemote, showLocation, type ComputerInfo, type ComputersState } from '@shared/computers'
@@ -20,13 +22,16 @@ import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, take
 import { CollectionsShelf, ExportSummary, countOf, itemsOf, type Thing } from '@/components/Collections'
 import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
 import { useCollections } from '@/lib/useCollections'
+import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
 import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
 import { useNavigation, type Place } from '@/lib/useNavigation'
-import { shortcutOf, type ShortcutId } from '@/lib/shortcuts'
+import { keysFor, shortcutOf, type ShortcutId } from '@/lib/shortcuts'
 import { ScreenGrid } from '@/components/ScreenGrid'
 import { SETTINGS_SECTIONS, SettingsPage, type SettingsSection } from '@/components/Settings'
 import { ScreenSettings } from '@/components/ScreenSettings'
 import { ScreenSwitcher, type Stage } from '@/components/ScreenSwitcher'
+import { ScreenDock } from '@/components/ScreenDock'
+import { ICON_NAMES } from '@/lib/menuIcons'
 import { clampBox, rowsUsed, settle, whereIs } from '@/lib/grid'
 import { useScreens } from '@/lib/useScreens'
 import { cn } from '@/lib/utils'
@@ -44,7 +49,7 @@ import { SignInCard } from '@/components/SignIn'
 import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
 import { findMentions } from '@/lib/mentions'
 import { VoiceWay } from '@/components/VoiceWay'
-import { AbilitiesContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type RunFrom } from '@/lib/abilities'
+import { AbilitiesContext, CommandShelfContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type PutCommands, type RunFrom } from '@/lib/abilities'
 import { stopIntent } from '@/lib/intent'
 import { useConversation } from '@/lib/useConversation'
 import { useSpeech } from '@/lib/useSpeech'
@@ -166,7 +171,26 @@ export default function App() {
     if (harness && settings && !settings.decisions && setup === null) setSetup('first')
   }, [harness, settings, setup])
   const decisionsOn = !!settings?.decisions && settings.decisions.provider !== 'off'
+  // When instant commands can't run, say so in the thread (once, until they work again) rather than quietly handing everything to the agent.
+  const decisionsWarned = useRef(false)
+  const warnDecisions = (why: string) => {
+    if (decisionsWarned.current) return
+    decisionsWarned.current = true
+    convo.note(`Instant commands aren’t working: ${why.replace(/\.?\s*$/, '.')} Say “decisions settings” to fix it. Until then, everything goes to the agent.`)
+  }
+  // Pairing a vault forgets the decisions key on this computer: point out when the vault doesn't have it yet.
+  const vault = useVault()
+  const vaultUrl = vault?.paired?.url
+  useEffect(() => {
+    if (!vaultUrl || !decisionsOn) return
+    void window.mine.decisions.status().then((s) => {
+      const p = s.settings?.provider
+      if (p && p !== 'off' && !s.keys[p]) warnDecisions(`your ${decisionProvider(p).name} key isn’t in your vault yet`)
+    })
+  }, [vaultUrl, decisionsOn])
   const setAndKeep = async (patch: Partial<Settings>) => setSettings(await window.mine.settings.set(patch))
+  const [cameras, setCameras] = useState<string[]>([])
+  const [microphones, setMicrophones] = useState<string[]>([])
 
   // ---- what the person and agents have added: commands, widgets ---------------
 
@@ -345,6 +369,7 @@ export default function App() {
 
   const screensApi = useScreens()
   const screens = useMemo(() => screensApi.screens ?? [], [screensApi.screens])
+  const menuGroups = useMemo(() => groupsOf(screensApi.menu), [screensApi.menu])
   // the panel used to be a window in the corner; a remembered 'window' is the panel now
   const [chat, setChatState] = useState<ChatState>(() => asChat(remembered<string>('mine.chat', 'full')))
   const [panelWidth, setPanelWidth] = useState(() => clampPanel(remembered<number>('mine.panel', PANEL.width)))
@@ -352,6 +377,11 @@ export default function App() {
   const [stage, setStage] = useState<Stage | null>(() => remembered<Stage | null>('mine.stage', null))
   const [market, setMarket] = useState<MarketFilter>('all')
   const [marketKind, setMarketKind] = useState<MarketKind>('widgets')
+  // the glass dock along the bottom of a screen, and whether it's tucked away
+  const [dockHidden, setDockHidden] = useState(() => remembered<boolean>('mine.screenDock.hidden', false))
+  useEffect(() => remember('mine.screenDock.hidden', dockHidden), [dockHidden])
+  // bumped to reload every widget on the screen showing
+  const [reloadAll, setReloadAll] = useState(0)
 
   // themes in the marketplace, and the look on screen now
   const [themes, setThemes] = useState<ThemeInfo[]>([])
@@ -476,6 +506,25 @@ export default function App() {
   /** Where a widget goes when no screen is named: the one showing, else the last one used. */
   const targetScreen = () => currentScreen ?? screens.find((s) => s.id === lastScreen.current) ?? screens[0] ?? null
   const widgetById = (id: string) => widgets.find((w) => w.id === id) ?? widgets.find((w) => w.name === id && w.source === 'yours')
+
+  // the widget the person selected on the screen in view: agents are told it's what "this" means (main/ui-context.ts)
+  const [picked, setPicked] = useState<{ screen: string; item: string } | null>(null)
+  const pickedItem = picked && currentScreen?.id === picked.screen ? currentScreen.items.find((i) => i.id === picked.item) : undefined
+  const pickedWidget = pickedItem ? widgetById(pickedItem.widget) : undefined
+  // leaving the screen, or taking the widget off it, lets go of it
+  useEffect(() => {
+    if (picked && !pickedItem) setPicked(null)
+  }, [picked, pickedItem])
+  useEffect(() => {
+    if (!picked) return
+    void window.mine.screens.select(picked.screen, picked.item)
+    return () => void window.mine.screens.select(picked.screen, null)
+  }, [picked?.screen, picked?.item])
+  const unpick = () => {
+    // a widget keeping focus would pick itself again as the window comes back
+    if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur()
+    setPicked(null)
+  }
 
   /** Widgets the person folded away in the conversation; every showing of one folds together. */
   const [chatHidden, setChatHidden] = useState<ReadonlySet<string>>(() => new Set())
@@ -1075,6 +1124,20 @@ export default function App() {
   // Everything you can click in mine can also be said, and run by an agent.
   // New features belong in this list too.
 
+  // commands the parts of mine add while they're showing (useCommands)
+  const [shelf, setShelf] = useState<Record<string, AppCommand[]>>({})
+  const putCommands = useCallback<PutCommands>(
+    (id, cmds) =>
+      setShelf((s) => {
+        if (!cmds && !(id in s)) return s
+        const next = { ...s }
+        if (cmds) next[id] = cmds
+        else delete next[id]
+        return next
+      }),
+    [],
+  )
+
   const appCommands: AppCommand[] = [
     {
       name: 'new-conversation',
@@ -1142,7 +1205,7 @@ export default function App() {
             description: 'Change which agent mine hands work to.',
             examples: found.slice(0, 3).map((h) => `switch to ${h.name}`),
             params: {
-              agent: { description: 'Which agent to use', options: found.map((h) => ({ value: h.id, description: `${h.name} by ${h.vendor}` })) },
+              agent: { about: 'agent', description: 'Which agent to use', options: found.map((h) => ({ value: h.id, description: `${h.name} by ${h.vendor}` })) },
             },
             canUndo: true,
             run: async ({ agent }: Record<string, string>) => {
@@ -1182,6 +1245,7 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'compact-conversation',
+            where: ['conversation'],
             title: 'Compact the conversation',
             description: `Have ${harness.name} summarise this conversation so far to free up its context. It also does this by itself when the context is nearly full. Same as typing /compact.`,
             examples: ['compact the conversation', 'free up some context', 'summarise and compact', 'the context is full'],
@@ -1221,7 +1285,7 @@ export default function App() {
               'Bring one of the open conversations to the front. The others keep going in the background; nothing stops.',
             examples: ['switch to the other conversation', 'go to the chat about the logo', 'show me the one that’s working', 'back to my other chat'],
             params: {
-              conversation: {
+              conversation: { about: 'conversation',
                 description: 'Which open conversation',
                 options: convo.live
                   .filter((c) => c.id !== convo.id)
@@ -1240,11 +1304,12 @@ export default function App() {
       ? [
           {
             name: 'close-conversation',
+            where: ['conversation', 'history'],
             title: 'Close a conversation',
             description: 'Close one of the open conversations. It stays in past conversations to reopen later. One whose agent is working has to stop first.',
             examples: ['close this conversation', 'close the other chat', 'put that conversation away'],
             params: {
-              conversation: {
+              conversation: { about: 'conversation',
                 description: 'Which open conversation',
                 options: convo.live
                   .filter((c) => !c.runId)
@@ -1267,7 +1332,7 @@ export default function App() {
             description: 'Stop the agent working in one of the other open conversations, without switching to it.',
             examples: ['stop the other agent', 'stop the background chat', 'cancel the one about the logo'],
             params: {
-              conversation: {
+              conversation: { about: 'conversation',
                 description: 'Which working conversation',
                 options: convo.live.filter((c) => c.runId && c.id !== convo.id).map((c) => ({ value: c.id, description: c.title })),
               },
@@ -1282,6 +1347,7 @@ export default function App() {
       : []),
     {
       name: 'show-conversation-list',
+      where: ['conversation'],
       title: 'Show the conversation list',
       description: 'Show or hide the list of conversations beside the full-screen conversation, with what each agent is doing.',
       examples: ['show my conversations list', 'hide the conversation list', 'show the sidebar of chats'],
@@ -1313,7 +1379,7 @@ export default function App() {
             description: 'Go back to one of the past conversations and carry on with it.',
             examples: ['open the conversation about the logo', 'go back to yesterday’s chat', 'continue where we left off'],
             params: {
-              conversation: {
+              conversation: { about: 'conversation',
                 description: 'Which past conversation',
                 options: recent.filter((c) => c.id !== convo.id).map((c) => ({ value: c.id, description: c.title })),
               },
@@ -1353,7 +1419,7 @@ export default function App() {
               'Move the agents to another computer mine reaches over SSH (or back to this one). They work there in the folder last used on it; mine itself, its data and connections stay here.',
             examples: ['work on the dev box', 'switch to my cloud server', 'go back to this computer', 'run the agent on the home server'],
             params: {
-              computer: {
+              computer: { about: 'computer',
                 description: 'Which computer',
                 required: true,
                 options: [{ value: 'this', description: 'This computer, where mine runs' }, ...computerList.map((c) => ({ value: c.id, description: `${c.name} (${c.destination})` }))],
@@ -1372,7 +1438,7 @@ export default function App() {
             description: 'Connect to one of the other computers again to see that mine can reach it and which agents it has.',
             examples: ['is the dev box up', 'check my server', 'can you reach the home server', 'which agents are on the cloud box'],
             params: {
-              computer: { description: 'Which computer (the one in use, if not said)', options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              computer: { about: 'computer', description: 'Which computer (the one in use, if not said)', options: computerList.map((c) => ({ value: c.id, description: c.name })) },
             },
             canUndo: false,
             run: async ({ computer }: Record<string, string>) => {
@@ -1394,7 +1460,7 @@ export default function App() {
             description: 'Stop working on one of the other computers and take it off mine’s list. Nothing on it changes.',
             examples: ['remove the dev box', 'forget my old server', 'take the home server off the list'],
             params: {
-              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              computer: { about: 'computer', description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
             },
             canUndo: false,
             run: async ({ computer }: Record<string, string>, _said: string, from?: RunFrom) => {
@@ -1407,6 +1473,7 @@ export default function App() {
       : []),
     {
       name: 'keep-going-alone',
+      where: ['conversation'],
       title: 'Keep going on your own',
       description:
         'Let the agent working on another computer carry on without asking: anything that needs a yes (running commands, editing files) is allowed, so it doesn’t stall while the laptop is closed. Or turn that off so it asks again. Only the person can turn it on.',
@@ -1437,8 +1504,8 @@ export default function App() {
               'Put one of the person’s connected tools (Jira, Linear, GitHub…) in another computer’s kit, so an agent there reaches it by itself with the laptop shut. Opens a sign-in for that computer. Only the person can do this.',
             examples: ['give the dev box access to Jira', 'let my server use Linear', 'add GitHub to the cloud box’s kit', 'the agent on the dev box needs Notion'],
             params: {
-              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
-              connection: {
+              computer: { about: 'computer', description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: { about: 'connection',
                 description: 'Which tool',
                 required: true,
                 options: (allConns?.connections ?? []).filter((c) => c.status === 'connected').map((c) => ({ value: c.id, description: c.name })),
@@ -1466,8 +1533,8 @@ export default function App() {
             description: 'For a tool in another computer’s kit: whether a run going on its own there may change things in that account, or only read. Only the person can allow changes.',
             examples: ['let the dev box update Jira tickets', 'the server can only read Linear', 'don’t let the cloud box change anything in Notion'],
             params: {
-              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
-              connection: {
+              computer: { about: 'computer', description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: { about: 'connection',
                 description: 'Which tool in its kit',
                 required: true,
                 options: Object.values(kits).flatMap((k) => k.items.map((i) => ({ value: i.connection, description: `${i.name} on ${computerName(k.computer)}` }))),
@@ -1496,8 +1563,8 @@ export default function App() {
             description: 'Take one of the person’s tools out of another computer’s kit: its sign-in there is deleted.',
             examples: ['take Jira off the dev box', 'the server doesn’t need Linear any more', 'remove GitHub from the cloud box'],
             params: {
-              computer: { description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
-              connection: {
+              computer: { about: 'computer', description: 'Which computer', required: true, options: computerList.map((c) => ({ value: c.id, description: c.name })) },
+              connection: { about: 'connection',
                 description: 'Which tool',
                 required: true,
                 options: Object.values(kits).flatMap((k) => k.items.map((i) => ({ value: i.connection, description: `${i.name} on ${computerName(k.computer)}` }))),
@@ -1604,6 +1671,52 @@ export default function App() {
         return { say: on ? 'Listening for your voice' : 'Back to tap to talk', undo: () => void setAndKeep({ handsFree: was }) }
       },
     },
+    ...(cameras.length
+      ? [
+          {
+            name: 'choose-camera',
+            title: 'Choose the camera',
+            description: 'Pick which webcam mine uses: for the live video in widgets that show the camera, and for stills agents or @camera take.',
+            examples: ['use my other camera', 'switch to the external webcam', 'change the camera', 'use the default camera'],
+            params: {
+              camera: {
+                description: 'Which camera',
+                options: [{ value: 'default', description: 'Whatever the system uses by default' }, ...cameras.map((c) => ({ value: c, description: c }))],
+              },
+            },
+            canUndo: true,
+            run: async ({ camera }: Record<string, string>) => {
+              if (camera !== 'default' && !cameras.includes(camera)) throw new Error('There’s no camera like that.')
+              const was = settings?.camera ?? ''
+              await setAndKeep({ camera: camera === 'default' ? '' : camera })
+              return { say: camera === 'default' ? 'Using the default camera' : `Using ${camera}`, undo: () => void setAndKeep({ camera: was }) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(microphones.length
+      ? [
+          {
+            name: 'choose-microphone',
+            title: 'Choose the microphone',
+            description: 'Pick which microphone mine uses: for talking to mine, and for widgets that hear the mic (recording video with sound).',
+            examples: ['use my other microphone', 'switch to the headset mic', 'change the mic', 'use the default microphone'],
+            params: {
+              microphone: {
+                description: 'Which microphone',
+                options: [{ value: 'default', description: 'Whatever the system uses by default' }, ...microphones.map((m) => ({ value: m, description: m }))],
+              },
+            },
+            canUndo: true,
+            run: async ({ microphone }: Record<string, string>) => {
+              if (microphone !== 'default' && !microphones.includes(microphone)) throw new Error('There’s no microphone like that.')
+              const was = settings?.microphone ?? ''
+              await setAndKeep({ microphone: microphone === 'default' ? '' : microphone })
+              return { say: microphone === 'default' ? 'Using the default microphone' : `Using ${microphone}`, undo: () => void setAndKeep({ microphone: was }) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     {
       name: 'open-settings',
       title: 'Settings',
@@ -1779,6 +1892,7 @@ export default function App() {
     },
     {
       name: 'close-explorer',
+      where: ['explorer'],
       title: 'Close the file explorer',
       description: 'Close the full-screen file explorer.',
       examples: ['close the explorer', 'exit full screen', 'hide the files'],
@@ -1791,6 +1905,7 @@ export default function App() {
     },
     {
       name: 'save-file',
+      where: ['explorer'],
       title: 'Save the file',
       description: 'Save the file open in the file explorer.',
       examples: ['save the file', 'save this', 'save my changes'],
@@ -1804,6 +1919,7 @@ export default function App() {
     },
     {
       name: 'close-file',
+      where: ['explorer'],
       title: 'Close the file',
       description: 'Close the file tab that’s open in the file explorer.',
       examples: ['close this file', 'close the tab', 'close this tab'],
@@ -1817,6 +1933,7 @@ export default function App() {
     },
     {
       name: 'markdown-view',
+      where: ['explorer'],
       title: 'Markdown preview or edit',
       description: 'Switch the Markdown file open in the explorer between its rendered preview and editing its text.',
       examples: ['show the preview', 'edit the markdown', 'switch to source', 'show it rendered'],
@@ -1866,7 +1983,7 @@ export default function App() {
             title: 'Open a screen',
             description: 'Go to one of the person’s screens: pages of widgets they’ve arranged.',
             examples: [`open ${screens[0].name.toLowerCase()}`, 'go to my work screen', 'show my screen'],
-            params: { screen: { description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: false,
             run: ({ screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen)
@@ -1877,12 +1994,13 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'rename-screen',
+            where: ['screen', 'screen-settings'],
             title: 'Rename a screen',
             description: 'Give a screen a new name.',
             examples: ['rename this screen to Work', 'call this screen Mornings'],
             params: {
               name: { description: 'The new name', text: true, required: true },
-              screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
             },
             canUndo: true,
             run: ({ name, screen }: Record<string, string>) => {
@@ -1896,10 +2014,11 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'screen-settings',
+            where: ['screen', 'screen-settings'],
             title: 'Screen settings',
             description: 'Open one screen’s settings: its name, and the working folder and theme mine switches to when it opens.',
             examples: ['open this screen’s settings', 'screen settings', 'set up the work screen', 'change this screen’s defaults'],
-            params: { screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: false,
             run: ({ screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
@@ -1910,6 +2029,7 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'set-screen-folder',
+            where: ['screen', 'screen-settings'],
             title: 'Set a screen’s folder',
             description: 'Choose the working folder mine switches to whenever a screen opens, or clear it so the screen keeps whatever folder mine is in.',
             examples: ['work in this folder whenever I open this screen', 'pick a folder for the work screen', 'this screen doesn’t need a folder', 'set the screen’s working directory'],
@@ -1923,7 +2043,7 @@ export default function App() {
                   { value: 'none', description: 'None: opening the screen keeps whatever folder mine is in' },
                 ],
               },
-              screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
             },
             canUndo: true,
             run: async ({ folder, screen }: Record<string, string>) => {
@@ -1939,6 +2059,7 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'set-screen-theme',
+            where: ['screen', 'screen-settings'],
             title: 'Set a screen’s theme',
             description: 'Choose the theme mine switches to whenever a screen opens, or none so the screen keeps the current theme.',
             examples: ['use harbour on this screen', 'give the work screen its own theme', 'this screen doesn’t need a theme', 'set the screen’s theme'],
@@ -1951,7 +2072,7 @@ export default function App() {
                   ...themes.filter((t) => !t.error).map((t) => ({ value: t.id, description: t.name })),
                 ],
               },
-              screen: { description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
             },
             canUndo: true,
             run: async ({ theme, screen }: Record<string, string>) => {
@@ -1968,7 +2089,7 @@ export default function App() {
             title: 'Delete a screen',
             description: 'Delete one of the person’s screens and the widgets placed on it, after they say yes to it. Their data stays.',
             examples: ['delete this screen', 'get rid of the work screen', 'remove that screen'],
-            params: { screen: { description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: true,
             run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
               const r = await deleteScreen(screen, from)
@@ -1991,6 +2112,222 @@ export default function App() {
         return { say: `Made ${s.name}`, quiet: true }
       },
     },
+    {
+      name: 'new-screen-group',
+      title: 'New group of screens',
+      description: 'Make a named group in the screens menu, to keep screens (and other groups) together. It can start with a screen in it.',
+      examples: ['make a group called Work', 'group my screens', 'new folder in the screens menu', 'put this screen in a new group'],
+      params: {
+        name: { description: 'What to call it', text: true },
+        screen: { about: 'screen', description: 'A screen to put in it (optional)', options: [{ value: 'this', description: 'The screen showing now' }, ...screens.map((s) => ({ value: s.id, description: s.name }))] },
+        inside: { description: 'A group to make it in (optional; the top of the menu if not said)', options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) },
+      },
+      canUndo: true,
+      run: ({ name, screen, inside }: Record<string, string>) => {
+        const before = screensApi.menu
+        const g = screensApi.newGroup(name ?? '', menuGroups.some((x) => x.group.id === inside) ? inside : null)
+        const s = screen === 'this' ? targetScreen() : screens.find((x) => x.id === screen)
+        if (s) screensApi.moveInMenu(s.id, { target: g.id, where: 'into' })
+        return { say: s ? `Made ${g.name} with ${s.name} in it` : `Made ${g.name}`, undo: () => screensApi.setMenu(before) }
+      },
+    },
+    ...(menuGroups.length
+      ? [
+          {
+            name: 'move-to-group',
+            title: 'Move into a group',
+            description: 'Put a screen, or a whole group, into one of the groups in the screens menu, or back out at the top level.',
+            examples: ['put this screen in the Work group', 'move the journal screen into Personal', 'take this screen out of its group', 'put the clients group inside Work'],
+            params: {
+              item: {
+                description: 'What to move',
+                required: true,
+                options: [
+                  { value: 'this', description: 'The screen showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
+                ],
+              },
+              group: {
+                description: 'Where it goes',
+                required: true,
+                options: [{ value: 'top', description: 'The top level, in no group' }, ...menuGroups.map(({ group }) => ({ value: group.id, description: group.name }))],
+              },
+            },
+            canUndo: true,
+            run: ({ item, group }: Record<string, string>) => {
+              const id = item === 'this' ? targetScreen()?.id : item
+              const what = screens.find((s) => s.id === id)?.name ?? menuGroups.find((x) => x.group.id === id)?.group.name
+              if (!id || !what) throw new Error('There’s nothing like that in the menu.')
+              const to = menuGroups.find((x) => x.group.id === group)?.group
+              if (group !== 'top' && !to) throw new Error('There’s no group like that.')
+              const before = screensApi.menu
+              const drop = to ? ({ target: to.id, where: 'into' } as const) : ({ target: null, where: 'end' } as const)
+              if (!canDrop(before, id, drop)) throw new Error(to ? `${what} can’t go in ${to.name}.` : `${what} can’t move there.`)
+              screensApi.moveInMenu(id, drop)
+              return { say: to ? `Moved ${what} into ${to.name}` : `Moved ${what} to the top`, undo: () => screensApi.setMenu(before) }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'rename-screen-group',
+            title: 'Rename a group of screens',
+            description: 'Give one of the groups in the screens menu a new name.',
+            examples: ['rename the Work group to Clients', 'call that group Personal', 'rename the group'],
+            params: {
+              group: { about: 'group', description: 'Which group', required: true, options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) },
+              name: { description: 'The new name', text: true, required: true },
+            },
+            canUndo: true,
+            run: ({ group, name }: Record<string, string>) => {
+              const g = menuGroups.find((x) => x.group.id === group)?.group
+              if (!g) throw new Error('There’s no group like that.')
+              if (!name?.trim()) throw new Error('Say what to call it.')
+              screensApi.setGroup(g.id, { name })
+              return { say: `Renamed ${g.name} to ${name.trim()}`, undo: () => screensApi.setGroup(g.id, { name: g.name }) }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'ungroup-screens',
+            title: 'Ungroup',
+            description: 'Take a group away from the screens menu. The screens and groups in it stay, where the group was.',
+            examples: ['ungroup Work', 'remove the Personal group', 'get rid of that folder in the screens menu'],
+            params: { group: { about: 'group', description: 'Which group', required: true, options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) } },
+            canUndo: true,
+            run: ({ group }: Record<string, string>) => {
+              const g = menuGroups.find((x) => x.group.id === group)?.group
+              if (!g) throw new Error('There’s no group like that.')
+              return { say: `Ungrouped ${g.name}`, undo: screensApi.removeGroup(g.id) }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'open-screen-group',
+            title: 'Open or close a group',
+            description: 'Show or hide what’s in one of the groups in the screens menu.',
+            examples: ['collapse the Work group', 'expand Personal', 'close all the groups'],
+            params: {
+              group: { about: 'group', description: 'Which group', required: true, options: [{ value: 'all', description: 'Every group' }, ...menuGroups.map(({ group }) => ({ value: group.id, description: group.name }))] },
+              open: { description: 'Open or closed', required: true, options: [{ value: 'open', description: 'Show what’s in it' }, { value: 'closed', description: 'Fold it away' }] },
+            },
+            canUndo: false,
+            run: ({ group, open }: Record<string, string>) => {
+              const list = group === 'all' ? menuGroups.map((x) => x.group) : menuGroups.filter((x) => x.group.id === group).map((x) => x.group)
+              if (!list.length) throw new Error('There’s no group like that.')
+              for (const g of list) screensApi.setGroup(g.id, { open: open !== 'closed' })
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(screens.length > 1 || menuGroups.length
+      ? [
+          {
+            name: 'reorder-screens',
+            title: 'Move in the screens menu',
+            description: 'Move a screen or a group up or down among its neighbours in the screens menu, or to the top or bottom of them.',
+            examples: ['move this screen up', 'put the Work group at the top', 'move journal to the bottom', 'move this screen down one'],
+            params: {
+              item: {
+                description: 'What to move',
+                required: true,
+                options: [
+                  { value: 'this', description: 'The screen showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
+                ],
+              },
+              way: {
+                description: 'Which way',
+                required: true,
+                options: [
+                  { value: 'up', description: 'Up one' },
+                  { value: 'down', description: 'Down one' },
+                  { value: 'top', description: 'To the top' },
+                  { value: 'bottom', description: 'To the bottom' },
+                ],
+              },
+            },
+            canUndo: true,
+            run: ({ item, way }: Record<string, string>) => {
+              const id = item === 'this' ? targetScreen()?.id : item
+              if (!id || (way !== 'up' && way !== 'down' && way !== 'top' && way !== 'bottom')) throw new Error('Say what to move, and up, down, top or bottom.')
+              const what = screens.find((s) => s.id === id)?.name ?? menuGroups.find((x) => x.group.id === id)?.group.name
+              if (!what) throw new Error('There’s nothing like that in the menu.')
+              const before = screensApi.menu
+              screensApi.shiftInMenu(id, way)
+              return { say: `Moved ${what} ${way === 'top' || way === 'bottom' ? `to the ${way}` : way}`, undo: () => screensApi.setMenu(before) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(screens.length || menuGroups.length
+      ? [
+          {
+            name: 'set-menu-icon',
+            title: 'Change an icon in the screens menu',
+            description: 'Choose the icon a screen or a group wears in the screens menu, or go back to the plain one.',
+            examples: ['give this screen a rocket icon', 'use a briefcase for the Work group', 'change the icon', 'put a calendar icon on my planning screen'],
+            params: {
+              item: {
+                description: 'Which screen or group',
+                options: [
+                  { value: 'this', description: 'The screen showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
+                ],
+              },
+              icon: {
+                description: 'Which icon',
+                required: true,
+                options: [{ value: 'plain', description: 'The plain one: a screen or a folder' }, ...MENU_ICONS.map((k) => ({ value: k, description: ICON_NAMES[k] }))],
+              },
+            },
+            canUndo: true,
+            run: ({ item, icon }: Record<string, string>) => {
+              const to = icon === 'plain' ? null : isMenuIcon(icon) ? icon : undefined
+              if (to === undefined) throw new Error('There’s no icon like that.')
+              const g = menuGroups.find((x) => x.group.id === item)?.group
+              if (g) {
+                screensApi.setGroup(g.id, { icon: to })
+                return { say: `${g.name} wears ${to ? ICON_NAMES[to] : 'the plain icon'}`, undo: () => screensApi.setGroup(g.id, { icon: g.icon ?? null }) }
+              }
+              const s = screens.find((x) => x.id === item) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              screensApi.setIcon(s.id, to)
+              return { say: `${s.name} wears ${to ? ICON_NAMES[to] : 'the plain icon'}`, undo: () => screensApi.setIcon(s.id, s.icon ?? null) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'screen-dock',
+      where: ['screen'],
+      title: 'Show or hide the dock',
+      description: 'Show or tuck away the glass dock along the bottom of a screen, with its actions: add widgets, reload them, sync, and settings.',
+      examples: ['hide the dock', 'show the dock', 'bring back the bottom bar', 'tuck the toolbar away'],
+      params: { show: { description: 'Show or hide it', required: true, options: [{ value: 'show', description: 'Show it' }, { value: 'hide', description: 'Tuck it away' }] } },
+      canUndo: false,
+      run: ({ show }: Record<string, string>) => {
+        setDockHidden(show === 'hide')
+        return { quiet: true }
+      },
+    },
+    ...(currentScreen?.items.length
+      ? [
+          {
+            name: 'reload-widgets',
+            where: ['screen'],
+            title: 'Reload the widgets',
+            description: 'Reload every widget on the screen showing, as if it had just opened.',
+            examples: ['refresh the widgets', 'reload this screen', 'refresh my screen', 'reload everything'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              setReloadAll((n) => n + 1)
+              return { say: 'Reloaded the widgets' }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(themes.some((t) => !t.error)
       ? [
           {
@@ -1999,7 +2336,7 @@ export default function App() {
             description: 'Change mine’s whole look to one of the themes in the marketplace: mine’s own or the person’s.',
             examples: [`switch to the ${themes.find((t) => t.source === 'native' && t.name !== 'Bloom')?.name ?? 'Bloom'} theme`, 'use my brand theme', 'change the theme', 'go back to bloom'],
             params: {
-              theme: {
+              theme: { about: 'theme',
                 description: 'Which theme',
                 options: themes.filter((t) => !t.error).map((t) => ({ value: t.id, description: `${t.name}: ${t.description.split(/(?<=\.)\s/)[0]}` })),
               },
@@ -2035,7 +2372,7 @@ export default function App() {
             title: 'Remove one of my themes',
             description: 'Delete one of the person’s own themes from the marketplace, after they say yes to it. It doesn’t change the look on screen.',
             examples: ['remove that theme', 'delete my old theme', 'get rid of that theme'],
-            params: { theme: { description: 'Which of their themes', options: yourThemes.map((t) => ({ value: t.id, description: t.name })) } },
+            params: { theme: { about: 'theme', description: 'Which of their themes', options: yourThemes.map((t) => ({ value: t.id, description: t.name })) } },
             canUndo: false,
             run: async ({ theme }: Record<string, string>, _said: string, from?: RunFrom) => {
               const t = yourThemes.find((x) => x.id === theme)
@@ -2053,7 +2390,7 @@ export default function App() {
             title: 'Delete one of my widgets',
             description: 'Delete one of the person’s own widgets, after they say yes to it. It comes off every screen it’s on; the data it kept stays.',
             examples: ['delete that widget', 'remove my reading widget', 'get rid of that widget', 'uninstall a widget'],
-            params: { widget: { description: 'Which of their widgets', options: yourWidgets.map((w) => ({ value: w.id, description: w.title })) } },
+            params: { widget: { about: 'widget', description: 'Which of their widgets', options: yourWidgets.map((w) => ({ value: w.id, description: w.title })) } },
             canUndo: false,
             run: async ({ widget }: Record<string, string>, _said: string, from?: RunFrom) => {
               const w = yourWidgets.find((x) => x.id === widget)
@@ -2130,7 +2467,7 @@ export default function App() {
             description: 'Start signing in to one of the person’s tools on that tool’s own page in the browser, for the ones on their checklist that connect by signing in.',
             examples: ['sign in to Linear', 'log in to Jira', 'connect my Notion account'],
             params: {
-              connection: {
+              connection: { about: 'connection',
                 description: 'Which tool',
                 options: conns.connections.filter((c) => c.way.auth === 'oauth' && c.status !== 'connected').map((c) => ({ value: c.id, description: c.name })),
               },
@@ -2154,7 +2491,7 @@ export default function App() {
             description:
               'Take one of the person’s tools off the screen in use, after they say yes to it. If another screen uses it, it stays connected there. If not, mine forgets its sign-in or token, stops its syncs, and takes what it synced out of their widgets.',
             examples: ['disconnect Jira', 'remove the GitHub connection', 'take Slack off this screen', 'forget my calendar'],
-            params: { connection: { description: 'Which tool', options: conns.connections.map((c) => ({ value: c.id, description: c.account ? `${c.name} (${c.account})` : c.name })) } },
+            params: { connection: { about: 'connection', description: 'Which tool', options: conns.connections.map((c) => ({ value: c.id, description: c.account ? `${c.name} (${c.account})` : c.name })) } },
             canUndo: false,
             run: async ({ connection }: Record<string, string>, _said: string, from?: RunFrom) => {
               const c = conns.connections.find((x) => x.id === connection)
@@ -2170,12 +2507,13 @@ export default function App() {
       ? [
           {
             name: 'use-connection-here',
+            where: ['screen', 'screen-settings'],
             title: 'Use a connection on this screen',
             description:
               'Use one of the person’s connections from another screen on the screen in use as well, signed in as the same account, so its data shows here too. For a different account, connect the tool again instead.',
             examples: ['use my Jira from the other screen here', 'add the Acme GitHub to this screen', 'share Slack with this screen'],
             params: {
-              connection: {
+              connection: { about: 'connection',
                 description: 'Which connection',
                 options: elsewhere.map((c) => ({ value: c.id, description: `${c.name}${c.account ? ` (${c.account})` : ''}, ${whereItIs(c, everywhere).toLowerCase()}` })),
               },
@@ -2199,7 +2537,7 @@ export default function App() {
             description: 'Fetch fresh data now from the person’s connected tools (all of them, or one) instead of waiting for the next sync.',
             examples: ['sync now', 'refresh my Jira issues', 'update my calendar'],
             params: {
-              connection: {
+              connection: { about: 'connection',
                 description: 'Which tool',
                 options: [
                   { value: 'all', description: 'All of them' },
@@ -2220,7 +2558,7 @@ export default function App() {
             description:
               'Stop one of the syncs that pulls data from a connected tool, after the person says yes to it, and take what it brought in out of the widgets. The tool stays connected.',
             examples: ['stop syncing my GitHub issues', 'turn off the calendar sync', 'stop pulling Jira issues'],
-            params: { source: { description: 'Which sync', options: conns.sources.map((s) => ({ value: s.id, description: s.title })) } },
+            params: { source: { about: 'source', description: 'Which sync', options: conns.sources.map((s) => ({ value: s.id, description: s.title })) } },
             canUndo: false,
             run: async ({ source }: Record<string, string>, _said: string, from?: RunFrom) => {
               const s = conns.sources.find((x) => x.id === source)
@@ -2278,7 +2616,7 @@ export default function App() {
     },
     ...(collections.length
       ? ((): AppCommand[] => {
-          const which = { description: 'Which collection', options: collections.map((c) => ({ value: c.id, description: c.name })) }
+          const which: CommandParam = { about: 'collection', description: 'Which collection', options: collections.map((c) => ({ value: c.id, description: c.name })) }
           const inside = collections.flatMap((c) => itemsOf(c, things)).filter((t, i, all) => all.findIndex((x) => x.kind === t.kind && x.id === t.id) === i)
           return [
             {
@@ -2418,7 +2756,7 @@ export default function App() {
             description: 'Hand a widget that’s showing an error to the agent, with the error, so it can work out what’s wrong and fix it.',
             examples: ['fix that widget', 'the widget’s broken, sort it out', 'get the agent to fix the error', 'why is that widget erroring'],
             params: {
-              widget: {
+              widget: { about: 'widget',
                 description: 'Which widget',
                 options: widgets
                   .filter((w) => w.source === 'yours' && (w.error || widgetErrors[w.id]))
@@ -2433,6 +2771,38 @@ export default function App() {
           } satisfies AppCommand,
         ]
       : []),
+    ...(currentScreen?.items.length
+      ? [
+          {
+            name: 'select-widget',
+            where: ['screen'],
+            title: 'Select a widget to ask about',
+            description:
+              'Select one of the widgets on the screen in view, or let go of the selected one. The agent is told which widget is selected, with its data and where that comes from, so the person can ask about "this".',
+            examples: ['select the pull requests widget', 'I want to ask about the calendar', 'focus on this chart', 'deselect the widget'],
+            params: {
+              widget: { about: 'placed',
+                description: 'Which widget on this screen, or none',
+                options: [
+                  ...currentScreen.items.map((i) => ({ value: i.id, description: widgetById(i.widget)?.title ?? i.widget })),
+                  { value: 'none', description: 'None: let go of the selected widget' },
+                ],
+              },
+            },
+            canUndo: false,
+            run: ({ widget }: Record<string, string>) => {
+              if (widget === 'none') {
+                unpick()
+                return { say: 'Nothing selected' }
+              }
+              const it = currentScreen.items.find((i) => i.id === widget)
+              if (!it) throw new Error('That widget isn’t on this screen.')
+              setPicked({ screen: currentScreen.id, item: it.id })
+              return { say: `Selected ${widgetById(it.widget)?.title ?? it.widget}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(widgets.some((w) => w.approved && !w.error)
       ? [
           {
@@ -2441,7 +2811,7 @@ export default function App() {
             description: 'Put a widget on the screen that’s showing (or the last one used), at the first free spot, and show it.',
             examples: ['add the clock to this screen', 'put my to-dos on the screen', 'pin the habits widget here'],
             params: {
-              widget: {
+              widget: { about: 'widget',
                 description: 'Which widget',
                 options: widgets
                   .filter((w) => w.approved && !w.error)
@@ -2461,11 +2831,12 @@ export default function App() {
       ? [
           {
             name: 'hide-widget-in-chat',
+            where: ['conversation'],
             title: 'Hide or show a widget in the conversation',
             description: 'Fold a widget shown in the conversation down to its name, or open it out again. It stays on any screen it’s on.',
             examples: ['hide that widget', 'collapse the clock in the chat', 'show the to-dos widget again', 'fold away the weather card'],
             params: {
-              widget: {
+              widget: { about: 'widget',
                 description: 'Which widget',
                 options: widgets
                   .filter((w) => w.approved && !w.error)
@@ -2491,10 +2862,11 @@ export default function App() {
           return [
             {
               name: 'remove-from-screen',
+              where: ['screen'],
               title: 'Take a widget off the screen',
               description: `Take a widget off the ${s.name} screen, after the person says yes to it. Its data stays.`,
               examples: ['take the clock off', 'remove the notes from this screen', 'get rid of that widget'],
-              params: { item: { description: 'Which widget on the screen', options: items } } as AppCommand['params'],
+              params: { item: { about: 'placed', description: 'Which widget on the screen', options: items } } as AppCommand['params'],
               canUndo: true,
               run: async ({ item }: Record<string, string>, _said: string, from?: RunFrom) => {
                 const it = s.items.find((i) => i.id === item)
@@ -2506,11 +2878,12 @@ export default function App() {
             } satisfies AppCommand,
             {
               name: 'arrange-widget',
+              where: ['screen'],
               title: 'Move or resize a widget',
               description: `Make a widget on the ${s.name} screen bigger or smaller, or move it to an edge. Others slide out of the way.`,
               examples: ['make the clock bigger', 'move the notes to the right', 'make the to-dos taller', 'put the timer at the top'],
               params: {
-                item: { description: 'Which widget on the screen', options: items },
+                item: { about: 'placed', description: 'Which widget on the screen', options: items },
                 how: { description: 'What to do with it', options: Object.entries(ARRANGE).map(([value, description]) => ({ value, description })) },
               } as AppCommand['params'],
               canUndo: true,
@@ -2598,13 +2971,16 @@ export default function App() {
       },
     },
   ]
-  const appCommand = useAppCommands(appCommands)
+  // what the parts showing add, after mine's own; a name already taken keeps the first
+  const taken = new Set(appCommands.map((c) => c.name))
+  const added = Object.values(shelf).flat().filter((c) => !taken.has(c.name) && (taken.add(c.name), true))
+  const appCommand = useAppCommands([...appCommands, ...added])
 
   // ---- routing: everything said or typed ---------------------------------------
 
   /** Run a command the decisions model picked. False means the agent should have it. */
   const runPicked = async (r: Extract<RouteResult, { kind: 'command' }>, said: string, via: 'voice' | 'text') => {
-    const meta = `${r.provider} · ${r.ms} ms · ${Math.round(r.confidence * 100)}% sure`
+    const meta = `${r.provider} · ${r.ms} ms${r.steps && r.steps > 1 ? ` in ${r.steps} steps` : ''} · ${Math.round(r.confidence * 100)}% sure`
     const app = appCommand(r.name)
     if (app) {
       const t0 = performance.now()
@@ -2716,7 +3092,10 @@ export default function App() {
         harness: settings.harness,
         harnesses: found.map((h) => ({ id: h.id, name: h.name })),
         running: convo.running,
+        here: placesNow(),
       })
+      if (r.kind === 'agent' && r.error) warnDecisions(r.error)
+      else decisionsWarned.current = false
       if (r.kind === 'command' && (await runPicked(r, text, via))) return void window.mine.events.emit('message.sent', { via, to: 'instant' })
       if (r.kind === 'widget') {
         window.mine.events.emit('message.sent', { via, to: 'instant' })
@@ -2739,7 +3118,7 @@ export default function App() {
     window.mine.events.emit('message.sent', { via: 'text', to: 'agent' })
     void convo.send(text, 'text')
   }
-  const speech = useSpeech(voiceRef, (text) => void route(text, 'voice'), !!settings?.handsFree)
+  const speech = useSpeech(voiceRef, (text) => void route(text, 'voice'), !!settings?.handsFree, settings?.microphone ?? '')
   speechRef.current = speech
 
   // typing "/" lists the agent's slash commands, and mine's own few
@@ -2830,6 +3209,21 @@ export default function App() {
     })
     // an agent can change settings (e.g. light/dark) from outside the window
     return window.mine.settings.onChange(setSettings)
+  }, [])
+
+  // the webcams there are (for choose-camera and Settings), and stills main asks for on an agent's behalf
+  useEffect(() => {
+    const look = () => {
+      void listCameras().then(setCameras, () => setCameras([]))
+      void listMicrophones().then(setMicrophones, () => setMicrophones([]))
+    }
+    look()
+    navigator.mediaDevices.addEventListener('devicechange', look)
+    const off = answerCaptures()
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', look)
+      off()
+    }
   }, [])
 
   const sendDraft = () => {
@@ -2953,6 +3347,16 @@ export default function App() {
   const inAppRef = useRef(inApp)
   inAppRef.current = inApp
   const full = chat === 'full' || !inApp
+  /** What the person is looking at, front first: the decisions model is offered only the commands for these. */
+  const placesNow = (): InView[] => {
+    const out: InView[] = []
+    if (explorer) out.push('explorer')
+    if (historyOpen) out.push('history')
+    if (full) return [...out, 'conversation']
+    if (stage) out.push(stage.kind)
+    if (chat === 'panel') out.push('conversation')
+    return out
+  }
   const firstSaid = convo.turns.find((t) => t.kind === 'user')
   const chatTitle = firstSaid?.kind === 'user' ? firstSaid.text.replace(/\s+/g, ' ').trim() : 'Conversation'
   const note = speech.note ?? flash ?? (convo.queued ? `Up next: ${convo.queued.text}` : null)
@@ -3009,6 +3413,12 @@ export default function App() {
         speech={speech.status}
         handsFree={!!settings.handsFree}
         onHandsFree={(on) => void setAndKeep({ handsFree: on })}
+        cameras={cameras}
+        camera={settings.camera ?? ''}
+        onCamera={(camera) => void setAndKeep({ camera })}
+        microphones={microphones}
+        microphone={settings.microphone ?? ''}
+        onMicrophone={(microphone) => void setAndKeep({ microphone })}
         mode={settings.theme}
         look={look?.name ?? null}
         onMode={(theme) => void setAndKeep({ theme })}
@@ -3126,6 +3536,10 @@ export default function App() {
         onItems={(items) => screensApi.setItems(currentScreen.id, items)}
         onRemoveItem={(id) => void takeOff(currentScreen.id, id)}
         onBrowse={() => showStage({ kind: 'market' })}
+        reloadAll={reloadAll}
+        room={dockHidden ? 24 : 100}
+        selected={pickedItem?.id ?? null}
+        onSelect={(id) => (id ? setPicked({ screen: currentScreen.id, item: id }) : unpick())}
         notice={conns && !later ? <SetupNotice state={conns} onOpen={openTools} onLater={() => setLater(true)} /> : null}
         intro={
           <ScreenStart
@@ -3176,6 +3590,7 @@ export default function App() {
 
   return (
     <AbilitiesContext.Provider value={abilities}>
+      <CommandShelfContext.Provider value={putCommands}>
       <ScopeContext.Provider value={scope}>
       <div className="flex h-full flex-col">
         <ThemeToast />
@@ -3207,7 +3622,7 @@ export default function App() {
           }
           settingsOpen={stage?.kind === 'settings' && !full}
           updateWaiting={updateWaiting}
-          onReset={convo.reset}
+          onReset={() => (convo.reset(), typeToMine())}
           nav={inApp ? { canBack: nav.canBack, canForward: nav.canForward, onBack: () => void nav.back(), onForward: () => void nav.forward() } : undefined}
           folder={
             inApp && settings ? (
@@ -3229,6 +3644,7 @@ export default function App() {
             inApp ? (
               <ScreenSwitcher
                 screens={screens}
+                menu={screensApi.menu}
                 stage={stage}
                 showing={!full}
                 onOpen={openScreen}
@@ -3237,6 +3653,17 @@ export default function App() {
                 onDelete={(id) => void deleteScreen(id).then((r) => r && say(`Deleted ${r.s.name}.`))}
                 onMarket={() => showStage({ kind: 'market' })}
                 onSettings={() => openSettings()}
+                onMove={screensApi.moveInMenu}
+                onShift={screensApi.shiftInMenu}
+                onNewGroup={() => screensApi.newGroup('New group').id}
+                onGroup={screensApi.setGroup}
+                onRemoveGroup={(id) => {
+                  const g = menuGroups.find((x) => x.group.id === id)?.group
+                  screensApi.removeGroup(id)
+                  if (g) say(`Ungrouped ${g.name}. Its screens stay.`)
+                }}
+                onIcon={screensApi.setIcon}
+                onRename={screensApi.rename}
               />
             ) : undefined
           }
@@ -3309,6 +3736,29 @@ export default function App() {
                 inert={full}
               >
                 {stageView}
+                {currentScreen && (
+                  <ScreenDock
+                    name={currentScreen.name}
+                    hidden={dockHidden}
+                    onHidden={setDockHidden}
+                    onAddWidget={() => {
+                      setMarketKind('widgets')
+                      showStage({ kind: 'market' })
+                    }}
+                    onReload={() => setReloadAll((n) => n + 1)}
+                    onSync={
+                      conns?.sources.some((x) => x.approved)
+                        ? async () => {
+                            const r = await window.mine.connections.sync()
+                            say(!r.ok ? r.error : r.value ? `Synced ${r.value} ${r.value === 1 ? 'source' : 'sources'}` : 'Nothing to sync yet')
+                          }
+                        : undefined
+                    }
+                    onScreenSettings={() => openScreenSettings(currentScreen.id)}
+                    onSettings={() => openSettings()}
+                    settingsKeys={keysFor('settings')}
+                  />
+                )}
               </div>
             )}
             {!full && (
@@ -3346,6 +3796,23 @@ export default function App() {
                         {shownAsks.map((a) => (
                           <PermissionPrompt key={a.id} ask={a} compact />
                         ))}
+                      </div>
+                    )}
+                    {pickedItem && (
+                      <div className="flex shrink-0 items-center gap-1.5 border-t border-rule/70 px-3 pt-2 text-[0.8125rem] text-muted-foreground">
+                        <span className="font-mono text-[10.5px] text-neutral uppercase">Asking about</span>
+                        <span className="flex h-6 min-w-0 items-center gap-1 rounded-full border border-bloom-deep/40 bg-bloom-wash pr-0.5 pl-2.5 text-ink">
+                          <span className="truncate">{pickedWidget?.title ?? pickedItem.widget}</span>
+                          <button
+                            type="button"
+                            onClick={unpick}
+                            aria-label={`Stop asking about ${pickedWidget?.title ?? 'that widget'}`}
+                            title="Let go of it"
+                            className="grid size-5 shrink-0 place-items-center rounded-full text-neutral hover:bg-surface hover:text-ink"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </span>
                       </div>
                     )}
                     <DockComposer
@@ -3440,7 +3907,7 @@ export default function App() {
 
             <div className={empty ? 'flex flex-1 flex-col pt-6' :'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
               {(shownAsks.length > 0 || signInCard) && (
-                <div className="mx-auto mb-3 flex w-full max-w-[42rem] flex-col gap-2 px-6">
+                <div className="scroll-soft mx-auto mb-3 flex max-h-[55vh] w-full max-w-[42rem] flex-col gap-2 overflow-y-auto px-6">
                   {signInCard?.(false)}
                   {shownAsks.map((a) => (
                     <PermissionPrompt key={a.id} ask={a} />
@@ -3473,6 +3940,7 @@ export default function App() {
                       harness={harness.name}
                       compact={!empty}
                       ears={speech.ears}
+                      words={speech.words}
                       handsFree={!!settings?.handsFree}
                       onHandsFree={(on) => void setAndKeep({ handsFree: on })}
                       onToggle={() => void speech.toggle()}
@@ -3504,6 +3972,7 @@ export default function App() {
         )}
       </div>
       </ScopeContext.Provider>
+      </CommandShelfContext.Provider>
     </AbilitiesContext.Provider>
   )
 }

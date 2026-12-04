@@ -1,4 +1,6 @@
-// Records the microphone as 16kHz mono Float32, which is what Parakeet expects.
+// Records the microphone (the one chosen in Settings) as 16kHz mono Float32, which is what Parakeet expects.
+
+import { openMicrophone } from './camera'
 
 const RATE = 16000
 const MAX_SECONDS = 120
@@ -6,9 +8,7 @@ const MAX_SECONDS = 120
 type Frame = (samples: Float32Array, rms: number) => void
 
 async function openMic(onFrame: Frame): Promise<() => Promise<void>> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  })
+  const stream = await openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true })
   const ctx = new AudioContext({ sampleRate: RATE })
   try {
     await ctx.audioWorklet.addModule(new URL('recorder-worklet.js', document.baseURI).href)
@@ -51,15 +51,21 @@ export class Recorder {
     })
   }
 
-  /** Stop and return everything heard. */
-  async stop(): Promise<Float32Array> {
-    await this.teardown()
+  /** Everything heard so far, without stopping. */
+  snapshot(): Float32Array {
     const out = new Float32Array(this.length)
     let o = 0
     for (const c of this.chunks) {
       out.set(c, o)
       o += c.length
     }
+    return out
+  }
+
+  /** Stop and return everything heard. */
+  async stop(): Promise<Float32Array> {
+    await this.teardown()
+    const out = this.snapshot()
     this.chunks = []
     this.length = 0
     return out

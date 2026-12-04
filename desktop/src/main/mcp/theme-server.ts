@@ -172,7 +172,7 @@ async function handle(req: Req) {
         capabilities: { tools: {} },
         serverInfo: { name: 'mine', version: '0.1.0' },
         instructions:
-          'Tools to control and extend the mine desktop app: restyle it live (start with get_theme), change the folder agents work in (set_workdir), and build new abilities into it at runtime: commands, widgets and data (start with list_abilities).',
+          'Tools to control and extend the mine desktop app: see what the person is looking at (ui_context; get_widget for any widget’s setup, code, data and sources), restyle it live (start with get_theme), change the folder agents work in (set_workdir), and build new abilities into it at runtime: commands, widgets and data (start with list_abilities).',
       })
     case 'ping':
       return ok({})

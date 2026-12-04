@@ -681,6 +681,9 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     [],
   )
 
+  /** A line from mine itself in the thread, for the person (the agent isn't told). */
+  const note = useCallback((text: string) => setTurns((ts) => [...ts, { id: uid(), kind: 'note', text }]), [])
+
   const undoLocal = useCallback(async (id: string) => {
     const convId = activeRef.current
     const t = convsRef.current[convId]?.turns.find((x) => x.id === id)
@@ -812,6 +815,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     reset,
     open,
     addLocal,
+    note,
     setView,
     showView,
     askApproval,

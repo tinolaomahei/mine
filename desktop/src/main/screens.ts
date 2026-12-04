@@ -2,10 +2,12 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app, ipcMain, type BrowserWindow } from 'electron'
 import { THEME_ID } from '@shared/themes'
-import { GRID, type Screen, type ScreenItem } from '@shared/widgets'
+import { cleanMenu } from '@shared/menu'
+import { GRID, isMenuIcon, type MenuNode, type Screen, type ScreenItem } from '@shared/widgets'
 
 // Screens: blank pages the person fills with widgets and arranges on a grid.
-// All of them live in one small file, userData/screens.json.
+// All of them live in one small file, userData/screens.json, with the menu
+// that orders and groups them.
 
 const file = () => join(app.getPath('userData'), 'screens.json')
 const ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -50,6 +52,7 @@ export function cleanScreens(raw: unknown): Screen[] {
       items,
       ...(typeof s.folder === 'string' && s.folder.trim() && s.folder.length <= 1024 ? { folder: s.folder } : {}),
       ...(typeof s.theme === 'string' && THEME_ID.test(s.theme.replace(/\.native$/, '')) ? { theme: s.theme } : {}),
+      ...(isMenuIcon(s.icon) ? { icon: s.icon } : {}),
       createdAt: Number(s.createdAt) || Date.now(),
       updatedAt: Number(s.updatedAt) || Date.now(),
     })
@@ -57,25 +60,45 @@ export function cleanScreens(raw: unknown): Screen[] {
   return out
 }
 
-export function loadScreens(): Screen[] {
+function readFile(): { screens?: unknown; menu?: unknown } {
   try {
-    return cleanScreens(JSON.parse(readFileSync(file(), 'utf8')).screens)
+    return JSON.parse(readFileSync(file(), 'utf8')) ?? {}
   } catch {
-    return []
+    return {}
   }
+}
+
+export function loadScreens(): Screen[] {
+  return cleanScreens(readFile().screens)
+}
+
+export function loadMenu(): MenuNode[] {
+  return cleanMenu(readFile().menu)
+}
+
+function write(screens: Screen[], menu: MenuNode[]) {
+  const f = file()
+  mkdirSync(dirname(f), { recursive: true })
+  const tmp = `${f}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ screens, menu }, null, 1))
+  renameSync(tmp, f)
 }
 
 function saveScreens(screens: unknown): Screen[] {
   const list = cleanScreens(screens)
-  const f = file()
-  mkdirSync(dirname(f), { recursive: true })
-  const tmp = `${f}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify({ screens: list }, null, 1))
-  renameSync(tmp, f)
+  write(list, loadMenu())
   return list
+}
+
+function saveMenu(menu: unknown): MenuNode[] {
+  const tree = cleanMenu(menu)
+  write(loadScreens(), tree)
+  return tree
 }
 
 export function wireScreens(_win: () => BrowserWindow | undefined) {
   ipcMain.handle('screens:list', () => loadScreens())
   ipcMain.handle('screens:save', (_e, screens: unknown) => saveScreens(screens))
+  ipcMain.handle('screens:menu', () => loadMenu())
+  ipcMain.handle('screens:saveMenu', (_e, menu: unknown) => saveMenu(menu))
 }

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, EyeOff, LayoutDashboard, RotateCw, Wrench } from 'lucide-react'
+import { Eye, EyeOff, LayoutDashboard, RotateCw, ShieldQuestion, Wrench } from 'lucide-react'
 import type { WidgetMock, WidgetPlace } from '@shared/widgets'
 import { useAbilities } from '@/lib/abilities'
 import { useMcpAppHost } from '@/lib/mcpAppHost'
 import { mockStore } from '@/lib/mockStore'
+import { cameraFeed, micFeed } from '@/lib/camera'
 import { cn } from '@/lib/utils'
 import { Approval } from './Approval'
 
@@ -81,6 +82,9 @@ export function WidgetFrame({
     // an MCP App speaks its own protocol (useMcpAppHost, below)
     if (!w?.approved || w.app || (sample && !store)) return
     const allowed = new Set(w.data)
+    // the camera feeds this widget has open, so they all stop when it goes
+    const feeds = new Set<() => void>()
+    let live = true
     const onMessage = async (e: MessageEvent) => {
       if (!ref.current || e.source !== ref.current.contentWindow) return
       const m = e.data as Message
@@ -125,6 +129,42 @@ export function WidgetFrame({
             return reply(true, false)
           }
           reply(true, await window.mine.connections.open(String(args[0] ?? '')))
+        } else if (m.method === 'camera.open') {
+          // a preview never gets here: its stream is a sample picture, made in the widget
+          if (!w.camera || sample) throw new Error('This widget didn’t ask for the camera, so it can’t use it.')
+          const feed = await cameraFeed(args[0])
+          if (!live) return feed.stop()
+          feeds.add(feed.stop)
+          try {
+            // the frames go to the widget over their own port; mine keeps the camera, to turn it off
+            ref.current?.contentWindow?.postMessage({ mine: 1, id: m.id, ok: true, value: feed.port }, '*', [feed.port])
+          } catch (err) {
+            feed.stop()
+            throw err
+          }
+        } else if (m.method === 'microphone.open') {
+          // a preview never gets here: its stream is silence, made in the widget
+          if (!w.microphone || sample) throw new Error('This widget didn’t ask for the microphone, so it can’t use it.')
+          const feed = await micFeed(args[0])
+          if (!live) return feed.stop()
+          feeds.add(feed.stop)
+          try {
+            ref.current?.contentWindow?.postMessage({ mine: 1, id: m.id, ok: true, value: feed.port }, '*', [feed.port])
+          } catch (err) {
+            feed.stop()
+            throw err
+          }
+        } else if (m.method === 'folders.list') {
+          if (!w.folders?.length) throw new Error('This widget didn’t ask for any folders, so it can’t see any.')
+          const index = Number(args[0]) || 0
+          const path = String(args[1] ?? '')
+          if (sample) {
+            // a preview lists its sample entries, and never the real folders
+            const all = mock?.folders?.[index] ?? []
+            const parent = (p: string) => p.split('/').slice(0, -1).join('/')
+            return reply(true, all.filter((e) => parent(String(e.path ?? e.name)) === path.split('/').filter(Boolean).join('/')))
+          }
+          reply(true, await window.mine.widgets.folder(w.id, index, path))
         } else if (m.method === 'ask') {
           if (sample) {
             noteRef.current?.('In a preview, nothing goes to the agent.')
@@ -141,11 +181,13 @@ export function WidgetFrame({
     const offData = sample ? () => {} : window.mine.data.onChange((c) => allowed.has(c) && post({ mine: 1, event: 'data', collection: c }))
     const offTheme = window.mine.theme.onChange(() => post({ mine: 1, event: 'theme' }))
     return () => {
+      live = false
+      for (const stop of feeds) stop()
       window.removeEventListener('message', onMessage)
       offData()
       offTheme()
     }
-  }, [w, run, ask, sample, store, fill, screen])
+  }, [w, run, ask, sample, store, mock, fill, screen])
 
   useMcpAppHost({ frame: ref, widget: w, place, sample, mock, screen, reload: `${nonce}.${reloadKey}`, ask, note: noteRef, setHeight, setError })
 
@@ -172,7 +214,15 @@ export function WidgetFrame({
       </p>
     )
   if (!w.approved)
-    return fill ? (
+    // on a screen the ask is a panel around the tile (ApprovalPanel, in ScreenGrid); the tile just holds its place
+    return place === 'screen' ? (
+      <div className="grid h-full place-items-center p-2 text-center text-neutral">
+        <span className="flex min-w-0 flex-col items-center gap-1">
+          <ShieldQuestion className="size-4 text-bloom-deep/70" aria-hidden="true" />
+          <span className="max-w-full truncate font-mono text-[10.5px] uppercase">{w.title}</span>
+        </span>
+      </div>
+    ) : fill ? (
       <div className="scroll-soft h-full overflow-auto p-3">
         <Approval item="widget" name={w.name} />
       </div>

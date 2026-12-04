@@ -13,12 +13,14 @@ import { wireVault } from './vault'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
 import { wireScreenshot } from './screenshot'
+import { mediaAllowed, takeStill, wireCamera } from './camera'
 import { wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
+import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, dataBrief, hiddenSources, pinRun, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
+import { connectionsPipe, dataBrief, hiddenSources, pinRun, screenFor, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
@@ -65,7 +67,11 @@ function createWindow() {
     },
   })
 
-  win.once('ready-to-show', () => win?.show())
+  // opens filling the screen (maximised, so the taskbar and window controls stay)
+  win.once('ready-to-show', () => {
+    win?.maximize()
+    win?.show()
+  })
 
   // Ctrl+W goes to the window (closing a tab in the explorer, else the window)
   // instead of straight to the default menu's Close.
@@ -210,6 +216,7 @@ function wireIpc() {
   onHandsFree({
     onVoice: (s) => win?.webContents.send('speech:voice', s),
     onHeard: (h) => win?.webContents.send('speech:heard', h),
+    onHearing: (text) => win?.webContents.send('speech:hearing', text),
   })
 
   ipcMain.handle('agent:run', (e, req: RunRequest) => {
@@ -229,16 +236,27 @@ function wireIpc() {
     } catch {
       /* no brief is better than no run */
     }
-    const run = brief
-      ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${brief}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${brief}` } }
+    // and what's on the screen, with the widget the person selected: Pi reads files where Claude Code has tools
+    const seen = (files: boolean) => {
+      try {
+        return uiBrief(screen, files ? dataDir(app.getPath('userData')) : undefined)
+      } catch {
+        return ''
+      }
+    }
+    const toldClaude = [brief, seen(false)].filter(Boolean).join('\n\n')
+    const toldPi = [brief, seen(true)].filter(Boolean).join('\n\n')
+    const run = toldClaude
+      ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${toldClaude}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${toldPi}` } }
       : ctx
     // on another computer: told where it is, with mine's tools reached through the bridge
     const remote = isRemote(workdir)
       ? {
           ctx: (name: string) => {
             const r = ctx.remote(name)
-            const add = (p: string) => (brief ? `${p}\n\n${brief}` : p)
-            return { claude: { mcpConfig: '', systemPrompt: add(r.claude.systemPrompt) }, pi: { systemPrompt: add(r.pi.systemPrompt) } }
+            // Pi there reaches neither mine's tools nor its files, so it only hears what the screen holds
+            const add = (p: string, t: string) => (t ? `${p}\n\n${t}` : p)
+            return { claude: { mcpConfig: '', systemPrompt: add(r.claude.systemPrompt, toldClaude) }, pi: { systemPrompt: add(r.pi.systemPrompt, brief) } }
           },
           mcp: ctx.mcp,
           env: {},
@@ -314,9 +332,9 @@ function wireData() {
 }
 
 app.whenReady().then(() => {
-  // The microphone is the only permission the window gets.
+  // The microphone and camera are the only permissions, and only the window gets them; widgets get the camera's frames from it (camera.ts).
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
-    cb(permission === 'media' && (details as { mediaTypes?: string[] }).mediaTypes?.every((t) => t === 'audio') !== false)
+    cb(mediaAllowed(permission, details as { requestingUrl?: string }))
   })
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
 
@@ -325,8 +343,10 @@ app.whenReady().then(() => {
   wireData()
   wireFiles()
   wireScreenshot()
+  wireCamera(() => win)
   wireWidgets(() => win)
   wireScreens(() => win)
+  wireUi()
   wirePermissions(() => win)
   wireThemes(() => win)
   wireConnections(() => win)
@@ -358,8 +378,21 @@ app.whenReady().then(() => {
       show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}, req.run ? String(req.run) : undefined),
       // a widget an agent just made goes on the person's screen, waiting for their OK there
       place: (req) => win?.webContents.send('widgets:place', { name: String(req.name ?? '') }),
+      // what the person sees, for the run's screen: its widgets and the one they selected (ui-context.ts)
+      uiContext: (req) => uiContext(screenFor(req)),
+      widgetDetail: (req) => widgetDetail(String(req.name ?? ''), screenFor(req), typeof req.file === 'string' && req.file ? req.file : undefined),
       // an agent asking the person before it does something; only their click answers
       permission: (req) => ask(String(req.tool ?? ''), req.input, req.run ? String(req.run) : undefined),
+      // an agent's camera_still: a still from the webcam, only after the person says yes ("allow all" never covers it)
+      cameraStill: async (req) => {
+        const runId = req.run ? String(req.run) : undefined
+        const run = runs.get(runId ?? '')
+        if (run && computerOf(run.folder)) throw new Error('The camera only reaches agents on this computer for now.')
+        const collection = typeof req.collection === 'string' && req.collection ? req.collection : undefined
+        const ok = await ask('camera_still', collection ? { collection } : {}, runId, 'camera')
+        if (!ok.allow) throw new Error(ok.message ?? 'The person said no to the camera.')
+        return takeStill(collection)
+      },
       // the tools the person uses every day (see main/connections)
       ...connectionsPipe(ask),
       // usage events: what mine sends, and where (see main/events)

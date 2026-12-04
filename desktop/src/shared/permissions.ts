@@ -120,5 +120,6 @@ export function describeRule(r: PermissionRule) {
   if (r.domain) return `pages from ${r.domain}`
   if (EDITS[r.tool]) return EDITS[r.tool]
   if (r.tool === 'WebSearch') return 'web searches'
+  if (r.tool === 'camera_still') return 'stills from your camera'
   return r.tool.startsWith('mcp__') ? r.tool.split('__').slice(1).join(' ') : r.tool
 }

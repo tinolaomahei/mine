@@ -1,11 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
 import { app, ipcMain, net, protocol, shell, type BrowserWindow } from 'electron'
 import { pathToFileURL } from 'node:url'
 import { googleFontsUrl, themeCss } from '@shared/theme'
 import type { PackedFile } from '@shared/collections'
 import { appCsp, readAppSpec } from '@shared/mcp-apps'
-import { GRID, WIDGET_NAME, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
+import { DISK_TYPES, GRID, MAX_FOLDERS, WIDGET_NAME, type DiskEntry, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
 import { approve, forget, hashOf, isApproved } from './approvals'
 import { FILE_TYPES, filePath } from './data-files'
 import { themeState } from './theme'
@@ -24,6 +25,8 @@ const NATIVE = '.native'
 const PREVIEW = '.preview'
 /** Where a widget finds the files its collections keep: /_files/<collection>/<name>. */
 const KEPT = '/_files/'
+/** Where a widget finds the files in the folders its widget.json names: /_disk/<index>/<path>. */
+const DISK = '/_disk/'
 
 const MAX_FILES = 60
 const MAX_BYTES = 5 * 1024 * 1024
@@ -33,7 +36,8 @@ let getWin: () => BrowserWindow | undefined = () => undefined
 
 /** Must run before the app is ready. */
 export function registerWidgetScheme() {
-  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }])
+  // stream, so <video> and <audio> can seek through long files
+  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, stream: true } }])
 }
 
 const CSP = [
@@ -64,6 +68,27 @@ const TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+}
+
+/**
+ * The folders a widget.json names, checked: full paths, at most MAX_FOLDERS,
+ * and never mine's own data folder, nor one holding it.
+ */
+function readFolders(raw: unknown): string[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.some((f) => typeof f !== 'string' || !f.trim())) throw new Error('Its "folders" in widget.json isn’t a list of folder paths.')
+  if (raw.length > MAX_FOLDERS) throw new Error(`Its "folders" in widget.json names more than ${MAX_FOLDERS}.`)
+  const user = resolve(app.getPath('userData')).toLowerCase()
+  return raw.map((f: string) => {
+    if (!isAbsolute(f)) throw new Error(`“${f}” in widget.json’s "folders" isn’t a full path.`)
+    const full = resolve(f)
+    const low = full.toLowerCase()
+    const within = (a: string, b: string) => a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
+    if (within(low, user) || within(user, low)) throw new Error(`“${f}” holds mine’s own data, so a widget can’t have it.`)
+    return full
+  })
 }
 
 function filesOf(dir: string) {
@@ -125,6 +150,7 @@ function readWidget(name: string, source: WidgetInfo['source']): WidgetInfo {
     // an MCP App: only the person's, never one of mine's own
     const app = source === 'yours' && meta.app !== undefined ? readAppSpec(meta.app) : null
     if (meta.app !== undefined && !app) throw new Error('Its "app" in widget.json isn’t a connection, tool and ui:// resource.')
+    const disk = app ? [] : readFolders(meta.folders)
     return {
       ...base,
       ...(app ? { app } : {}),
@@ -135,6 +161,9 @@ function readWidget(name: string, source: WidgetInfo['source']): WidgetInfo {
       size,
       minSize: { w: Math.min(min.w, size.w), h: Math.min(min.h, size.h) },
       mock: existsSync(join(dir, 'mock.json')),
+      ...(meta.camera === true && !app ? { camera: true } : {}),
+      ...(meta.microphone === true && !app ? { microphone: true } : {}),
+      ...(disk.length ? { folders: disk } : {}),
       // mine's own widgets ship with the app; the person's need their OK
       approved: source === 'native' || isApproved('widget', name, folderHash(dir)),
     }
@@ -170,7 +199,14 @@ export function widgetMock(id: string): WidgetMock {
     const file = join(at.dir, 'mock.json')
     if (statSync(file).size > 1024 * 1024) return {}
     const m = JSON.parse(readFileSync(file, 'utf8'))
-    return m && typeof m === 'object' ? { props: m.props ?? {}, data: m.data ?? {}, ...(m.toolResult !== undefined ? { toolResult: m.toolResult } : {}) } : {}
+    return m && typeof m === 'object'
+      ? {
+          props: m.props ?? {},
+          data: m.data ?? {},
+          ...(m.toolResult !== undefined ? { toolResult: m.toolResult } : {}),
+          ...(Array.isArray(m.folders) ? { folders: m.folders.map((f: unknown) => (Array.isArray(f) ? f : [])) } : {}),
+        }
+      : {}
   } catch {
     return {}
   }
@@ -245,10 +281,133 @@ const BRIDGE = `(() => {
       if (link) link.href = '${SCHEME}://_/base.css?' + Date.now()
     }
   })
+  const preview = !!hash.preview
+  // the webcam, for a widget whose widget.json asks for it. A preview gets a moving sample picture instead.
+  const sample = () => {
+    const c = document.createElement('canvas')
+    c.width = 640
+    c.height = 480
+    const g = c.getContext('2d')
+    const t0 = performance.now()
+    const css = (v, d) => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || d
+    const s = c.captureStream(30)
+    const draw = () => {
+      if (s.getVideoTracks().every((t) => t.readyState === 'ended')) return clearInterval(timer)
+      const t = (performance.now() - t0) / 1000
+      g.fillStyle = css('--paper-2', '#e8e4dc')
+      g.fillRect(0, 0, 640, 480)
+      g.fillStyle = css('--bloom', '#c96')
+      g.beginPath()
+      g.arc(320 + Math.sin(t) * 150, 230 + Math.cos(t * 0.7) * 90, 72, 0, Math.PI * 2)
+      g.fill()
+      g.fillStyle = css('--muted-ink', '#666')
+      g.font = '18px monospace'
+      g.fillText('SAMPLE CAMERA', 24, 452)
+    }
+    const timer = setInterval(draw, 33)
+    draw()
+    return s
+  }
+  // the sandbox can't open the camera itself: mine opens it and sends its frames over a port, one at a
+  // time, made back into a video track here
+  const stream = async (constraints) => {
+    if (preview) return sample()
+    if (typeof MediaStreamTrackGenerator !== 'function' || typeof VideoFrame !== 'function') throw new Error('Live video isn’t available here.')
+    const port = await call('camera.open', constraints || {})
+    const track = new MediaStreamTrackGenerator({ kind: 'video' })
+    const writer = track.writable.getWriter()
+    let open = true
+    port.onmessage = async (m) => {
+      const b = m.data && m.data.bitmap
+      if (!b) return
+      if (open) {
+        try {
+          await writer.write(new VideoFrame(b, { timestamp: m.data.ts }))
+        } catch {
+          open = false
+        }
+      }
+      b.close()
+      port.postMessage(open ? 'next' : 'stop')
+    }
+    // stopping the track turns the camera off in mine too
+    const stop = track.stop.bind(track)
+    track.stop = () => {
+      open = false
+      stop()
+      port.postMessage('stop')
+    }
+    return new MediaStream([track])
+  }
+  const still = async (source, type) => {
+    let v = source
+    let own = null
+    if (!v) {
+      own = await stream()
+      v = document.createElement('video')
+      v.muted = true
+      v.playsInline = true
+      v.srcObject = own
+      await v.play()
+      // give the camera a moment to settle its exposure
+      await new Promise((r) => setTimeout(r, preview ? 50 : 400))
+    }
+    try {
+      if (!v.videoWidth) await new Promise((r) => v.addEventListener('loadeddata', r, { once: true }))
+      const c = document.createElement('canvas')
+      c.width = v.videoWidth
+      c.height = v.videoHeight
+      c.getContext('2d').drawImage(v, 0, 0)
+      return await new Promise((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error('Couldn’t take a still.'))), type || 'image/png', 0.92))
+    } finally {
+      if (own) own.getTracks().forEach((t) => t.stop())
+    }
+  }
+  // the microphone, the same way: mine opens it and sends its sound over a port as raw samples, made
+  // back into an audio track here. A preview gets silence.
+  const listen = async (constraints) => {
+    if (preview) {
+      const ctx = new AudioContext()
+      const quiet = ctx.createConstantSource()
+      quiet.offset.value = 0
+      const out = ctx.createMediaStreamDestination()
+      quiet.connect(out)
+      quiet.start()
+      const t = out.stream.getAudioTracks()[0]
+      const stop = t.stop.bind(t)
+      t.stop = () => { stop(); quiet.stop(); ctx.close() }
+      return out.stream
+    }
+    if (typeof MediaStreamTrackGenerator !== 'function' || typeof AudioData !== 'function') throw new Error('Live sound isn’t available here.')
+    const port = await call('microphone.open', constraints || {})
+    const track = new MediaStreamTrackGenerator({ kind: 'audio' })
+    const writer = track.writable.getWriter()
+    let open = true
+    let queue = Promise.resolve()
+    port.onmessage = (m) => {
+      const d = m.data
+      if (!open || !d || !d.pcm) return
+      const chunk = new AudioData({ format: 'f32-planar', sampleRate: d.rate, numberOfFrames: d.frames, numberOfChannels: d.channels, timestamp: d.ts, data: new Float32Array(d.pcm) })
+      queue = queue.then(() => (open ? writer.write(chunk) : chunk.close())).catch(() => { open = false; port.postMessage('stop') })
+    }
+    const stop = track.stop.bind(track)
+    track.stop = () => {
+      open = false
+      stop()
+      port.postMessage('stop')
+    }
+    return new MediaStream([track])
+  }
   window.mine = {
     props,
     place,
-    preview: !!hash.preview,
+    preview,
+    camera: { stream, still },
+    microphone: { stream: listen },
+    // videos, pictures and sound in the folders its widget.json names, streamed from disk
+    folders: {
+      list: (folder, path) => call('folders.list', Number(folder) || 0, String(path || '')),
+    },
     data: {
       list: (c, where) => call('data.list', c, where),
       get: (c, id) => call('data.get', c, id),
@@ -303,17 +462,100 @@ function serveKept(req: Request, id: string, path: string, preview: boolean) {
   if (preview || !widgets().find((w) => w.id === id)?.data.includes(collection)) return missing
   const file = filePath(app.getPath('userData'), collection, name)
   if (!file) return missing
-  const type = FILE_TYPES[extname(name).slice(1)] ?? 'application/octet-stream'
-  const bytes = readFileSync(file)
+  return streamFile(req, file, FILE_TYPES[extname(name).slice(1)] ?? 'application/octet-stream')
+}
+
+/** A file streamed from disk, never read whole, with ranges so a long video seeks. */
+function streamFile(req: Request, file: string, type: string) {
+  const size = statSync(file).size
+  const headers = { 'content-type': type, 'content-security-policy': CSP, 'cache-control': 'no-store', 'accept-ranges': 'bytes' }
+  const body = (start: number, end: number) =>
+    size ? (Readable.toWeb(createReadStream(file, { start, end })) as unknown as ReadableStream<Uint8Array>) : null
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
-  if (!range || (!range[1] && !range[2])) return respond(bytes, type)
-  const start = range[1] ? Number(range[1]) : Math.max(0, bytes.length - Number(range[2]))
-  const end = range[1] && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
-  if (start > end || start >= bytes.length) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${bytes.length}` } })
-  return new Response(new Uint8Array(bytes.subarray(start, end + 1)), {
+  if (!range || (!range[1] && !range[2])) return new Response(body(0, size - 1), { status: 200, headers: { ...headers, 'content-length': String(size) } })
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+  if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } })
+  return new Response(body(start, end), {
     status: 206,
-    headers: { 'content-type': type, 'content-security-policy': CSP, 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    headers: { ...headers, 'content-length': String(end - start + 1), 'content-range': `bytes ${start}-${end}/${size}` },
   })
+}
+
+// --- the folders a widget's widget.json names ------------------------------------------
+
+const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
+const inside = (child: string, root: string) => {
+  const r = root.endsWith(sep) ? root : root + sep
+  return same(child, root) || same(child.slice(0, r.length), r)
+}
+
+/**
+ * Where a path inside one of a widget's folders really is on disk, or null if
+ * it isn't inside (a .., or a link or junction that leads out of it).
+ */
+function onDisk(widget: WidgetInfo | undefined, index: number, path: string): string | null {
+  const root = widget?.folders?.[index]
+  if (!root) return null
+  const parts = path.split('/').filter(Boolean)
+  if (parts.some((p) => p === '.' || p === '..' || p.includes('\\') || p.includes(':'))) return null
+  try {
+    const real = realpathSync(root)
+    const full = realpathSync(join(root, ...parts))
+    return inside(full, real) ? full : null
+  } catch {
+    return null // not there
+  }
+}
+
+const diskType = (name: string) => DISK_TYPES[extname(name).slice(1).toLowerCase()]
+const diskSrc = (index: number, path: string) => DISK + index + '/' + path.split('/').map(encodeURIComponent).join('/')
+const MAX_LISTED = 2000
+
+/** What's in one of a widget's folders: its subfolders and the videos, pictures and sound it can play. */
+export function listFolder(id: string, index: number, path: string): DiskEntry[] {
+  const w = widgets().find((x) => x.id === id)
+  if (!w?.folders?.length) throw new Error('This widget didn’t ask for any folders, so it can’t see any.')
+  if (!w.folders[index]) throw new Error(`This widget has ${w.folders.length} folder${w.folders.length === 1 ? '' : 's'}; there’s no folder ${index}.`)
+  // the files on disk now must be the ones the person approved
+  if (w.source !== 'native' && !isApproved('widget', w.name, folderHash(w.dir))) throw new Error('This widget isn’t approved.')
+  const dir = onDisk(w, index, path)
+  if (!dir || !statSync(dir).isDirectory()) throw new Error(`There’s no folder “${path || w.folders[index]}”.`)
+  const base = path.split('/').filter(Boolean).join('/')
+  const out: DiskEntry[] = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (out.length >= MAX_LISTED) break
+    if (e.name.startsWith('.')) continue
+    const rel = base ? `${base}/${e.name}` : e.name
+    try {
+      const st = statSync(join(dir, e.name))
+      if (st.isDirectory()) out.push({ name: e.name, path: rel, kind: 'folder', modified: Math.round(st.mtimeMs) })
+      else if (st.isFile() && diskType(e.name))
+        out.push({ name: e.name, path: rel, kind: 'file', type: diskType(e.name), bytes: st.size, modified: Math.round(st.mtimeMs), src: diskSrc(index, rel) })
+    } catch {
+      /* gone, or not ours to read */
+    }
+  }
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  return out.sort((a, b) => (a.kind === b.kind ? collator.compare(a.name, b.name) : a.kind === 'folder' ? -1 : 1))
+}
+
+/** A video, picture or sound from one of the widget's folders. Never in a preview, which runs on sample data alone. */
+function serveDisk(req: Request, id: string, pathname: string, preview: boolean) {
+  const missing = respond('Not found', 'text/plain', 404)
+  if (preview) return missing
+  const [index = '', ...rest] = pathname.slice(DISK.length).split('/')
+  let path: string
+  try {
+    path = rest.map(decodeURIComponent).join('/')
+  } catch {
+    return missing
+  }
+  const type = diskType(path)
+  if (!type || !/^\d+$/.test(index)) return missing
+  const file = onDisk(widgets().find((w) => w.id === id), Number(index), path)
+  if (!file || !statSync(file).isFile()) return missing
+  return streamFile(req, file, type)
 }
 
 function serve(req: Request) {
@@ -341,6 +583,7 @@ function serve(req: Request) {
   // sample data goes to the host, not the widget
   if (url.pathname === '/mock.json') return respond('Not found', 'text/plain', 404)
   if (url.pathname.startsWith(KEPT)) return serveKept(req, host, url.pathname, preview)
+  if (url.pathname.startsWith(DISK)) return serveDisk(req, host, url.pathname, preview)
   const path = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)
   const file = resolve(dir, '.' + path)
   if (!file.startsWith(dir + sep)) return respond('Not found', 'text/plain', 404)
@@ -494,6 +737,8 @@ export function wireWidgets(win: () => BrowserWindow | undefined) {
 
   ipcMain.handle('widgets:list', () => list)
   ipcMain.handle('widgets:mock', (_e, id: string) => widgetMock(id))
+  // a widget's mine.folders.list, passed on by the window
+  ipcMain.handle('widgets:folder', (_e, id: string, index: number, path: string) => listFolder(String(id), Number(index) || 0, String(path ?? '')))
   // only ever from the window: the person clicking Approve
   ipcMain.handle('widgets:approve', (_e, name: string) => approveWidget(name))
   ipcMain.handle('widgets:remove', (_e, name: string) => removeWidget(name))

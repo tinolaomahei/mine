@@ -6,6 +6,8 @@
 // the message is sent but before the agent starts. What it brings is added to
 // the end of the prompt; the message on screen stays as typed.
 
+import { captureStill } from './camera'
+
 export type MentionWork = {
   /** The conversation's folder is on another computer. */
   remote: boolean
@@ -109,5 +111,24 @@ registerMention({
     const r = await window.mine.context.screenshot()
     if (!r.ok) throw new Error(r.error)
     return { text: `A screenshot of the person's screen, taken just now, is at ${r.value}. Read it to see it.`, images: [r.value] }
+  },
+})
+
+registerMention({
+  name: 'camera',
+  about: 'A still from your camera',
+  examples: ['3s', '10s'],
+  bring: async (param, work) => {
+    if (work.remote) throw new Error('@camera only reaches agents on this computer for now.')
+    if (param) {
+      const ms = duration(param)
+      if (ms === undefined) throw new Error(`@camera-${param}: say how long to wait, like @camera-3s.`)
+      if (ms > 5 * 60_000) throw new Error('@camera waits five minutes at most.')
+      await countdown(ms, work, (s) => `Camera in ${s}s`)
+    }
+    work.status('Taking a still')
+    const r = await window.mine.camera.save(await captureStill())
+    if (!r.ok) throw new Error(r.error)
+    return { text: `A still from the person's camera, taken just now, is at ${r.value.path}. Read it to see it.`, images: [r.value.path] }
   },
 })

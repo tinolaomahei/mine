@@ -214,7 +214,7 @@ export function unpinRun(runId: string) {
 }
 
 /** The screen an agent's request works on: its run's, else the one in view. */
-const screenFor = (req?: Record<string, any>): string | null => {
+export const screenFor = (req?: Record<string, any>): string | null => {
   const run = req?.run ? String(req.run) : ''
   return runScreens.has(run) ? runScreens.get(run)! : showing
 }

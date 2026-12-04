@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MessageCircleQuestion, ShieldQuestion } from 'lucide-react'
+import { Check, MessageCircleQuestion, ShieldQuestion } from 'lucide-react'
 import { QUESTION_TOOL, questionsOf, type PermissionAsk, type PermissionChoice, type Question } from '@shared/permissions'
 import { cn } from '@/lib/utils'
 
@@ -44,6 +44,13 @@ function describe(a: PermissionAsk): { verb: string; detail?: string; code?: str
       return { verb: 'fetch a web page', detail: field(i, 'url'), note: field(i, 'prompt') }
     case 'WebSearch':
       return { verb: 'search the web', detail: field(i, 'query') }
+    case 'camera_still': {
+      const c = field(i, 'collection')
+      return {
+        verb: c ? `take a still with your camera and keep it in ${c}` : 'take a still with your camera',
+        note: 'It sees whatever is in front of your camera right now. “Allow all” doesn’t cover the camera.',
+      }
+    }
     default:
       // a tool in one of the person's connected accounts: "Linear: create_issue"
       if (a.outside)
@@ -82,25 +89,41 @@ function QuestionPrompt({ ask, compact }: { ask: PermissionAsk; compact?: boolea
   const [picked, setPicked] = useState<Record<string, string[]>>({})
   const [other, setOther] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'send' | 'skip' | null>(null)
+  // several questions go one at a time, so the card stays short
+  const [at, setAt] = useState(0)
+  const many = questions.length > 1
+  const shown = many ? [questions[Math.min(at, questions.length - 1)]] : questions
 
-  const toggle = (q: Question, label: string) =>
-    setPicked((p) => {
-      const now = p[q.question] ?? []
-      if (!q.multiSelect) return { ...p, [q.question]: [label] }
-      return { ...p, [q.question]: now.includes(label) ? now.filter((l) => l !== label) : [...now, label] }
-    })
   const answerOf = (q: Question) =>
     (picked[q.question] ?? [])
       .map((l) => (l === OTHER ? (other[q.question] ?? '').trim() : l))
       .filter(Boolean)
       .join(', ')
   const ready = questions.every((q) => answerOf(q))
+  const last = at >= questions.length - 1
+
+  // after a single-choice pick, move on to the next question still unanswered
+  const advance = (from: number, done: Record<string, string[]>) => {
+    if (!many) return
+    const left = (i: number) => !(done[questions[i].question] ?? []).length
+    const next = questions.findIndex((_, i) => i > from && left(i))
+    const wrap = next < 0 ? questions.findIndex((_, i) => i < from && left(i)) : next
+    if (wrap >= 0) setTimeout(() => setAt(wrap), 180)
+  }
+  const toggle = (q: Question, label: string) => {
+    const now = picked[q.question] ?? []
+    const value = !q.multiSelect ? [label] : now.includes(label) ? now.filter((l) => l !== label) : [...now, label]
+    const done = { ...picked, [q.question]: value }
+    setPicked(done)
+    if (!q.multiSelect && label !== OTHER) advance(questions.indexOf(q), done)
+  }
 
   const send = () => {
     if (!ready || busy) return
     setBusy('send')
     void window.mine.permissions.reply(ask.id, Object.fromEntries(questions.map((q) => [q.question, answerOf(q)])))
   }
+  const enter = () => (ready || !many ? send() : setAt((i) => Math.min(i + 1, questions.length - 1)))
   const skip = () => {
     setBusy('skip')
     void window.mine.permissions.answer(ask.id, 'deny')
@@ -115,9 +138,35 @@ function QuestionPrompt({ ask, compact }: { ask: PermissionAsk; compact?: boolea
       <p className="flex items-center gap-2 font-mono text-[10.5px] text-neutral uppercase">
         <MessageCircleQuestion className="size-3.5 text-bloom-deep" aria-hidden="true" />
         {ask.agent} asks
+        {many && <span className="ml-auto normal-case">{Math.min(at, questions.length - 1) + 1} of {questions.length}</span>}
       </p>
-      <div className="mt-1.5 flex flex-col gap-4">
-        {questions.map((q) => {
+      {many && (
+        <div role="tablist" aria-label="Questions" className="mt-2 flex flex-wrap gap-1">
+          {questions.map((q, i) => {
+            const done = !!answerOf(q)
+            const here = i === Math.min(at, questions.length - 1)
+            return (
+              <button
+                key={q.question}
+                type="button"
+                role="tab"
+                aria-selected={here}
+                title={done ? `${q.question}: ${answerOf(q)}` : q.question}
+                onClick={() => setAt(i)}
+                className={cn(
+                  'flex h-6 max-w-[12rem] items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] uppercase transition-colors',
+                  here ? 'border-bloom-deep bg-bloom-wash text-ink' : 'border-rule text-neutral hover:border-bloom-deep/50 hover:bg-paper-2',
+                )}
+              >
+                {done ? <Check className="size-3 shrink-0 text-bloom-deep" aria-hidden="true" /> : <span className="shrink-0">{i + 1}</span>}
+                <span className="truncate">{q.header || `Question ${i + 1}`}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <div className={cn('scroll-soft flex max-h-[min(50vh,26rem)] flex-col gap-4 overflow-y-auto', many ? 'mt-3' : 'mt-1.5')}>
+        {shown.map((q) => {
           const chosen = picked[q.question] ?? []
           const choice = (label: string, description?: string, value = label) => {
             const on = chosen.includes(value)
@@ -155,7 +204,7 @@ function QuestionPrompt({ ask, compact }: { ask: PermissionAsk; compact?: boolea
                     disabled={!!busy}
                     value={other[q.question] ?? ''}
                     onChange={(e) => setOther((o) => ({ ...o, [q.question]: e.target.value }))}
-                    onKeyDown={(e) => e.key === 'Enter' && send()}
+                    onKeyDown={(e) => e.key === 'Enter' && enter()}
                     placeholder="Your answer"
                     aria-label={`Your answer to: ${q.question}`}
                     className="h-9 rounded-lg border border-rule bg-surface px-3 text-[0.875rem] outline-none focus:border-bloom-deep"
@@ -167,10 +216,33 @@ function QuestionPrompt({ ask, compact }: { ask: PermissionAsk; compact?: boolea
         })}
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {many && (
+          <>
+            <button
+              type="button"
+              disabled={at === 0 || !!busy}
+              onClick={() => setAt((i) => Math.max(i - 1, 0))}
+              className="h-8 rounded-full border border-rule px-3 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-40"
+            >
+              Back
+            </button>
+            {!last && (
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => setAt((i) => Math.min(i + 1, questions.length - 1))}
+                className="h-8 rounded-full border border-rule px-3 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-60"
+              >
+                Next
+              </button>
+            )}
+          </>
+        )}
         <button
           type="button"
           disabled={!ready || !!busy}
           onClick={send}
+          title={ready ? undefined : 'Answer every question to send'}
           className="h-8 rounded-full bg-solid px-3.5 text-[0.8125rem] font-semibold text-on-solid transition-colors hover:bg-solid-hover disabled:opacity-60"
         >
           {busy === 'send' ? 'Sent' : 'Send'}

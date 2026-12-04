@@ -15,13 +15,15 @@ const plain = (err: unknown) => (err instanceof Error ? err.message.replace(/^Er
  * the person says is picked up when they stop talking. Audio is decoded by
  * Parakeet on this computer, and the text goes to `onText`.
  */
-export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text: string) => void, handsFree = false) {
+export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text: string) => void, handsFree = false, microphone = '') {
   const [status, setStatus] = useState<SpeechStatus | null>(null)
   const [mic, setMic] = useState<MicState>('idle')
   const [note, setNote] = useState<string | null>(null)
   const [voice, setVoice] = useState<VoiceState>('quiet')
   const [paused, setPaused] = useState(false)
   const [open, setOpen] = useState(false)
+  /** What the person has said so far, while they're still saying it. */
+  const [words, setWords] = useState('')
   const recorder = useRef<Recorder | null>(null)
   const onTextRef = useRef(onText)
   onTextRef.current = onText
@@ -57,8 +59,28 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
       (chunk) => window.mine.speech.feed(chunk),
       (level) => setLevel(voiceNow.current === 'speaking' ? level : 0),
     )
-    const offVoice = window.mine.speech.onVoice((s) => live && setVoice(s))
-    const offHeard = window.mine.speech.onHeard((h) => live && onTextRef.current(h.text))
+    // the words stay through a short gap mid-sentence (wiping them would replay
+    // every word when they came back); they go when the sentence is sent, or
+    // after a real pause that turned out to be nothing
+    let fade: ReturnType<typeof setTimeout> | undefined
+    const keep = () => clearTimeout(fade)
+    const offVoice = window.mine.speech.onVoice((s) => {
+      if (!live) return
+      setVoice(s)
+      keep()
+      if (s === 'quiet') fade = setTimeout(() => live && setWords(''), 2000)
+    })
+    const offHearing = window.mine.speech.onHearing((text) => {
+      if (!live) return
+      keep()
+      setWords(text)
+    })
+    const offHeard = window.mine.speech.onHeard((h) => {
+      if (!live) return
+      keep()
+      setWords('')
+      onTextRef.current(h.text)
+    })
     void (async () => {
       try {
         await window.mine.speech.listen(true)
@@ -73,19 +95,47 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
     })()
     return () => {
       live = false
+      keep()
       offVoice()
+      offHearing()
       offHeard()
+      setWords('')
       setOpen(false)
       setVoice('quiet')
       void stream.stop()
       void window.mine.speech.listen(false)
     }
-  }, [wantEars, setLevel])
+    // a different microphone chosen: listen again through that one
+  }, [wantEars, setLevel, microphone])
+
+  // tap to talk: decode what's been said so far about once a second, for the preview
+  useEffect(() => {
+    if (mic !== 'listening') return
+    let live = true
+    let busy = false
+    const tick = setInterval(() => {
+      const r = recorder.current
+      if (busy || !r) return
+      const samples = r.snapshot()
+      if (seconds(samples) < 0.5) return
+      busy = true
+      window.mine.speech
+        .transcribe(samples)
+        .then((text) => live && recorder.current === r && setWords(text))
+        .catch(() => {})
+        .finally(() => (busy = false))
+    }, 1000)
+    return () => {
+      live = false
+      clearInterval(tick)
+    }
+  }, [mic])
 
   const stop = useCallback(async () => {
     const r = recorder.current
     if (!r) return
     recorder.current = null
+    setWords('')
     const samples = await r.stop()
     if (seconds(samples) < 0.35) {
       setMic('idle')
@@ -121,6 +171,7 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
   const cancel = useCallback(async () => {
     const r = recorder.current
     recorder.current = null
+    setWords('')
     await r?.cancel()
     setMic('idle')
   }, [])
@@ -149,5 +200,5 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
 
   const look: MicLook = ears === 'hearing' ? 'listening' : ears === 'writing' ? 'thinking' : ears === 'waiting' ? 'ambient' : mic
 
-  return { status, mic, ears, look, note, toggle, cancel, clearNote: () => setNote(null) }
+  return { status, mic, ears, look, words, note, toggle, cancel, clearNote: () => setNote(null) }
 }

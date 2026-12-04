@@ -12,6 +12,44 @@ export type CommandParam = {
   text?: boolean
   /** For a text param: the command can't run without it (so a spoken request goes to the agent). Optional text params are just left out. */
   required?: boolean
+  /**
+   * The kind of thing its options are (a key of THINGS): which screen, which
+   * conversation. A request that names one thing can then be asked "what do
+   * you want to do with it?", and the thing fills this param.
+   */
+  about?: Thing
+}
+
+/** Things in mine a command can act on, as the decisions model reads them. */
+export const THINGS = {
+  conversation: 'the conversation',
+  screen: 'the screen',
+  group: 'the group in the screens menu',
+  widget: 'the widget',
+  placed: 'the widget on this screen',
+  connection: 'the connection to the person’s tool',
+  source: 'the sync',
+  collection: 'the collection',
+  theme: 'the theme',
+  computer: 'the computer',
+  agent: 'the agent',
+} as const
+
+export type Thing = keyof typeof THINGS
+
+/** The parts of mine the person can be looking at. A command can belong to some of them. */
+export type Place = 'conversation' | 'history' | 'screen' | 'screen-settings' | 'settings' | 'market' | 'setup' | 'explorer'
+
+/** How each place reads to the decisions model. */
+export const PLACES: Record<Place, string> = {
+  conversation: 'the conversation with the agent',
+  history: 'the list of past conversations',
+  screen: 'a screen of widgets',
+  'screen-settings': 'a screen’s settings',
+  settings: 'Settings',
+  market: 'the marketplace',
+  setup: 'the tools page (connections)',
+  explorer: 'the file explorer',
 }
 
 export type CommandInfo = {
@@ -20,6 +58,12 @@ export type CommandInfo = {
   description: string
   examples: string[]
   params: Record<string, CommandParam>
+  /**
+   * Where it makes sense to say it. Missing means anywhere. The decisions model
+   * is only offered the commands for what the person is looking at; agents can
+   * run any of them.
+   */
+  where?: Place[]
   canUndo: boolean
   /** 'app' for mine's own features, 'yours' for files in the commands folder. */
   source: 'app' | 'yours'

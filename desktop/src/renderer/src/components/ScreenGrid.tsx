@@ -4,6 +4,7 @@ import { GRID, type Screen, type ScreenItem } from '@shared/widgets'
 import { useAbilities } from '@/lib/abilities'
 import { clampBox, geometry, rowsUsed, settle } from '@/lib/grid'
 import { cn } from '@/lib/utils'
+import { ApprovalPanel } from './Approval'
 import { WidgetFrame } from './WidgetFrame'
 
 // A screen: a blank page on a 12-column grid. Widgets sit where the person
@@ -39,6 +40,10 @@ export function ScreenGrid({
   onBrowse,
   intro,
   notice,
+  reloadAll = 0,
+  room = 0,
+  selected = null,
+  onSelect,
 }: {
   screen: Screen
   onItems: (items: ScreenItem[]) => void
@@ -48,6 +53,13 @@ export function ScreenGrid({
   intro?: ReactNode
   /** A slim note above the widgets, e.g. tools still to connect. */
   notice?: ReactNode
+  /** Change it to reload every widget on the screen. */
+  reloadAll?: number
+  /** Space to leave below the last widget, for the dock. */
+  room?: number
+  /** The placement the person selected, so agents know what "this" means. */
+  selected?: string | null
+  onSelect?: (id: string | null) => void
 }) {
   const { widgets } = useAbilities()
   const box = useRef<HTMLDivElement>(null)
@@ -66,6 +78,21 @@ export function ScreenGrid({
     return () => ro.disconnect()
     // the empty state and the grid are different elements
   }, [screen.items.length === 0])
+
+  // a widget is an iframe, so a click inside it never reaches us: what moved focus into it says which one
+  const selectRef = useRef(onSelect)
+  selectRef.current = onSelect
+  useEffect(() => {
+    const picked = () =>
+      setTimeout(() => {
+        const el = document.activeElement
+        if (!(el instanceof HTMLIFrameElement) || !box.current?.contains(el)) return
+        const id = el.closest<HTMLElement>('[data-placement]')?.dataset.placement
+        if (id) selectRef.current?.(id)
+      }, 0)
+    window.addEventListener('blur', picked)
+    return () => window.removeEventListener('blur', picked)
+  }, [])
 
   const g = geometry(width, PAD)
   const items = live?.items ?? screen.items
@@ -181,7 +208,7 @@ export function ScreenGrid({
   }
 
   const rows = rowsUsed(items) + (live ? 6 : 2)
-  const height = PAD * 2 + rows * g.stepY
+  const height = PAD * 2 + rows * g.stepY + room
 
   if (!screen.items.length && intro)
     return (
@@ -215,7 +242,12 @@ export function ScreenGrid({
   return (
     <div ref={box} className="scroll-soft h-full overflow-y-auto" aria-label={`${screen.name}, a screen of widgets`}>
       {notice}
-      <div className={cn('relative', live && '[&_iframe]:pointer-events-none')} style={{ height, minHeight: '100%' }}>
+      <div
+        className={cn('relative', live && '[&_iframe]:pointer-events-none')}
+        style={{ height, minHeight: '100%' }}
+        // the blank page between widgets lets go of the one selected
+        onPointerDown={(e) => e.target === e.currentTarget && selected && onSelect?.(null)}
+      >
         {/* column guides while arranging */}
         <div
           className={cn('pointer-events-none absolute inset-0 transition-opacity duration-200', live ? 'opacity-100' : 'opacity-0')}
@@ -273,16 +305,32 @@ export function ScreenGrid({
                   width: g.width(it.w),
                   height: g.height(it.h),
                 }
+            // waiting for the person's OK: a panel around the tile asks, above its neighbours
+            const waiting = !!w && !w.approved && !w.error
+            const picked = selected === it.id
             return (
-              <section key={it.id} aria-label={title} className={cn('group/tile absolute', lifted ? 'z-20' : 'transition-[left,top,width,height] duration-200 ease-out')} style={style}>
+              <section
+                key={it.id}
+                data-placement={it.id}
+                aria-label={picked ? `${title}, selected` : title}
+                onFocus={() => !picked && onSelect?.(it.id)}
+                onPointerDown={() => !picked && onSelect?.(it.id)}
+                className={cn('group/tile absolute', lifted ? 'z-30' : waiting ? 'z-20' : '', !lifted && 'transition-[left,top,width,height] duration-200 ease-out')}
+                style={style}
+              >
+                {waiting && <ApprovalPanel widget={w} width={style.width} height={style.height} side={it.x + it.w / 2 > GRID.cols / 2 ? 'right' : 'left'} />}
                 <div
                   className={cn(
-                    'h-full overflow-hidden rounded-xl border bg-surface transition-[border-color,box-shadow] duration-150',
-                    lifted ? 'border-bloom-deep/60 shadow-[0_18px_40px_-18px_rgb(0_0_0/0.35)]' : 'border-rule group-hover/tile:border-neutral/50',
+                    'relative h-full overflow-hidden rounded-xl border bg-surface transition-[border-color,box-shadow] duration-150',
+                    lifted
+                      ? 'border-bloom-deep/60 shadow-[0_18px_40px_-18px_rgb(0_0_0/0.35)]'
+                      : picked
+                        ? 'border-bloom-deep shadow-[0_0_0_3px_var(--bloom-wash)]'
+                        : 'border-rule group-hover/tile:border-neutral/50',
                   )}
                 >
                   {w ? (
-                    <WidgetFrame id={it.widget} props={it.props} place="screen" reloadKey={reloads[it.id] ?? 0} />
+                    <WidgetFrame id={it.widget} props={it.props} place="screen" reloadKey={(reloads[it.id] ?? 0) + reloadAll} />
                   ) : (
                     <p className="p-3 text-sm text-muted-foreground">This widget isn’t here any more.</p>
                   )}

@@ -7,7 +7,7 @@ import type { ThemeInfo } from './themes'
 import type { ConnectionsState } from './connections'
 import type { VaultState } from './vault'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileListing, FilePreview, FileSaved } from './commands'
-import type { Screen, WidgetInfo, WidgetMock } from './widgets'
+import type { DiskEntry, MenuNode, Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
 import type { Collection, CollectionItem, ExportPreview, ImportResult } from './collections'
 import type { EventName, EventsState } from './events'
@@ -47,6 +47,10 @@ export type Settings = {
   handsFree?: boolean
   /** Check GitHub for new versions and install them on restart. On unless turned off. */
   autoUpdate?: boolean
+  /** The camera's name (as the system labels it) that widgets and stills use. Unset is the system's default. */
+  camera?: string
+  /** The microphone's name (as the system labels it) that voice and widgets use. Unset is the system's default. */
+  microphone?: string
 }
 
 /** Where mine is with updating itself from the latest GitHub release. */
@@ -212,6 +216,8 @@ export interface MineApi {
     reveal(name: string): Promise<void>
     /** Its sample data, for previews in the marketplace. */
     mock(id: string): Promise<WidgetMock>
+    /** What's in one of the folders a widget's widget.json names (its mine.folders.list). */
+    folder(id: string, index: number, path: string): Promise<DiskEntry[]>
     onChange(cb: (w: WidgetInfo[]) => void): Unsubscribe
     /** An agent or command asking to show a widget. */
     onShow(cb: (req: { name: string; props: Record<string, unknown>; run?: string }) => void): Unsubscribe
@@ -316,6 +322,12 @@ export interface MineApi {
     list(): Promise<Screen[]>
     /** Save every screen; returns what was kept. */
     save(screens: Screen[]): Promise<Screen[]>
+    /** The menu's order and groups. */
+    menu(): Promise<MenuNode[]>
+    /** Save the menu; returns what was kept. */
+    saveMenu(menu: MenuNode[]): Promise<MenuNode[]>
+    /** The widget placement the person selected on a screen (null: none), so agents know what "this" is. */
+    select(screen: string, item: string | null): Promise<void>
   }
   /** Other computers mine works on, over SSH. Trusting a host key is only ever a click. */
   computers: {
@@ -399,6 +411,8 @@ export interface MineApi {
     feed(samples: Float32Array): void
     onVoice(cb: (s: VoiceState) => void): Unsubscribe
     onHeard(cb: (h: HeardSpeech) => void): Unsubscribe
+    /** Hands-free: the words so far while the person is still talking, a preview of what onHeard will bring. */
+    onHearing(cb: (text: string) => void): Unsubscribe
   }
   updates: {
     state(): Promise<UpdateState>
@@ -449,5 +463,13 @@ export interface MineApi {
   context: {
     /** The screen the pointer is on, as a PNG in the temp folder. Answers its path. */
     screenshot(): Promise<Answer<string>>
+  }
+  /** The webcam: stills for agents and @camera (main/camera.ts, renderer/src/lib/camera.ts). */
+  camera: {
+    /** Keep a still (PNG bytes) in the temp folder, and for a collection if one is named. Answers its path (and src). */
+    save(png: Uint8Array, collection?: string): Promise<Answer<{ path: string; src?: string }>>
+    /** main asking the window for a still, for an agent: answer with captured(). */
+    onCapture(cb: (id: string) => void): Unsubscribe
+    captured(id: string, png: Uint8Array | null, error?: string): Promise<void>
   }
 }

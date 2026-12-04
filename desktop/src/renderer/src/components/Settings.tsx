@@ -11,6 +11,8 @@ import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/perm
 import { ConnectionCard } from '@/components/Connections'
 import { entryText, SHORTCUT_GROUPS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
+import { openCamera, openMicrophone } from '@/lib/camera'
+import { levelOf } from '@/lib/recorder'
 
 // Every setting in one place: which agent, where it works, instant commands,
 // voice, the look, connected tools, what agents may do without asking.
@@ -20,6 +22,8 @@ export const SETTINGS_SECTIONS = {
   computers: 'Computers',
   instant: 'Instant commands',
   voice: 'Voice',
+  microphone: 'Microphone',
+  camera: 'Camera',
   appearance: 'Appearance',
   connections: 'Connections',
   secrets: 'Secrets',
@@ -577,6 +581,137 @@ function VoiceSection({ status, handsFree, onHandsFree }: { status: SpeechStatus
   )
 }
 
+function MicrophoneSection({ microphones, microphone, onMicrophone }: { microphones: string[]; microphone: string; onMicrophone: (name: string) => void }) {
+  const [listening, setListening] = useState(false)
+  const [level, setLevel] = useState(0)
+  const [problem, setProblem] = useState<string | null>(null)
+  // a listen through the mic, only while the person asks for one, shown as a level
+  useEffect(() => {
+    if (!listening) return
+    let stream: MediaStream | null = null
+    let ctx: AudioContext | null = null
+    let frame = 0
+    let live = true
+    setProblem(null)
+    openMicrophone().then(
+      (s) => {
+        if (!live) return s.getTracks().forEach((t) => t.stop())
+        stream = s
+        ctx = new AudioContext()
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 1024
+        ctx.createMediaStreamSource(s).connect(analyser)
+        const buf = new Float32Array(analyser.fftSize)
+        const tick = () => {
+          analyser.getFloatTimeDomainData(buf)
+          let sum = 0
+          for (const v of buf) sum += v * v
+          setLevel(levelOf(Math.sqrt(sum / buf.length)))
+          frame = requestAnimationFrame(tick)
+        }
+        tick()
+      },
+      (e: Error) => live && (setProblem(e.message), setListening(false)),
+    )
+    return () => {
+      live = false
+      cancelAnimationFrame(frame)
+      setLevel(0)
+      stream?.getTracks().forEach((t) => t.stop())
+      void ctx?.close()
+    }
+  }, [listening, microphone])
+  return (
+    <Section id="microphone" title="Microphone" about="Talking to mine, and widgets that hear the mic (to record video with sound, say), use this one.">
+      <Row
+        label="Which microphone"
+        detail={microphones.length ? (problem ?? 'Widgets hear it only if you approved them to, and only while they show.') : 'mine doesn’t see a microphone on this computer yet.'}
+      >
+        {microphones.length > 0 && (
+          <>
+            <select
+              value={microphones.includes(microphone) ? microphone : ''}
+              onChange={(e) => onMicrophone(e.target.value)}
+              aria-label="Which microphone"
+              className="h-8 max-w-64 min-w-40 rounded-lg border border-rule bg-paper px-2.5 text-[0.8125rem] outline-none focus-visible:border-ink"
+            >
+              <option value="">System default</option>
+              {microphones.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => setListening((l) => !l)} className={quiet}>
+              {listening ? 'Stop' : 'Listen'}
+            </button>
+          </>
+        )}
+      </Row>
+      {listening && (
+        <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-paper-2" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}>
+          <div className="h-full rounded-full bg-bloom transition-[width] duration-75" style={{ width: `${Math.round(level * 100)}%` }} />
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function CameraSection({ cameras, camera, onCamera }: { cameras: string[]; camera: string; onCamera: (name: string) => void }) {
+  const video = useRef<HTMLVideoElement>(null)
+  const [looking, setLooking] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  // a look through the camera, only while the person asks for one
+  useEffect(() => {
+    if (!looking) return
+    let stream: MediaStream | null = null
+    let live = true
+    setProblem(null)
+    openCamera(camera || undefined).then(
+      (s) => {
+        if (!live) return s.getTracks().forEach((t) => t.stop())
+        stream = s
+        if (video.current) video.current.srcObject = s
+      },
+      (e: Error) => live && (setProblem(e.message), setLooking(false)),
+    )
+    return () => {
+      live = false
+      stream?.getTracks().forEach((t) => t.stop())
+    }
+  }, [looking, camera])
+  return (
+    <Section id="camera" title="Camera" about="Widgets that show the camera, and stills agents take (always after asking you), use this one.">
+      <Row
+        label="Which camera"
+        detail={cameras.length ? (problem ?? 'Widgets see it only if you approved them to; agents ask every time.') : 'mine doesn’t see a camera on this computer.'}
+      >
+        {cameras.length > 0 && (
+          <>
+            <select
+              value={cameras.includes(camera) ? camera : ''}
+              onChange={(e) => onCamera(e.target.value)}
+              aria-label="Which camera"
+              className="h-8 max-w-64 min-w-40 rounded-lg border border-rule bg-paper px-2.5 text-[0.8125rem] outline-none focus-visible:border-ink"
+            >
+              <option value="">System default</option>
+              {cameras.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => setLooking((l) => !l)} className={quiet}>
+              {looking ? 'Stop' : 'Look'}
+            </button>
+          </>
+        )}
+      </Row>
+      {looking && <video ref={video} autoPlay muted playsInline className="mt-2 aspect-video w-full max-w-sm rounded-lg bg-paper-2 object-cover" style={{ transform: 'scaleX(-1)' }} />}
+    </Section>
+  )
+}
+
 function AppearanceSection({
   mode,
   look,
@@ -1103,6 +1238,14 @@ export type SettingsPageProps = {
   speech: SpeechStatus | null
   handsFree: boolean
   onHandsFree: (on: boolean) => void
+  /** The webcams there are, by name, and the one chosen ("" for the system default). */
+  cameras: string[]
+  camera: string
+  onCamera: (name: string) => void
+  /** The microphones there are, by name, and the one chosen ("" for the system default). */
+  microphones: string[]
+  microphone: string
+  onMicrophone: (name: string) => void
   mode: ThemePref
   look: string | null
   onMode: (m: ThemePref) => void
@@ -1187,6 +1330,8 @@ export function SettingsPage(p: SettingsPageProps) {
             />
             <InstantSection provider={p.decisions.provider} model={p.decisions.model} onChange={p.onDecisions} />
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />
+            <MicrophoneSection microphones={p.microphones} microphone={p.microphone} onMicrophone={p.onMicrophone} />
+            <CameraSection cameras={p.cameras} camera={p.camera} onCamera={p.onCamera} />
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
             <SecretsSection />

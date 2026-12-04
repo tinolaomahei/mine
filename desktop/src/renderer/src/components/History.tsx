@@ -4,6 +4,7 @@ import type { ConversationSummary, HarnessInfo } from '@shared/ipc'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useCommands, type AppCommand } from '@/lib/abilities'
 import type { LiveConversation } from '@/lib/useConversation'
 import { cn } from '@/lib/utils'
 import { confirmFirst } from './ConfirmDialog'
@@ -96,6 +97,62 @@ export function History({
   const nameOf = (id: string | null) => harnesses.find((h) => h.id === id)?.name ?? id ?? ''
   const searchable = (list?.length ?? 0) > 6
 
+  /** Delete a past conversation, once the person says yes. False when they said no. */
+  const remove = async (c: ConversationSummary) => {
+    const sure = await confirmFirst({
+      title: `Delete “${c.title}”?`,
+      body: 'The whole conversation goes, what you said and what the agent said. You can’t undo this.',
+      yes: 'Delete',
+    })
+    if (!sure) return false
+    await window.mine.conversations.remove(c.id)
+    setList((l) => l?.filter((x) => x.id !== c.id) ?? l)
+    onDelete(c.id)
+    return true
+  }
+
+  // what this list's buttons do, so it can be said too
+  const deletable = (list ?? []).filter((c) => !liveById.get(c.id)?.runId)
+  useCommands([
+    ...(deletable.length
+      ? [
+          {
+            name: 'delete-conversation',
+            title: 'Delete a conversation',
+            description: 'Delete one of the past conversations for good, after the person says yes to it. One whose agent is working can’t be deleted.',
+            examples: ['delete the conversation about the logo', 'get rid of that old chat', 'remove yesterday’s conversation'],
+            where: ['history'],
+            params: {
+              conversation: { about: 'conversation', description: 'Which conversation', required: true, options: deletable.map((c) => ({ value: c.id, description: c.title })) },
+            },
+            canUndo: false,
+            run: async ({ conversation }: Record<string, string>) => {
+              const c = deletable.find((x) => x.id === conversation)
+              if (!c) throw new Error('That conversation isn’t in the list.')
+              return (await remove(c)) ? { say: `Deleted ${c.title}.` } : { say: 'Kept it.', quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(open
+      ? [
+          {
+            name: 'close-history',
+            title: 'Close the conversation list',
+            description: 'Close the list of past conversations.',
+            examples: ['close the list', 'close the conversation list', 'never mind, close that'],
+            where: ['history'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              setOpen(false)
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+  ])
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip>
@@ -186,17 +243,7 @@ export function History({
                         <button
                           type="button"
                           disabled={working}
-                          onClick={async () => {
-                            const sure = await confirmFirst({
-                              title: `Delete “${c.title}”?`,
-                              body: 'The whole conversation goes, what you said and what the agent said. You can’t undo this.',
-                              yes: 'Delete',
-                            })
-                            if (!sure) return
-                            await window.mine.conversations.remove(c.id)
-                            setList((l) => l?.filter((x) => x.id !== c.id) ?? l)
-                            onDelete(c.id)
-                          }}
+                          onClick={() => void remove(c)}
                           aria-label={`Delete “${c.title}”`}
                           className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-full text-neutral opacity-0 transition-opacity duration-100 group-hover:opacity-100 hover:bg-paper-3 hover:text-ink focus-visible:opacity-100 disabled:hidden"
                         >

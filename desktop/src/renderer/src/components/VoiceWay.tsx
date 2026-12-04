@@ -3,6 +3,7 @@ import { ArrowRight, Mic, Square } from 'lucide-react'
 import type { SpeechStatus } from '@shared/ipc'
 import { Rings } from '@/lib/rings'
 import type { Ears, MicLook } from '@/lib/useSpeech'
+import { LiveWords } from './LiveWords'
 import { WaySwitch } from './WaySwitch'
 
 const mb = (n: number) => `${Math.round(n / 1e6)} MB`
@@ -40,6 +41,7 @@ export function VoiceWay({
   harness,
   compact,
   ears,
+  words,
   handsFree,
   onHandsFree,
   onToggle,
@@ -50,6 +52,8 @@ export function VoiceWay({
   status: SpeechStatus | null
   mic: MicLook
   ears: Ears
+  /** What the person has said so far, while they're still talking. */
+  words: string
   handsFree: boolean
   onHandsFree: (on: boolean) => void
   note: string | null
@@ -99,7 +103,11 @@ export function VoiceWay({
         </div>
 
         <div className="mt-1 flex min-h-[3.25rem] max-w-[26rem] flex-col items-center text-center" aria-live="polite">
-          <p className="text-[1.0625rem] font-semibold tracking-[-0.01em]">{text.main}</p>
+          {words ? (
+            <LiveWords text={words} />
+          ) : (
+            <p className="text-[1.0625rem] font-semibold tracking-[-0.01em]">{text.main}</p>
+          )}
           <p className="mt-0.5 font-mono text-[11px] leading-5 text-neutral">{note ?? text.sub}</p>
           <button
             type="button"

@@ -14,8 +14,8 @@ import { canEncrypt, deleteSecrets, getSecret, hasSecret, setSecret } from '../s
 import { openInVault, vaultCall, vaultOn, vaultStatus } from '../vault'
 import { allCommands, commandOptions } from '../commands'
 import { widgets } from '../widgets'
-import { decide, type Endpoint } from './client'
-import { interpret, PARAM_MIN, routePlan, routeState, type Picked, type Targets } from './route'
+import type { Endpoint } from './client'
+import { route, type Targets } from './route'
 
 // Requests from the window go through here. Keys stay on this side.
 
@@ -152,13 +152,15 @@ export function wireDecisions() {
     if (!ep) return { ok: false, error: 'Paste an API key first.' }
     const said = 'switch to dark mode please'
     try {
-      const t = SAMPLE_TARGETS()
-      const plan = routePlan(SAMPLE, t)
-      const d = await decide(ep, routeState(said, SAMPLE), plan.questions, TEST_TIMEOUT_MS)
-      const r = interpret(d, SAMPLE, s.provider, plan, t)
+      const r = await route(said, SAMPLE, SAMPLE_TARGETS(), {
+        ep,
+        provider: s.provider,
+        timeoutMs: TEST_TIMEOUT_MS,
+        options: (name, param) => commandOptions(name, param, said),
+      })
       if (key?.trim()) setSecret(keyName(s.provider), key.trim())
       setSettings({ decisions: { provider: s.provider, model: s.model?.trim() || undefined, baseUrl: s.baseUrl?.trim() || undefined } })
-      return { ok: true, ms: d.ms, model: d.model, heard: `“${said}” → ${describe(r)}` }
+      return { ok: true, ms: r.ms ?? 0, model: r.kind === 'agent' ? ep.model : r.model, heard: `“${said}” → ${describe(r)}` }
     } catch (err) {
       const e = err as Error
       return { ok: false, error: e.name === 'TimeoutError' ? 'No answer within 20 seconds.' : e.message }
@@ -169,42 +171,22 @@ export function wireDecisions() {
     const s = getSettings().decisions
     if (!s || s.provider === 'off') return { kind: 'agent' }
     const ep = endpointFor(s)
-    if (!ep) return { kind: 'agent', error: 'No key saved for the decisions provider.' }
+    if (!ep) return { kind: 'agent', error: `there’s no ${decisionProvider(s.provider).name} key saved` }
     try {
       const t: Targets = { commands: allCommands(), widgets: widgets() }
-      const plan = routePlan(ctx, t)
-      const state = routeState(text, ctx)
-      const d = await decide(ep, state, plan.questions, ROUTE_TIMEOUT_MS)
-      const r = interpret(d, ctx, decisionProvider(s.provider).name, plan, t)
-      if (!('picked' in r)) return r
-      const { picked, ...result } = r as RouteResult & { picked: Picked }
-      if (!picked.missing.length) return result
-      // choices that depend on the moment (e.g. which subfolder): one more quick call
-      const asks = await Promise.all(
-        picked.missing.map(async (param) => ({ param, options: await commandOptions(picked.name, param, text) })),
-      )
-      const info = t.commands.find((c) => c.name === picked.name)!
-      const d2 = await decide(
+      return await route(text, ctx, t, {
         ep,
-        state,
-        asks.map(({ param, options }) => ({
-          key: param,
-          kind: 'choice' as const,
-          instructions: `The request is to ${picked.title.toLowerCase()}. ${info.params[param].description}?`,
-          options,
-        })),
-        ROUTE_TIMEOUT_MS,
-      )
-      const params = { ...picked.params }
-      for (const { param, options } of asks) {
-        const a = d2.answers[param]
-        if (a?.kind !== 'choice' || a.confidence < PARAM_MIN || !options.some((o) => o.value === a.value)) return { kind: 'agent', ms: d.ms + d2.ms }
-        params[param] = a.value
-      }
-      return { ...result, params, ms: d.ms + d2.ms } as RouteResult
+        provider: decisionProvider(s.provider).name,
+        timeoutMs: ROUTE_TIMEOUT_MS,
+        // choices that depend on the moment (e.g. which subfolder)
+        options: (name, param) => commandOptions(name, param, text),
+      })
     } catch (err) {
-      // never block the person: on any failure the agent takes it
-      return { kind: 'agent', error: (err as Error).message }
+      // never block the person: on any failure the agent takes it, and the window says why
+      const e = err as Error
+      const name = decisionProvider(s.provider).name
+      if (e.name === 'TimeoutError') return { kind: 'agent', error: `${name} didn’t answer within ${ROUTE_TIMEOUT_MS / 1000} seconds` }
+      return { kind: 'agent', error: vaultOn() ? `your vault couldn’t reach ${name} (${e.message})` : e.message }
     }
   })
 }
