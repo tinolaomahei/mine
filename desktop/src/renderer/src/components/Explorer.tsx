@@ -8,7 +8,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { Dialog } from 'radix-ui'
 import {
   ArrowLeft,
   ArrowRight,
@@ -31,7 +30,7 @@ import { CodeEditor, type EditorHandle } from './CodeEditor'
 import { baseName, bytes, date, FileBody, iconButton } from './FilePreview'
 import { Markdown } from './Markdown'
 
-// The full-screen explorer: a folder tree on the left and open files in tabs
+// The explorer, filling the stage with the chat on top: a folder tree on the left and open files in tabs
 // on the right, editable, like a code editor. Back and forward walk the
 // folders you've been in; up goes to the parent. Arrow keys move through the
 // tree; Ctrl+S saves; Ctrl+W closes a tab; Ctrl+Tab switches tabs.
@@ -53,6 +52,8 @@ export type ExplorerHandle = {
   save: () => Promise<boolean>
   closeTab: () => void
   setMarkdownMode: (mode: 'preview' | 'edit') => boolean
+  /** Open each folder down to a file in turn, so the person sees the way to it, then open it. False if it isn't under the root. */
+  reveal: (path: string) => Promise<boolean>
 }
 
 const MARKDOWN = /\.(md|markdown|mdx)$/i
@@ -101,9 +102,15 @@ export const Explorer = forwardRef<
     onWorkHere?: (folder: string) => void
     /** The working folder now, so "Work here" isn't offered on it. */
     workdir?: string
+    /** Kept alive but out of sight, under a full-screen conversation. */
+    hidden?: boolean
+    /** Where it sits: the right edge moves over for the chat panel. */
+    style?: React.CSSProperties
+    /** A search for a file is under way (find-file): what's being looked for. */
+    searching?: string
   }
 >(function Explorer(
-  { root, file, onClose, computer, onWorkHere, workdir },
+  { root, file, onClose, computer, onWorkHere, workdir, hidden, style, searching },
   ref,
 ) {
   const [history, setHistory] = useState({ stack: [root], at: 0 })
@@ -113,6 +120,8 @@ export const Explorer = forwardRef<
   const [focus, setFocus] = useState<string | undefined>(file)
   const [width, setWidth] = useState(readWidth)
   const tree = useRef<HTMLDivElement>(null)
+  // the folder a reveal is passing through right now, lit up on the way down
+  const [trail, setTrail] = useState<string | undefined>()
 
   // ---- tabs ----------------------------------------------------------------------
 
@@ -231,6 +240,7 @@ export const Explorer = forwardRef<
       setMode(active, mode)
       return true
     },
+    reveal,
   }))
 
   // unsaved edits: the window asks before closing (main shows the dialog)
@@ -303,6 +313,60 @@ export const Explorer = forwardRef<
     setFocus(r.entry.path)
     if (r.entry.kind === 'dir') toggle(r.entry.path)
     else void openFile(r.entry.path)
+  }
+
+  const listingsRef = useRef(listings)
+  listingsRef.current = listings
+  const cwdRef = useRef(cwd)
+  cwdRef.current = cwd
+  const revealing = useRef(0)
+
+  /** A folder's listing, read now if the tree doesn't have it yet. */
+  const listed = async (dir: string) => {
+    const had = listingsRef.current.get(dir)
+    if (had) return had
+    const l = await window.mine.files.list(dir)
+    setListings((m) => new Map(m).set(dir, l))
+    return l
+  }
+  /** Bring a row into view without taking the keys (the person may be talking or typing to the chat). */
+  const showRow = (path: string) =>
+    requestAnimationFrame(() => tree.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+
+  async function reveal(path: string) {
+    const run = ++revealing.current
+    const sep = path.includes('\\') ? '\\' : '/'
+    const trim = (p: string) => p.replace(/[\\/]+$/, '')
+    const under = (dir: string) => path.toLowerCase().startsWith((trim(dir) + sep).toLowerCase())
+    let base = cwdRef.current
+    if (!under(base)) {
+      if (!under(root)) return false
+      base = root
+      go(root)
+    }
+    const parts = path.slice(trim(base).length + 1).split(/[\\/]/).filter(Boolean)
+    const dirs: string[] = []
+    let at = trim(base)
+    for (const part of parts.slice(0, -1)) dirs.push((at = `${at}${sep}${part}`))
+    // quick, but slow enough to follow: the whole walk takes under a second
+    const step = Math.max(70, Math.min(160, 800 / Math.max(1, dirs.length)))
+    await listed(base)
+    for (const d of dirs) {
+      if (run !== revealing.current) return false
+      setTrail(d)
+      showRow(d)
+      await listed(d)
+      setExpanded((s) => new Set(s).add(d))
+      await new Promise((r) => setTimeout(r, step))
+    }
+    if (run !== revealing.current) return false
+    setTrail(undefined)
+    setFocus(path)
+    showRow(path)
+    const found = (await listed(dirs.at(-1) ?? base)).entries.find((e) => e.path === path)
+    if (found?.kind === 'dir') toggle(path, true)
+    else void openFile(path)
+    return true
   }
 
   const focusRow = (path: string) => {
@@ -393,25 +457,32 @@ export const Explorer = forwardRef<
   const names = tabs.map((t) => baseName(t.path))
   const dirty = tabs.filter((t) => t.dirty)
 
-  return (
-    <Dialog.Root open onOpenChange={(o) => !o && requestClose()}>
-      <Dialog.Portal>
-        <Dialog.Content
-          aria-describedby={undefined}
-          onKeyDown={onKey}
-          onOpenAutoFocus={(e) => {
-            e.preventDefault()
-            tree.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus() ?? tree.current?.focus()
-          }}
-          // Esc inside the editor belongs to the editor (search, selections), not to closing
-          onEscapeKeyDown={(e) => {
-            if ((e.target as HTMLElement | null)?.closest('.cm-editor')) e.preventDefault()
-          }}
-          className="animate-in fade-in fixed inset-x-0 top-[var(--titlebar)] bottom-0 z-40 flex flex-col bg-paper duration-150 outline-none"
-        >
-          <Dialog.Title className="sr-only">Files in {baseName(cwd)}</Dialog.Title>
+  // opening it puts the keys in the tree
+  useEffect(() => {
+    requestAnimationFrame(() => tree.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus() ?? tree.current?.focus())
+  }, [])
 
-          <div className="flex h-11 shrink-0 items-center gap-1 border-b border-rule/70 px-2">
+  return (
+    // a pane, not a dialog: the chat (orb, panel, full screen) stays usable on top of it
+    <section
+      data-explorer=""
+      aria-label={`Files in ${baseName(cwd)}`}
+      inert={hidden}
+      onKeyDown={(e) => {
+        // Esc inside the editor belongs to the editor (search, selections), not to closing
+        if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement | null)?.closest('.cm-editor')) {
+          e.preventDefault()
+          requestClose()
+          return
+        }
+        onKey(e)
+      }}
+      style={style}
+      className={cn('animate-in fade-in absolute inset-y-0 left-0 z-30 flex flex-col bg-paper duration-150 outline-none', hidden && 'invisible')}
+    >
+
+          <div className="relative flex h-11 shrink-0 items-center gap-1 border-b border-rule/70 px-2">
+            {searching && <div role="status" aria-label={`Searching for ${searching}`} className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-bloom" />}
             <button type="button" onClick={back} disabled={history.at === 0} aria-label="Back" title="Back (Alt+←)" className={cn(iconButton, 'disabled:opacity-35')}>
               <ArrowLeft className="size-3.5" />
             </button>
@@ -458,10 +529,10 @@ export const Explorer = forwardRef<
                 <FolderOpen className="size-3.5" />
               </button>
             )}
-            <Dialog.Close className="ml-1 flex h-8 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2" title="Close (Esc)">
+            <button type="button" onClick={requestClose} className="ml-1 flex h-8 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2" title="Close (Esc)">
               <Minimize2 className="size-3.5" />
               Close
-            </Dialog.Close>
+            </button>
           </div>
 
           <div className="flex min-h-0 flex-1">
@@ -483,6 +554,7 @@ export const Explorer = forwardRef<
                   const dir = r.entry.kind === 'dir'
                   const open = dir && expanded.has(r.entry.path)
                   const isSel = r.entry.path === active
+                  const passing = r.entry.path === trail
                   const t = !dir ? tabs.find((x) => x.path === r.entry.path) : undefined
                   const tabbable = focus ? r.entry.path === focus : i === 0
                   return (
@@ -503,7 +575,8 @@ export const Explorer = forwardRef<
                       className={cn(
                         'flex h-[26px] w-full items-center gap-1.5 pr-3 text-left text-[0.8125rem] outline-none',
                         'focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset',
-                        isSel ? 'bg-bloom-wash text-ink' : 'hover:bg-paper-2',
+                        'transition-colors duration-150',
+                        passing ? 'bg-bloom/25 text-ink' : isSel ? 'bg-bloom-wash text-ink' : 'hover:bg-paper-2',
                       )}
                     >
                       <ChevronRight className={cn('size-3 shrink-0 text-neutral transition-transform duration-100', !dir && 'invisible', open && 'rotate-90')} aria-hidden="true" />
@@ -681,9 +754,7 @@ export const Explorer = forwardRef<
               )}
             </section>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </section>
   )
 })
 

@@ -108,12 +108,30 @@ export type CommandView =
   | { type: 'file'; path: string }
   /** A widget, live and interactive. props reach it as mine.props. */
   | { type: 'widget'; name: string; props?: Record<string, unknown> }
+  /** Everything mine can do, grouped by area and searchable. Shown by list-commands. */
+  | { type: 'commands'; items: CommandListItem[] }
+
+/** One thing in the commands view: a command or a widget, mine's own or added at runtime. */
+export type CommandListItem = {
+  name: string
+  title: string
+  description: string
+  examples: string[]
+  /** The part of mine it belongs to, e.g. "Screens". */
+  area: string
+  kind: 'command' | 'widget'
+  /** Added at runtime (the person's or an agent's), not part of mine itself. */
+  added: boolean
+}
 
 /** How saving a file went. A conflict means it changed on disk since it was opened. */
 export type FileSaved = { ok: true; modified: number } | { ok: false; conflict?: boolean; error: string }
 
 /** One folder's contents. */
 export type FileListing = { path: string; parent?: string; entries: FileEntry[]; more?: number; error?: string }
+
+/** A search for a file by name under a folder: the best matches first, shallowest first among equals. */
+export type FileFound = { matches: FileEntry[]; searched: number; error?: string }
 
 /** A file read for preview. */
 export type FilePreview =

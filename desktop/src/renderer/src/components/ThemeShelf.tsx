@@ -1,6 +1,6 @@
 import { useEffect, type CSSProperties } from 'react'
 import { Check, Mic, Plus, X } from 'lucide-react'
-import { googleFontsUrl, TOKEN_NAMES, TOKENS, type Palette, type Theme } from '@shared/theme'
+import { googleFontsUrl, paletteVars, type Palette, type Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 
 // Themes in the marketplace. Each card is a small live mock of mine drawn in
@@ -10,7 +10,7 @@ import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 /** The CSS variables a theme sets, for one mode, scoped to an element. */
 function vars(t: Theme, pal: Palette): CSSProperties {
   const v: Record<string, string> = {}
-  for (const n of TOKEN_NAMES) v[`--${TOKENS[n].css}`] = pal[n]
+  for (const [n, value] of paletteVars(pal)) v[n] = value
   v['--radius'] = t.radius
   v['--brand-font-display'] = t.fonts.display
   v['--brand-font-ui'] = t.fonts.ui
@@ -52,7 +52,7 @@ function Mock({ t, mode }: { t: Theme; mode: 'light' | 'dark' }) {
       </div>
       <div className="mt-auto flex items-center gap-1.5">
         <span className="rounded-full bg-paper-2 px-1.5 py-0.5 font-mono text-[7.5px] text-neutral">set_theme</span>
-        <span className="ml-auto grid size-5 place-items-center rounded-full bg-solid text-bloom">
+        <span className="ml-auto grid size-5 place-items-center rounded-full bg-solid text-solid-icon">
           <Mic className="size-2.5" strokeWidth={2.2} />
         </span>
         <span className="rounded-full bg-bloom px-2 py-0.5 text-[8.5px] font-semibold text-on-bloom">Send</span>

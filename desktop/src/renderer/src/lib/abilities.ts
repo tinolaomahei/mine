@@ -109,6 +109,8 @@ export type Abilities = {
   run: (name: string, params: Record<string, string>) => Promise<{ say?: string; view?: CommandView; error?: string }>
   /** Hand text to the agent as if the person said it. */
   ask: (text: string) => void
+  /** Run a command or show a widget picked from the commands list, as if the person had asked for it. */
+  perform: (kind: 'command' | 'widget', name: string) => void
   /** Open the full-screen explorer at a folder, optionally with a file open. */
   openExplorer: (root: string, file?: string) => void
   /** Pin a widget to a screen (the current one, or the last one visited). */
@@ -130,6 +132,7 @@ export const AbilitiesContext = createContext<Abilities>({
   widgets: [],
   run: async () => ({ error: 'Not ready' }),
   ask: () => {},
+  perform: () => {},
   openExplorer: () => {},
   addToScreen: () => {},
   screen: null,

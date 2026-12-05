@@ -1,5 +1,5 @@
 import { PLACES, THINGS, type CommandInfo, type CommandParam, type Place } from '@shared/commands'
-import type { RouteContext, RouteResult } from '@shared/decisions'
+import type { RouteContext, RoutePart, RouteResult } from '@shared/decisions'
 import type { WidgetInfo } from '@shared/widgets'
 import { decide, type Answer, type Endpoint, type Question } from './client'
 
@@ -21,6 +21,10 @@ const said = (examples: string[]) => (examples.length ? ` For example: ${example
 //   2b. No clear action, but a clear thing: what do they want to do with it?
 //       Only the actions that work on that kind of thing are offered, and the
 //       thing fills their parameter. Then any other choices, as in 2a.
+//   2c. Beside 1, how many things does it ask for? Several said in one breath
+//       ("start a new conversation, then make it full screen"): which action is
+//       the first, the second..., in the order said, then every one's choices
+//       in one request. All of them must be clear, or the agent has the lot.
 //
 // Anything uncertain at any step goes to the agent. A wrong instant action is
 // worse than a slower right one, so the bar is high.
@@ -28,12 +32,19 @@ const said = (examples: string[]) => (examples.length ? ` For example: ${example
 const ACTION_MIN = 0.72
 const THING_MIN = 0.72
 const PARAM_MIN = 0.6
+const COUNT_MIN = 0.75
+/** The most things run from one request; more goes to the agent. */
+const MOST = 4
+const ORDINAL = ['first', 'second', 'third', 'fourth']
 
 const AGENT: Option = {
   value: 'agent',
   description:
-    'Anything that needs real work or thought: questions, tasks, files, code, research, writing, restyling or rebranding the app, changing specific colours or fonts, building something new into mine. Choose this whenever unsure, or when the request asks for more than one of the commands below.',
+    'Anything that needs real work or thought: questions, tasks, reading or changing files, code, research, writing, restyling or rebranding the app, changing specific colours or fonts, building something new into mine. Choose this whenever unsure, or when the request asks for more than one of the commands below.',
 }
+
+/** The agent, for one part of several: the others being commands is fine. */
+const AGENT_PART: Option = { ...AGENT, description: AGENT.description.replace(/, or when the request asks for more than one of the commands below\./, '.') }
 
 /** Values that pick no particular thing. */
 const NOT_A_THING = new Set(['all', 'none', 'this'])
@@ -59,13 +70,13 @@ The person is looking at ${ctx.here.map((p) => PLACES[p]).join(', with ')}. “T
 
 const commandOption = (c: CommandInfo): Option => ({ value: `c:${c.name}`, description: c.description + said(c.examples) })
 
-function actionQuestion(t: Targets, instructions: string): Question {
+function actionQuestion(t: Targets, instructions: string, agent = AGENT): Question {
   return {
     key: 'action',
     kind: 'choice',
     instructions,
     options: [
-      AGENT,
+      agent,
       ...t.commands.map(commandOption),
       ...t.widgets
         .filter((w) => w.approved && !w.error)
@@ -106,6 +117,20 @@ function thingQuestion(things: ThingOption[]): Question {
 const actsOn = (c: CommandInfo, x: ThingOption) =>
   Object.values(c.params).some((p) => p.about === x.kind && (p.dynamic || p.options?.some((o) => o.value === x.value)))
 
+function countQuestion(): Question {
+  return {
+    key: 'count',
+    kind: 'choice',
+    instructions:
+      'How many separate things does the request ask mine to do? Things joined by “and”, “then”, “also” or commas count separately. One thing with details (dark mode, on the second screen) is one.',
+    options: [
+      { value: '1', description: 'One thing' },
+      ...ORDINAL.slice(1).map((_, i) => ({ value: String(i + 2), description: `${['Two', 'Three', 'Four'][i]} separate things` })),
+      { value: 'more', description: 'More than four' },
+    ],
+  }
+}
+
 const sure = (a: Answer | undefined, min: number): a is Extract<Answer, { kind: 'choice' }> => a?.kind === 'choice' && a.confidence >= min
 
 // --- the stack ------------------------------------------------------------------------
@@ -138,7 +163,61 @@ export async function route(text: string, ctx: RouteContext, all: Targets, o: St
   const first = await ask([
     actionQuestion(t, 'The person said this request to mine, a desktop app that hands work to an AI agent. Is it exactly one of the app’s own commands, or should the agent handle it?'),
     ...(things.length ? [thingQuestion(things)] : []),
+    countQuestion(),
   ])
+
+  // 2c. several things at once
+  const count = first.count
+  if (sure(count, COUNT_MIN) && count.value !== '1') {
+    const n = Number(count.value)
+    if (!(n >= 2 && n <= MOST)) return agent()
+    const each = await ask(
+      ORDINAL.slice(0, n).map((nth, i) => ({
+        ...actionQuestion(
+          t,
+          `The request asks mine for ${n} separate things, one after another. Which of the app’s commands is the ${nth} thing asked for, in the order said? Only that part, not the others. If that part needs the agent, choose the agent.`,
+          AGENT_PART,
+        ),
+        key: `s${i}`,
+      })),
+    )
+    const parts: { info?: CommandInfo; part: RoutePart; params: Record<string, string> }[] = []
+    let least = 1
+    for (let i = 0; i < n; i++) {
+      const a = each[`s${i}`]
+      if (!sure(a, ACTION_MIN) || a.value === 'agent') return agent()
+      least = Math.min(least, a.confidence)
+      if (a.value.startsWith('w:')) {
+        const w = t.widgets.find((x) => x.id === a.value.slice(2))
+        if (!w) return agent()
+        parts.push({ part: { kind: 'widget', name: w.id, title: w.title }, params: {} })
+        continue
+      }
+      const info = t.commands.find((c) => `c:${c.name}` === a.value)
+      if (!info) return agent()
+      const params: Record<string, string> = {}
+      parts.push({ info, part: { kind: 'command', name: info.name, title: info.title, params }, params })
+    }
+    // every part's own choices, in one request
+    const asks: Ask[] = []
+    for (const [i, x] of parts.entries()) {
+      if (!x.info) continue
+      const more = await choices(x.info, x.params, o, `p${i}_`, `The request asks for several things; one of them, the ${ORDINAL[i]}, is to ${x.info.title.toLowerCase()}.`)
+      if (!more) return agent()
+      asks.push(...more)
+    }
+    if (asks.length && !fill(asks, await ask(asks.map(question)))) return agent()
+    // the same thing twice is one thing heard twice
+    const out: RoutePart[] = []
+    for (const { part } of parts) if (!out.some((p) => JSON.stringify(p) === JSON.stringify(part))) out.push(part)
+    if (out.length === 1) {
+      const [only] = out
+      return only.kind === 'widget'
+        ? { kind: 'widget', name: only.name, title: only.title, confidence: least, ms, model, provider: o.provider }
+        : { kind: 'command', name: only.name, title: only.title, params: only.params, confidence: least, ms, model, provider: o.provider, steps }
+    }
+    return { kind: 'many', parts: out, confidence: least, ms, model, provider: o.provider, steps }
+  }
 
   let picked: CommandInfo | undefined
   let confidence = 0
@@ -173,17 +252,33 @@ export async function route(text: string, ctx: RouteContext, all: Targets, o: St
   if (!picked) return agent()
 
   // 2a / 3. the action's own choices, from the real lists now
-  const asks: { key: string; param: string; p: CommandParam; options: Option[] }[] = []
-  for (const [param, p] of Object.entries(picked.params)) {
+  const asks = await choices(picked, params, o, 'p', `The request is to ${picked.title.toLowerCase()}.`)
+  if (!asks) return agent()
+  if (asks.length && !fill(asks, await ask(asks.map(question)))) return agent()
+  return { kind: 'command', name: picked.name, title: picked.title, params, confidence, ms, model, provider: o.provider, steps }
+}
+
+// --- a command's own choices ------------------------------------------------------------
+
+type Ask = { key: string; param: string; p: CommandParam; options: Option[]; about: string; into: Record<string, string> }
+
+/**
+ * What still has to be chosen for a command, into `params`. Ones with a single
+ * option are filled straight away. Null when it can't be done instantly (a
+ * required choice with nothing to choose from, or free text).
+ */
+async function choices(c: CommandInfo, params: Record<string, string>, o: Stack, prefix: string, about: string): Promise<Ask[] | null> {
+  const asks: Ask[] = []
+  for (const [param, p] of Object.entries(c.params)) {
     if (param in params) continue
     // free text (a name, say): the agent fills it if it's needed, otherwise it's left out
     if (p.text) {
-      if (p.required) return agent()
+      if (p.required) return null
       continue
     }
-    const options = p.dynamic ? await o.options(picked.name, param) : (p.options ?? [])
+    const options = p.dynamic ? await o.options(c.name, param) : (p.options ?? [])
     if (!options.length) {
-      if (p.required) return agent()
+      if (p.required) return null
       continue
     }
     // nothing to choose between
@@ -191,18 +286,19 @@ export async function route(text: string, ctx: RouteContext, all: Targets, o: St
       params[param] = options[0].value
       continue
     }
-    asks.push({ key: `p${asks.length}`, param, p, options })
+    asks.push({ key: `${prefix}${asks.length}`, param, p, options, about, into: params })
   }
-  if (asks.length) {
-    const title = picked.title.toLowerCase()
-    const answers = await ask(
-      asks.map(({ key, p, options }) => ({ key, kind: 'choice' as const, instructions: `The request is to ${title}. ${p.description}?`, options })),
-    )
-    for (const { key, param, options } of asks) {
-      const a = answers[key]
-      if (!sure(a, PARAM_MIN) || !options.some((x) => x.value === a.value)) return agent()
-      params[param] = a.value
-    }
+  return asks
+}
+
+const question = ({ key, p, options, about }: Ask): Question => ({ key, kind: 'choice', instructions: `${about} ${p.description}?`, options })
+
+/** Put the answers in place. False if any is unclear. */
+function fill(asks: Ask[], answers: Record<string, Answer>) {
+  for (const { key, param, options, into } of asks) {
+    const a = answers[key]
+    if (!sure(a, PARAM_MIN) || !options.some((x) => x.value === a.value)) return false
+    into[param] = a.value
   }
-  return { kind: 'command', name: picked.name, title: picked.title, params, confidence, ms, model, provider: o.provider, steps }
+  return true
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
 import { canDrop, groupsOf } from '@shared/menu'
-import type { CommandParam, CommandsState, Place as InView } from '@shared/commands'
+import type { CommandListItem, CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import { useVault } from './lib/useVault'
 import { canSignIn, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
@@ -43,6 +43,8 @@ import { History } from '@/components/History'
 import { Conversations } from '@/components/Conversations'
 import { ThemeWatch } from '@/components/ThemeWatch'
 import { announce, useStatus } from '@/lib/status'
+import { fileQueryFrom } from '@/lib/findQuery'
+import { baseName } from '@/components/FilePreview'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
 import { TypeWay } from '@/components/TypeWay'
@@ -50,6 +52,7 @@ import { SignInCard } from '@/components/SignIn'
 import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
 import { findMentions } from '@/lib/mentions'
 import { VoiceWay } from '@/components/VoiceWay'
+import { areaOf, WIDGET_AREA } from '@/lib/commandAreas'
 import { AbilitiesContext, CommandShelfContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type PutCommands, type RunFrom } from '@/lib/abilities'
 import { stopIntent } from '@/lib/intent'
 import { useConversation } from '@/lib/useConversation'
@@ -239,6 +242,8 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false)
   // the full-screen file explorer
   const [explorer, setExplorer] = useState<{ root: string; file?: string } | null>(null)
+  // a find-file search under way: what's being looked for
+  const [searching, setSearching] = useState<string | undefined>()
 
   // ---- other computers agents can work on, over SSH (main/remote) ------------------
 
@@ -350,13 +355,25 @@ export default function App() {
     setSettings(await window.mine.settings.pickWorkdir())
   }
   const explorerRef = useRef<ExplorerHandle>(null)
+  /** The explorer once it's on the page (it may have only just been opened), or null if it doesn't come. */
+  const explorerReady = async () => {
+    for (let i = 0; i < 60 && !explorerRef.current; i++) await new Promise((r) => requestAnimationFrame(r))
+    return explorerRef.current
+  }
   const explorerOpen = useRef(false)
   explorerOpen.current = !!explorer
+  /** The explorer has the keys: it's open and what has focus is in it (or nothing is), not the chat over it. */
+  const explorerKeys = () => {
+    if (!explorerOpen.current || chatRef.current === 'full') return false
+    const a = document.activeElement
+    return !a || a === document.body || !!a.closest('[data-explorer]')
+  }
   // Ctrl+W: close a tab in the explorer, otherwise close the window as before
   useEffect(
     () =>
       window.mine.onShortcut((name) => {
         if (name !== 'close-tab') return
+        // with the explorer open, never the window, even from the chat over it
         if (explorerOpen.current) explorerRef.current?.closeTab()
         else window.close()
       }),
@@ -471,6 +488,12 @@ export default function App() {
     [setChat],
   )
   const openScreen = useCallback((id: string) => showStage({ kind: 'screen', id }), [showStage])
+  // opening the explorer moves a full conversation aside, as a screen does, so the files show
+  const exploring = explorer?.root + '\0' + explorer?.file
+  useEffect(() => {
+    if (explorer && chatRef.current === 'full') setChat(docked.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exploring, setChat])
   const openScreenSettings = (id: string) => showStage({ kind: 'screen-settings', id })
 
   // a usage event when a screen comes into view: only how many widgets it has
@@ -1890,6 +1913,46 @@ export default function App() {
       },
     },
     {
+      name: 'find-file',
+      title: 'Find a file',
+      description:
+        'Find a file or folder by its name in the working folder: opens the file explorer, shows the search, opens each folder down to it and opens the file. Use whenever the person asks to find, locate or look for a file by name.',
+      examples: ['find App.tsx', 'find the file called package json', 'where is the readme', 'look for settings dot ts', 'locate the commands file'],
+      params: { name: { description: 'The file’s name, or part of it', text: true } },
+      canUndo: false,
+      run: async ({ name }, said, from) => {
+        if (!settings) throw new Error('mine isn’t ready yet.')
+        // in the explorer's folder if it's open, otherwise the working folder
+        const root = explorer?.root ?? settings.workdir
+        if (!explorer) setExplorer({ root })
+        const query = (name || fileQueryFrom(said ?? '')).trim()
+        if (!query) return { say: 'Which file? Say “find” and its name.', quiet: true }
+        const folder = baseName(root) || where(root)
+        if (!hushed()) announce(`Searching for ${query} in ${folder}…`, { ms: 60_000 })
+        setSearching(query)
+        try {
+          const [found, view] = await Promise.all([window.mine.files.find(root, query), explorerReady()])
+          if (found.error) throw new Error(found.error)
+          const best = found.matches[0]
+          if (!best) {
+            const none = `Nothing called ${query} in ${folder}`
+            if (!hushed()) announce(none, { tone: 'error', ms: 6000 })
+            // the bar has said it; an agent hears it back
+            return { say: from === 'agent' ? none : undefined, quiet: true }
+          }
+          if (view) await view.reveal(best.path)
+          const inside = best.path.slice(root.replace(/[\\/]+$/, '').length + 1).split(/[\\/]/).slice(0, -1).join('/')
+          const others = found.matches.length - 1
+          return {
+            say: `Found ${best.name} ${inside ? `in ${inside}` : `at the top of ${folder}`}${others ? `, and ${others} more like it` : ''}`,
+            quiet: true,
+          }
+        } finally {
+          setSearching(undefined)
+        }
+      },
+    },
+    {
       name: 'close-explorer',
       where: ['explorer'],
       title: 'Close the file explorer',
@@ -2962,11 +3025,30 @@ export default function App() {
       canUndo: false,
       run: () => {
         const all = [...(commands?.app ?? []), ...(commands?.commands ?? [])]
-        const items = [
-          ...all.map((c) => ({ label: c.title, value: c.examples[0] ? `“${c.examples[0]}”` : c.source === 'yours' ? 'yours' : '' })),
-          ...widgets.filter((w) => w.approved).map((w) => ({ label: `${w.title} (widget)`, value: w.examples[0] ? `“${w.examples[0]}”` : '' })),
+        const items: CommandListItem[] = [
+          ...all.map((c) => ({
+            name: c.name,
+            title: c.title,
+            description: c.description,
+            examples: c.examples,
+            area: areaOf(c.name, c.title),
+            kind: 'command' as const,
+            added: c.source === 'yours',
+          })),
+          ...widgets
+            .filter((w) => w.approved)
+            .map((w) => ({
+              name: w.id,
+              title: w.title,
+              description: w.description,
+              examples: w.examples,
+              area: WIDGET_AREA,
+              kind: 'widget' as const,
+              added: w.source === 'yours',
+            })),
         ]
-        return { say: `${items.length} things, instantly`, view: { type: 'list', items } }
+        const added = items.filter((i) => i.added).length
+        return { say: `${items.length} things, instantly${added ? `, ${added} of them added` : ''}`, view: { type: 'commands', items } }
       },
     },
   ]
@@ -2980,32 +3062,98 @@ export default function App() {
   /** Run a command the decisions model picked. False means the agent should have it. */
   const runPicked = async (r: Extract<RouteResult, { kind: 'command' }>, said: string, via: 'voice' | 'text') => {
     const meta = `${r.provider} · ${r.ms} ms${r.steps && r.steps > 1 ? ` in ${r.steps} steps` : ''} · ${Math.round(r.confidence * 100)}% sure`
-    const app = appCommand(r.name)
+    await runShown(r.name, r.params, said, via, meta, 'instant')
+    return true
+  }
+
+  /**
+   * Several things said at once, run in the order said. The words show once,
+   * above the first part that shows anything. One that fails stops the rest.
+   */
+  const runMany = async (r: Extract<RouteResult, { kind: 'many' }>, said: string, via: 'voice' | 'text') => {
+    const meta = (i: number) =>
+      `${r.provider} · ${r.ms} ms${r.steps && r.steps > 1 ? ` in ${r.steps} steps` : ''} · ${Math.round(r.confidence * 100)}% sure · ${i + 1} of ${r.parts.length}`
+    let shown = false
+    for (const [i, part] of r.parts.entries()) {
+      if (part.kind === 'widget') {
+        convo.addLocal(said, via, { text: part.title, meta: meta(i), view: { type: 'widget', name: part.name } }, shown)
+        shown = true
+        continue
+      }
+      const out = await runShown(part.name, part.params, said, via, meta(i), 'instant', shown)
+      shown ||= out.shown
+      if (!out.ok) break
+      // let what it changed (a new conversation, a screen) settle before the next
+      await new Promise((go) => requestAnimationFrame(go))
+    }
+  }
+
+  /** Run a command now and show how it went in the conversation, with its Undo. */
+  const runShown = async (
+    name: string,
+    params: Record<string, string>,
+    said: string,
+    via: 'voice' | 'text',
+    meta: string,
+    by: 'instant' | 'person',
+    again?: boolean,
+  ): Promise<{ ok: boolean; shown: boolean }> => {
+    const app = appCommand(name)
     if (app) {
       const t0 = performance.now()
       try {
-        const out = await app.run(r.params, said)
-        window.mine.events.emit('command.run', { command: app.name, by: 'instant', ok: true, ms: Math.round(performance.now() - t0) })
+        const out = await app.run(params, said)
+        window.mine.events.emit('command.run', { command: app.name, by, ok: true, ms: Math.round(performance.now() - t0) })
         if (out.quiet) {
           if (out.say) say(out.say)
-        } else convo.addLocal(said, via, { text: out.say ?? app.title, meta, undo: out.undo, view: out.view })
+          return { ok: true, shown: false }
+        }
+        convo.addLocal(said, via, { text: out.say ?? app.title, meta, undo: out.undo, view: out.view }, again)
+        return { ok: true, shown: true }
       } catch (err) {
-        window.mine.events.emit('command.run', { command: app.name, by: 'instant', ok: false, ms: Math.round(performance.now() - t0) })
-        convo.addLocal(said, via, { text: app.title, meta, error: (err as Error).message })
+        window.mine.events.emit('command.run', { command: app.name, by, ok: false, ms: Math.round(performance.now() - t0) })
+        convo.addLocal(said, via, { text: app.title, meta, error: (err as Error).message }, again)
+        return { ok: false, shown: true }
       }
-      return true
     }
-    const info = commands?.commands.find((c) => c.name === r.name)
-    const res = await window.mine.commands.run(r.name, r.params, said)
-    if (!res.ok) convo.addLocal(said, via, { text: info?.title ?? r.name, meta, error: res.error })
-    else
-      convo.addLocal(said, via, {
-        text: res.say ?? info?.title ?? r.name,
+    const info = commands?.commands.find((c) => c.name === name)
+    const res = await window.mine.commands.run(name, params, said)
+    if (!res.ok) {
+      convo.addLocal(said, via, { text: info?.title ?? name, meta, error: res.error }, again)
+      return { ok: false, shown: true }
+    }
+    convo.addLocal(
+      said,
+      via,
+      {
+        text: res.say ?? info?.title ?? name,
         meta: `${meta} · ran in ${res.ms} ms`,
         view: res.view,
-        command: res.canUndo ? { name: r.name, undoState: res.undoState } : undefined,
-      })
-    return true
+        command: res.canUndo ? { name, undoState: res.undoState } : undefined,
+      },
+      again,
+    )
+    return { ok: true, shown: true }
+  }
+
+  /**
+   * A row clicked in the commands list. One that needs nothing runs straight
+   * away; one that needs choices goes the way saying it would, so the decisions
+   * model fills them in or asks. A widget shows in the conversation.
+   */
+  const performRef = useRef((_kind: 'command' | 'widget', _name: string) => {})
+  performRef.current = (kind, name) => {
+    if (kind === 'widget') {
+      const w = widgetById(name)
+      if (!w) return say('That widget isn’t here any more.')
+      convo.addLocal(w.title, 'text', { text: w.title, meta: 'clicked', view: { type: 'widget', name: w.id } })
+      return
+    }
+    const info = appCommand(name) ?? commands?.commands.find((c) => c.name === name)
+    if (!info) return say('That command isn’t here any more.')
+    const needs = Object.values(info.params).some((p) => !p.text || p.required)
+    if (needs) return void routeRef.current(info.examples[0] ?? info.title, 'text')
+    void runShown(name, {}, info.title, 'text', 'clicked', 'person')
   }
 
   // ---- signing the agent back in, when its login runs out ----------------------
@@ -3096,6 +3244,10 @@ export default function App() {
       if (r.kind === 'agent' && r.error) warnDecisions(r.error)
       else decisionsWarned.current = false
       if (r.kind === 'command' && (await runPicked(r, text, via))) return void window.mine.events.emit('message.sent', { via, to: 'instant' })
+      if (r.kind === 'many') {
+        window.mine.events.emit('message.sent', { via, to: 'instant' })
+        return void (await runMany(r, text, via))
+      }
       if (r.kind === 'widget') {
         window.mine.events.emit('message.sent', { via, to: 'instant' })
         convo.addLocal(text, via, {
@@ -3188,6 +3340,7 @@ export default function App() {
         return r.ok ? { say: r.say, view: r.view } : { error: r.error }
       },
       ask: (text) => void routeRef.current(text, 'text'),
+      perform: (kind, name) => performRef.current(kind, name),
       openExplorer: (root, file) => setExplorer({ root, file }),
       addToScreen: (widget, props) => addRef.current(widget, props),
       screen: here,
@@ -3290,7 +3443,7 @@ export default function App() {
           e.preventDefault()
           convo.stop()
           say('Stopped.')
-        } else if (inAppRef.current && !explorerOpen.current) {
+        } else if (inAppRef.current && !explorerKeys()) {
           // nothing to stop: the conversation steps down, full screen to window to the orb
           const c = chatRef.current
           if (c === 'button') return
@@ -3301,7 +3454,7 @@ export default function App() {
         }
         return
       }
-      if (!harness || setup || explorerOpen.current) return
+      if (!harness || setup || explorerKeys()) return
       // the shortcuts in lib/shortcuts.ts, which Settings lists too
       const hit = shortcutOf(e)
       if (hit !== null && !e.isComposing) {
@@ -3351,10 +3504,11 @@ export default function App() {
   /** What the person is looking at, front first: the decisions model is offered only the commands for these. */
   const placesNow = (): InView[] => {
     const out: InView[] = []
-    if (explorer) out.push('explorer')
     if (historyOpen) out.push('history')
+    // a full conversation hides the explorer (and the screen) behind it
     if (full) return [...out, 'conversation']
-    if (stage) out.push(stage.kind)
+    if (explorer) out.push('explorer')
+    else if (stage) out.push(stage.kind)
     if (chat === 'panel') out.push('conversation')
     return out
   }
@@ -3596,24 +3750,6 @@ export default function App() {
       <div className="flex h-full flex-col">
         <ThemeWatch />
         <ConfirmHost />
-        {explorer && (
-          <Explorer
-            ref={explorerRef}
-            key={explorer.root + (explorer.file ?? '')}
-            root={explorer.root}
-            file={explorer.file}
-            onClose={() => setExplorer(null)}
-            computer={isRemote(explorer.root) ? computerName(computerOf(explorer.root)) : undefined}
-            workdir={settings?.workdir}
-            onWorkHere={async (folder) => {
-              const r = await window.mine.settings.useWorkdir(folder)
-              if (!r.ok) return say(r.error)
-              setSettings(r.value)
-              setExplorer(null)
-              say(`Now working in ${where(folder)}`)
-            }}
-          />
-        )}
         <TitleBar
           canReset={!empty}
           theme={settings?.theme ?? 'system'}
@@ -3762,6 +3898,28 @@ export default function App() {
                   />
                 )}
               </div>
+            )}
+            {/* the explorer fills the stage; the orb, the panel and full screen sit over it as on a screen */}
+            {explorer && (
+              <Explorer
+                ref={explorerRef}
+                key={explorer.root + (explorer.file ?? '')}
+                root={explorer.root}
+                file={explorer.file}
+                onClose={() => setExplorer(null)}
+                computer={isRemote(explorer.root) ? computerName(computerOf(explorer.root)) : undefined}
+                workdir={settings?.workdir}
+                hidden={full}
+                searching={searching}
+                style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
+                onWorkHere={async (folder) => {
+                  const r = await window.mine.settings.useWorkdir(folder)
+                  if (!r.ok) return say(r.error)
+                  setSettings(r.value)
+                  setExplorer(null)
+                  say(`Now working in ${where(folder)}`)
+                }}
+              />
             )}
             {!full && (
               <ChatDock

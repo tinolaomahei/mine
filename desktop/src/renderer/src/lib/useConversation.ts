@@ -665,6 +665,8 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
         error?: string
         command?: { name: string; undoState?: unknown }
       },
+      /** Another part of what was just said: the action only, not the words again. */
+      again?: boolean,
     ) => {
       tell(
         activeRef.current,
@@ -674,7 +676,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       )
       setTurns((ts) => [
         ...ts,
-        { id: uid(), kind: 'user', text: said, via },
+        ...(again ? [] : [{ id: uid(), kind: 'user' as const, text: said, via }]),
         { id: uid(), kind: 'action', said, via, state: 'done', ...action },
       ])
     },

@@ -90,7 +90,7 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
       } catch (err) {
         if (!live) return
         setMic('blocked')
-        setNote(err instanceof DOMException ? 'mine can’t hear you. Allow microphone access for desktop apps in your system privacy settings.' : plain(err))
+        setNote(plain(err))
       }
     })()
     return () => {
@@ -161,10 +161,11 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
       await r.start()
       recorder.current = r
       setMic('listening')
-    } catch {
+    } catch (err) {
       await r.cancel()
       setMic('blocked')
-      setNote('mine can’t hear you. Allow microphone access for desktop apps in your system privacy settings.')
+      // openMicrophone already says which it was (not allowed, in use, none)
+      setNote(plain(err))
     }
   }, [setLevel, stop])
 

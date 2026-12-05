@@ -112,6 +112,11 @@ export type RouteResult =
     }
   /** Open one of the person's widgets. */
   | { kind: 'widget'; name: string; title: string; confidence: number; ms: number; model: string; provider: string }
+  /** Several things said in one breath ("new conversation, then make it full screen"), to run in the order said. */
+  | { kind: 'many'; parts: RoutePart[]; confidence: number; ms: number; model: string; provider: string; steps?: number }
+
+/** One of several things asked for at once. */
+export type RoutePart = { kind: 'command'; name: string; title: string; params: Record<string, string> } | { kind: 'widget'; name: string; title: string }
 
 export type DecisionsStatus = {
   settings: DecisionsSettings | null

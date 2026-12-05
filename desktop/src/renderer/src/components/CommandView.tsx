@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, File, Folder, FolderOpen, Maximize2 } from 'lucide-react'
-import type { CommandView as View, FileEntry } from '@shared/commands'
+import { ArrowUp, ChevronRight, File, Folder, FolderOpen, Maximize2, Play, Search, X } from 'lucide-react'
+import type { CommandListItem, CommandView as View, FileEntry } from '@shared/commands'
 import { useAbilities } from '@/lib/abilities'
+import { AREA_ORDER } from '@/lib/commandAreas'
 import { cn } from '@/lib/utils'
 import { bytes, date, FileBody, FileHeader, iconButton, parentOf, useFile } from './FilePreview'
 import { Markdown } from './Markdown'
@@ -172,6 +173,140 @@ function ListView({ view }: { view: Extract<View, { type: 'list' }> }) {
   )
 }
 
+type Kind = 'all' | 'mine' | 'added' | 'widgets'
+const KINDS: { id: Kind; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'mine', label: 'mine’s own' },
+  { id: 'added', label: 'Added' },
+  { id: 'widgets', label: 'Widgets' },
+]
+
+const ofKind = (it: CommandListItem, k: Kind) =>
+  k === 'all' || (k === 'mine' && !it.added && it.kind === 'command') || (k === 'added' && it.added) || (k === 'widgets' && it.kind === 'widget')
+
+/** Everything mine can do: searchable, filtered by where it came from, grouped by area. */
+function CommandsView({ view }: { view: Extract<View, { type: 'commands' }> }) {
+  const { perform } = useAbilities()
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState<Kind>('all')
+  const [open, setOpen] = useState<Set<string>>(new Set())
+
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const matches = (it: CommandListItem) => {
+    if (!words.length) return true
+    const text = [it.title, it.name, it.description, it.area, ...it.examples].join(' ').toLowerCase()
+    return words.every((w) => text.includes(w))
+  }
+  const shown = view.items.filter((it) => ofKind(it, kind) && matches(it))
+  const groups = new Map<string, CommandListItem[]>()
+  for (const it of shown) groups.set(it.area, [...(groups.get(it.area) ?? []), it])
+  const order = (a: string) => (AREA_ORDER.includes(a) ? AREA_ORDER.indexOf(a) : AREA_ORDER.length)
+  const areas = [...groups.keys()].sort((a, b) => order(a) - order(b))
+  // searching or a narrow filter opens every group; otherwise they start closed
+  const expandAll = words.length > 0 || shown.length <= 12
+  const toggle = (a: string) =>
+    setOpen((s) => {
+      const next = new Set(s)
+      if (next.has(a)) next.delete(a)
+      else next.add(a)
+      return next
+    })
+  const count = (k: Kind) => view.items.filter((it) => ofKind(it, k)).length
+
+  return (
+    <div className={frame}>
+      <div className="flex flex-col gap-2 border-b border-rule/70 px-3 py-2.5">
+        <label className="flex h-8 items-center gap-2 rounded-lg border border-rule bg-paper px-2.5 focus-within:border-bloom-deep">
+          <Search className="size-3.5 shrink-0 text-neutral" aria-hidden="true" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search what mine can do"
+            spellCheck={false}
+            aria-label="Search commands"
+            className="min-w-0 flex-1 bg-transparent text-[0.875rem] outline-none select-text placeholder:text-neutral"
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="text-neutral hover:text-ink">
+              <X className="size-3.5" />
+            </button>
+          )}
+        </label>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
+          {KINDS.map((k) => {
+            const n = count(k.id)
+            if (k.id !== 'all' && !n) return null
+            return (
+              <button
+                key={k.id}
+                type="button"
+                aria-pressed={kind === k.id}
+                onClick={() => setKind(k.id)}
+                className={cn(
+                  'rounded-full border px-2.5 py-0.5 text-[12px]',
+                  kind === k.id ? 'border-bloom-deep bg-bloom-wash text-bloom-deep' : 'border-rule text-muted-foreground hover:bg-paper-2',
+                )}
+              >
+                {k.label} <span className="font-mono text-[10.5px] opacity-70">{n}</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {areas.length === 0 ? (
+        <p className="px-3.5 py-4 text-sm text-muted-foreground">Nothing matches “{query}”.</p>
+      ) : (
+        <div className="scroll-soft max-h-[26rem] overflow-y-auto">
+          {areas.map((area) => {
+            const items = groups.get(area)!
+            const isOpen = expandAll || open.has(area)
+            return (
+              <section key={area} className="border-b border-rule/50 last:border-0">
+                <button
+                  type="button"
+                  onClick={() => toggle(area)}
+                  aria-expanded={isOpen}
+                  disabled={expandAll}
+                  className="flex w-full items-center gap-2 px-3.5 py-2 text-left hover:bg-paper-2 disabled:hover:bg-transparent"
+                >
+                  <ChevronRight className={cn('size-3.5 text-neutral transition-transform', isOpen && 'rotate-90')} aria-hidden="true" />
+                  <span className="flex-1 text-[0.875rem] font-medium">{area}</span>
+                  <span className="font-mono text-[10.5px] text-neutral">{items.length}</span>
+                </button>
+                {isOpen && (
+                  <ul className="pb-1.5">
+                    {items.map((it) => (
+                      <li key={`${it.kind}:${it.name}`}>
+                        <button
+                          type="button"
+                          onClick={() => perform(it.kind, it.name)}
+                          title={`${it.kind === 'widget' ? 'Show it' : 'Run it'}: ${it.description}`}
+                          className="group grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 py-1 pr-3.5 pl-9 text-left hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none"
+                        >
+                          <span className="flex min-w-0 items-baseline gap-2">
+                            <span className="truncate text-[0.875rem]">{it.title}</span>
+                            {it.added && <span className="shrink-0 font-mono text-[9.5px] text-bloom-deep uppercase">added</span>}
+                            {it.kind === 'widget' && <span className="shrink-0 font-mono text-[9.5px] text-neutral uppercase">widget</span>}
+                          </span>
+                          <span className="flex min-w-0 items-center justify-end gap-1.5">
+                            {it.examples[0] && <span className="truncate font-mono text-[11px] text-muted-foreground">“{it.examples[0]}”</span>}
+                            <Play className="size-3 shrink-0 text-bloom-deep opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
+                          </span>
+                          <span className="col-span-2 truncate text-[12px] text-neutral">{it.description}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** The page's own @font-face rules and theme, so static HTML matches mine. */
 function pageStyles() {
   let fonts = ''
@@ -226,6 +361,8 @@ export function CommandView({ view, onChange }: { view: View; onChange?: (v: Vie
       return <TableView view={view} />
     case 'list':
       return <ListView view={view} />
+    case 'commands':
+      return <CommandsView view={view} />
     case 'markdown':
       return (
         <div className="prose-agent">

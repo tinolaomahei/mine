@@ -6,7 +6,7 @@ import type { Theme } from './theme'
 import type { ThemeInfo } from './themes'
 import type { ConnectionsState } from './connections'
 import type { VaultState } from './vault'
-import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileListing, FilePreview, FileSaved } from './commands'
+import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileFound, FileListing, FilePreview, FileSaved } from './commands'
 import type { DiskEntry, MenuNode, Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
 import type { Collection, CollectionItem, ExportPreview, ImportResult } from './collections'
@@ -361,6 +361,8 @@ export interface MineApi {
   files: {
     /** One folder's contents, folders first. Paths may be locations on another computer. */
     list(path: string): Promise<FileListing>
+    /** Find files (and folders) by name anywhere under a folder, skipping node_modules, .git and build output. */
+    find(root: string, query: string): Promise<FileFound>
     /** Read a file for preview. */
     read(path: string): Promise<FilePreview>
     /** Open it in its default app. */

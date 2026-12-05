@@ -30,7 +30,7 @@ const TOOLS = [
   {
     name: 'set_theme',
     description:
-      'Change mine’s look. Applies instantly to the running app, no rebuild. Merges with the current theme unless replace is true. Returns a WCAG contrast report for both modes; fix any FAIL before you finish. Light and dark are separate palettes: design dark mode on purpose (lower-chroma backgrounds, accents often lighter), never as an inversion.',
+      'Change mine’s look. Applies instantly to the running app, no rebuild. Merges with the current theme unless replace is true. Returns a WCAG contrast report for both modes; fix any FAIL before you finish. Every fill has its on- partner (solid/on-solid, accent/on-accent, success/on-success): text and icons on a fill are drawn in its partner, so a partner must stand far apart from its fill, never the same colour or close to it. In a monochrome theme, a black fill gets a white on- colour and the reverse. Light and dark are separate palettes: design dark mode on purpose (lower-chroma backgrounds, accents often lighter), never as an inversion.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -92,7 +92,7 @@ function report() {
   const rows = contrastReport(theme)
   const fails = rows.filter((r) => !r.ok)
   const lines = rows.map(
-    (r) => `${r.ok ? 'ok  ' : 'FAIL'} ${r.mode.padEnd(5)} ${r.fg} on ${r.bg}: ${r.ratio}:1 (needs ${r.min}:1, ${r.what})`,
+    (r) => `${r.fallback ? 'note' : r.ok ? 'ok  ' : 'FAIL'} ${r.mode.padEnd(5)} ${r.fg} on ${r.bg}: ${r.ratio}:1 (needs ${r.min}:1, ${r.what})`,
   )
   return { theme, fails, text: `Contrast (${fails.length} failing):\n${lines.join('\n')}` }
 }

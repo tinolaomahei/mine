@@ -14,13 +14,19 @@ export const TOKENS = {
   text: { css: 'ink', doc: 'Primary text and headings.' },
   'text-muted': { css: 'muted-ink', doc: 'Secondary paragraphs and descriptions.' },
   'text-subtle': { css: 'neutral', doc: 'Small labels, hints, placeholders, timestamps. Keep it readable.' },
-  solid: { css: 'solid', doc: 'Strong fill: primary buttons, your message bubbles, the idle mic button.' },
-  'solid-hover': { css: 'solid-hover', doc: 'Hover state of solid.' },
+  solid: {
+    css: 'solid',
+    doc: 'Strong fill: primary buttons, your message bubbles, the idle mic button, the round conversation button. Its icons are accent when accent stands out on it, otherwise on-solid.',
+  },
+  'solid-hover': { css: 'solid-hover', doc: 'Hover state of solid. on-solid must read on it too.' },
   'solid-border': { css: 'solid-rule', doc: 'Lines drawn on top of solid.' },
-  'on-solid': { css: 'on-solid', doc: 'Text and icons on solid.' },
+  'on-solid': { css: 'on-solid', doc: 'Text and icons on solid and solid-hover. Must stand far apart from solid.' },
   'on-solid-muted': { css: 'on-solid-muted', doc: 'Secondary text on solid.' },
-  accent: { css: 'bloom', doc: 'Brand accent as a fill: mic while listening, send button, badges, text selection.' },
-  'on-accent': { css: 'on-bloom', doc: 'Text and icons on accent.' },
+  accent: {
+    css: 'bloom',
+    doc: 'Brand accent as a fill: mic while listening, send button, badges, text selection. Also the mic and conversation icons drawn on solid, so keep it clearly apart from solid (3:1) or those icons fall back to on-solid.',
+  },
+  'on-accent': { css: 'on-bloom', doc: 'Text and icons on accent. Must stand far apart from accent.' },
   'accent-strong': {
     css: 'bloom-deep',
     doc: 'Accent as text and lines: links, the logo dot, list bullets, listening rings, focused text box border.',
@@ -198,9 +204,33 @@ export function validatePatch(patch: unknown): string[] {
   return errors
 }
 
+/** Least contrast between a colour and any of the fills it sits on, or 0 if one won't parse. */
+function leastContrast(pal: Palette, fg: TokenName, bgs: TokenName[]) {
+  const a = parseColor(pal[fg])
+  let least = Infinity
+  for (const bg of bgs) {
+    const b = parseColor(pal[bg])
+    if (!a || !b) return 0
+    least = Math.min(least, contrast(a, b))
+  }
+  return least
+}
+
+/** The mic and conversation icons sit on solid in the accent colour. When the
+ *  accent can't be seen there (a black-and-white theme, say), they use on-solid,
+ *  so an icon is never drawn in its own button's colour. */
+export function solidIcon(pal: Palette) {
+  return leastContrast(pal, 'accent', ['solid', 'solid-hover']) >= 3 ? pal.accent : pal['on-solid']
+}
+
+/** Every CSS variable a palette sets: the tokens, then the ones worked out from them. */
+export function paletteVars(pal: Palette): [name: string, value: string][] {
+  return [...TOKEN_NAMES.map((n): [string, string] => [`--${TOKENS[n].css}`, pal[n]]), ['--solid-icon', solidIcon(pal)]]
+}
+
 /** The CSS the window applies. Values are validated before they get here. */
 export function themeCss(t: Theme): string {
-  const vars = (pal: Palette) => TOKEN_NAMES.map((n) => `  --${TOKENS[n].css}: ${pal[n]};`).join('\n')
+  const vars = (pal: Palette) => paletteVars(pal).map(([n, v]) => `  ${n}: ${v};`).join('\n')
   return `:root {
 ${vars(t.light)}
   --radius: ${t.radius};
@@ -222,15 +252,24 @@ export function googleFontsUrl(specs: string[]) {
   return `https://fonts.googleapis.com/css2?${specs.map((s) => 'family=' + s.trim().replace(/ /g, '+')).join('&')}&display=swap`
 }
 
-/** Pairs that must read well, with the bar each has to clear. */
-const PAIRS: [fg: TokenName, bg: TokenName, min: number, what: string][] = [
+/** Every text or icon colour the app draws on a fill, with the bar it has to
+ *  clear. A component may only pair colours that are listed here, so a theme
+ *  that passes this can't hide an icon on its own button. */
+const PAIRS: [fg: TokenName, bg: TokenName, min: number, what: string, fallback?: boolean][] = [
   ['text', 'background', 7, 'body text'],
   ['text', 'surface', 7, 'text on cards'],
+  ['text', 'subtle', 4.5, 'text on chips, table headers and hover fills'],
+  ['text', 'accent-wash', 4.5, 'text on accent-tinted hover fills'],
   ['text-muted', 'background', 4.5, 'secondary text'],
+  ['text-muted', 'surface', 4.5, 'descriptions on cards'],
   ['text-subtle', 'background', 4.5, 'small labels'],
   ['text-subtle', 'surface', 4.5, 'hints in the text box'],
+  ['text-subtle', 'subtle-strong', 3, 'the disabled send button’s arrow'],
   ['on-solid', 'solid', 4.5, 'buttons and your bubbles'],
-  ['on-accent', 'accent', 4.5, 'send button and badges'],
+  ['on-solid', 'solid-hover', 4.5, 'buttons while hovered'],
+  ['on-solid-muted', 'solid', 3, 'secondary text on buttons and bubbles'],
+  ['accent', 'solid', 3, 'the mic and conversation icons on their button; below this mine draws them in on-solid instead', true],
+  ['on-accent', 'accent', 4.5, 'send button, listening mic and badges'],
   ['accent-strong', 'background', 4.5, 'links'],
   ['accent-strong', 'surface', 3, 'focused text box border'],
   ['danger', 'background', 4.5, 'errors'],
@@ -241,17 +280,28 @@ const PAIRS: [fg: TokenName, bg: TokenName, min: number, what: string][] = [
   ['border', 'background', 1.3, 'borders visible at all'],
 ]
 
-export type ContrastRow = { mode: 'light' | 'dark'; fg: TokenName; bg: TokenName; ratio: number; min: number; ok: boolean; what: string }
+/** `fallback`: the pair falls short, but mine already swaps in a colour that reads, so it isn't a failure. */
+export type ContrastRow = {
+  mode: 'light' | 'dark'
+  fg: TokenName
+  bg: TokenName
+  ratio: number
+  min: number
+  ok: boolean
+  fallback?: boolean
+  what: string
+}
 
 export function contrastReport(t: Theme): ContrastRow[] {
   const rows: ContrastRow[] = []
   for (const mode of ['light', 'dark'] as const) {
-    for (const [fg, bg, min, what] of PAIRS) {
+    for (const [fg, bg, min, what, fallback] of PAIRS) {
       const a = parseColor(t[mode][fg])
       const b = parseColor(t[mode][bg])
       if (!a || !b) continue
       const ratio = Math.round(contrast(a, b) * 100) / 100
-      rows.push({ mode, fg, bg, ratio, min, ok: ratio >= min, what })
+      const short = ratio < min
+      rows.push({ mode, fg, bg, ratio, min, ok: !short || !!fallback, ...(short && fallback ? { fallback: true } : {}), what })
     }
   }
   return rows

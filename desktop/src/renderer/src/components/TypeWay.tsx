@@ -85,7 +85,7 @@ export const TypeWay = forwardRef<
               onClick={onSend}
               disabled={empty}
               aria-label={running ? 'Queue as next message' : 'Send'}
-              className="size-10 shrink-0 rounded-full bg-bloom text-on-bloom hover:bg-bloom-deep hover:text-on-solid disabled:bg-paper-3 disabled:text-neutral disabled:opacity-100"
+              className="size-10 shrink-0 rounded-full bg-bloom text-on-bloom hover:bg-solid hover:text-on-solid disabled:bg-paper-3 disabled:text-neutral disabled:opacity-100"
             >
               <ArrowUp className="size-[18px]" strokeWidth={2.2} />
             </Button>

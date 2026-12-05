@@ -82,6 +82,7 @@
   --color-solid-hover: var(--solid-hover);
   --color-on-solid: var(--on-solid);
   --color-on-solid-muted: var(--on-solid-muted);
+  --color-solid-icon: var(--solid-icon);
   --color-bloom: var(--bloom);
   --color-on-bloom: var(--on-bloom);
   --color-bloom-deep: var(--bloom-deep);
@@ -261,7 +262,7 @@ html[data-platform='darwin'] .titlebar {
   border-radius: 50%;
   border: 0;
   background: var(--solid);
-  color: var(--bloom);
+  color: var(--solid-icon);
   cursor: pointer;
   transition:
     background-color 140ms var(--ease-out),
@@ -800,7 +801,7 @@ html[data-platform='darwin'] .titlebar {
 }
 .dock-mic button {
   background: var(--solid);
-  color: var(--bloom);
+  color: var(--solid-icon);
   transition:
     background-color 140ms var(--ease-out),
     box-shadow 90ms linear;

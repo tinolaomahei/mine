@@ -140,6 +140,7 @@ const api: MineApi = {
   },
   files: {
     list: (path) => ipcRenderer.invoke('files:list', path),
+    find: (root, query) => ipcRenderer.invoke('files:find', root, query),
     read: (path) => ipcRenderer.invoke('files:read', path),
     open: (path) => ipcRenderer.invoke('files:open', path),
     write: (path, text, expected, force) => ipcRenderer.invoke('files:write', path, text, expected, force),

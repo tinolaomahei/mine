@@ -124,6 +124,7 @@ const describe = (r: RouteResult) => {
   if (r.kind === 'agent') return 'a job for the agent'
   const sure = `${Math.round(r.confidence * 100)}% sure`
   if (r.kind === 'widget') return `show ${r.title} (${sure})`
+  if (r.kind === 'many') return `${r.parts.map((p) => p.title.toLowerCase()).join(', then ')} (${sure})`
   const ps = Object.values(r.params)
   return `${r.title.toLowerCase()}${ps.length ? `: ${ps.join(', ')}` : ''} (${sure})`
 }

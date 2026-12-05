@@ -142,7 +142,7 @@ export const DockComposer = forwardRef<
             onClick={onSend}
             disabled={empty}
             aria-label={running ? 'Queue as next message' : 'Send'}
-            className="grid size-9 shrink-0 place-items-center rounded-full bg-bloom text-on-bloom transition-colors hover:bg-bloom-deep hover:text-on-solid disabled:bg-paper-3 disabled:text-neutral"
+            className="grid size-9 shrink-0 place-items-center rounded-full bg-bloom text-on-bloom transition-colors hover:bg-solid hover:text-on-solid disabled:bg-paper-3 disabled:text-neutral"
           >
             <ArrowUp className="size-4" strokeWidth={2.2} />
           </button>
@@ -344,7 +344,7 @@ export function ChatDock({
             onClick={() => onState('panel')}
             aria-label={`Open the conversation${unread ? ', something new' : ''} (${keysFor('toggle-conversation')})`}
             title={`Conversation (${keysFor('toggle-conversation')})`}
-            className="relative grid size-14 place-items-center rounded-full bg-solid text-bloom transition-[background-color,transform] duration-150 hover:bg-solid-hover active:scale-95"
+            className="relative grid size-14 place-items-center rounded-full bg-solid text-solid-icon transition-[background-color,transform] duration-150 hover:bg-solid-hover active:scale-95"
           >
             <svg viewBox="0 0 32 32" className="size-7" aria-hidden="true">
               <circle cx="16" cy="16" r="9.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
