@@ -20,8 +20,17 @@ export type PermissionAsk = {
    * tool), not in the folder. "Allow all in this folder" never covers those.
    */
   outside?: string
+  /**
+   * A change through a connection's web API that a standing approval could
+   * cover from now on: this verb, on paths that fit pattern (* is one
+   * segment). With job, it can be just for that job. Never offered for deletes.
+   */
+  grant?: GrantOffer
   at: number
 }
+
+/** A standing approval offered on an ask card (main/connections/grants.ts). path: the call's own. */
+export type GrantOffer = { connection: string; name: string; method: 'POST' | 'PUT' | 'PATCH'; pattern: string; path: string; job?: string; jobTitle?: string }
 
 // ---- questions ---------------------------------------------------------------------
 // Claude Code's AskUserQuestion comes through the same permission prompt. It
@@ -54,8 +63,11 @@ export function questionsOf(input: unknown): Question[] {
     .filter((q): q is Question => !!q)
 }
 
-/** allow: this once. always: this kind of thing, in this folder. all: anything, in this folder. */
-export type PermissionChoice = 'allow' | 'always' | 'all' | 'deny'
+/**
+ * allow: this once. always: this kind of thing, in this folder. all: anything, in this folder.
+ * grant: this kind of change through a connection, until revoked; grant-job: the same, for this job only.
+ */
+export type PermissionChoice = 'allow' | 'always' | 'all' | 'deny' | 'grant' | 'grant-job'
 
 /** Something the person always allows in a folder. tool "*" is everything. */
 export type PermissionRule = { folder: string; tool: string; prefix?: string; domain?: string }

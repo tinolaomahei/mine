@@ -132,6 +132,25 @@ function forget(item: unknown) {
   return save()
 }
 
+/** Every collection, for a backup. */
+export const allCollections = () => list
+
+/**
+ * Collections from a backup, with their widgets and themes under the names
+ * they came in as. One already here (same id) stays as it is. Returns how many came in.
+ */
+export function restoreCollections(raw: unknown, rename: Partial<Record<CollectionKind, Map<string, string>>>): number {
+  let n = 0
+  for (const c of arr(raw).map(cleanCollection)) {
+    if (!c || list.some((x) => x.id === c.id) || list.length >= MAX_COLLECTIONS) continue
+    const items = c.items.map((i) => ({ ...i, id: rename[i.kind]?.get(i.id) ?? i.id }))
+    list = [...list, { ...c, name: uniqueName(c.name), items: cleanItems(items) }]
+    n++
+  }
+  if (n) save()
+  return n
+}
+
 // --- out to a file --------------------------------------------------------------------
 
 const idsOf = (c: Collection, kind: CollectionKind) => c.items.filter((i) => i.kind === kind).map((i) => i.id)

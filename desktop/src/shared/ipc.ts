@@ -4,15 +4,17 @@
 import type { DecisionsSettings, DecisionsStatus, DecisionsTest, RouteContext, RouteResult } from './decisions'
 import type { Theme } from './theme'
 import type { ThemeInfo } from './themes'
-import type { ConnectionsState } from './connections'
+import type { ConnectionsState, GrantsState } from './connections'
 import type { VaultState } from './vault'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileFound, FileListing, FilePreview, FileSaved } from './commands'
 import type { DiskEntry, MenuNode, Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
 import type { Collection, CollectionItem, ExportPreview, ImportResult } from './collections'
+import type { BackupExport, BackupImport } from './backup'
 import type { EventName, EventsState } from './events'
 import type { ComputersState, ComputerStatus } from './computers'
 import type { KitItem, KitMode, KitsState } from './kits'
+import type { JobAction, JobSettings, JobView } from './jobs'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -51,6 +53,8 @@ export type Settings = {
   camera?: string
   /** The microphone's name (as the system labels it) that voice and widgets use. Unset is the system's default. */
   microphone?: string
+  /** The job engine: heavy jobs at once, the watchdog's patience, and what happens to running jobs after a restart. */
+  jobs?: Partial<JobSettings>
 }
 
 /** Where mine is with updating itself from the latest GitHub release. */
@@ -224,6 +228,17 @@ export interface MineApi {
     /** An agent's new widget, to put on the person's screen (it waits for their OK there). */
     onPlace(cb: (req: { name: string }) => void): Unsubscribe
   }
+  /** Long agent work mine keeps going on its own (main/jobs.ts). */
+  jobs: {
+    list(): Promise<JobView[]>
+    /** Pause, resume, cancel, retry an item or skip one. No id: the latest job that fits. */
+    control(id: string | null, action: JobAction, item?: string): Promise<Answer<string>>
+    /** Read, or change, the engine's settings. */
+    settings(patch?: Partial<JobSettings>): Promise<JobSettings>
+    onChange(cb: (jobs: JobView[]) => void): Unsubscribe
+    /** The person clicked one of mine's job notifications. */
+    onOpen(cb: (id: string) => void): Unsubscribe
+  }
   permissions: {
     /** Requests waiting on the person right now. */
     list(): Promise<PermissionAsk[]>
@@ -241,6 +256,17 @@ export interface MineApi {
     onAsk(cb: (a: PermissionAsk) => void): Unsubscribe
     /** A request was answered or its run ended. */
     onDrop(cb: (id: string) => void): Unsubscribe
+  }
+  /**
+   * Standing approvals: kinds of change through a connection the person OKed
+   * once, and the calls they let through. Only an ask card's click makes one;
+   * revoking is always safe.
+   */
+  grants: {
+    list(): Promise<GrantsState>
+    /** Revoke one, or every one (no id). */
+    revoke(id?: string): Promise<GrantsState>
+    onChange(cb: (s: GrantsState) => void): Unsubscribe
   }
   themes: {
     /** Every theme in the marketplace: mine's own, then the person's. */
@@ -295,6 +321,13 @@ export interface MineApi {
     appCall(widget: string, screen: string | null, tool: string | null, args?: Record<string, unknown>): Promise<Answer<unknown>>
     /** Open a link an approved MCP App widget asks for: to its own server's site, or wherever any widget may. */
     appOpen(widget: string, url: string): Promise<boolean>
+  }
+  /** Export all: everything in mine as one zip the person keeps, and bringing one back. null if they cancelled the file dialog. */
+  backup: {
+    /** Save everything to a zip where the person picks. Pass the screens and menu as the window has them. */
+    exportAll(screens: Screen[], menu: MenuNode[]): Promise<Answer<BackupExport | null>>
+    /** Bring in a zip the person picks: what isn't here is added, and what can run waits for Approve. */
+    importAll(screens: Screen[], menu: MenuNode[]): Promise<Answer<BackupImport | null>>
   }
   /** Sets of the person's things that move as one file. Each call answers { ok, value } or { ok: false, error }. */
   collections: {

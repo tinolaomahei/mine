@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
-import { canDrop, groupsOf } from '@shared/menu'
+import { arrangeMenu, canDrop, groupsOf } from '@shared/menu'
 import type { CommandListItem, CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import { useVault } from './lib/useVault'
@@ -9,9 +9,11 @@ import { canSignIn, type ConversationSummary, type HarnessId, type HarnessInfo, 
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
 import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
-import type { Connection } from '@shared/connections'
+import type { BackupCounts } from '@shared/backup'
+import type { Connection, GrantsState } from '@shared/connections'
 import { computerOf, isRemote, showLocation, type ComputerInfo, type ComputersState } from '@shared/computers'
 import type { KitMode, KitsState } from '@shared/kits'
+import { FINISHED, ITEM_ENDED, jobStateText, type JobAction, type JobSettings, type JobView } from '@shared/jobs'
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
@@ -129,6 +131,23 @@ function arranged(it: ScreenItem, how: keyof typeof ARRANGE, min: { w: number; h
 const AGENT_WAIT = 14_000
 
 /** Ask before deleting. An agent's question closes as a no before its call gives up. */
+const many = (k: number, one: string) => (k ? `${k} ${one}${k === 1 ? '' : 's'}` : '')
+
+/** What a backup holds, as words: "4 screens in 2 groups, 7 widgets". */
+function backupParts(c: BackupCounts): string[] {
+  return [
+    c.screens ? `${many(c.screens, 'screen')}${c.groups ? ` in ${many(c.groups, 'group')}` : ''}` : many(c.groups, 'group'),
+    many(c.widgets, 'widget'),
+    many(c.commands, 'command'),
+    many(c.themes, 'theme'),
+    c.connections ? `${many(c.connections, 'connection')}${c.syncs ? ` with ${many(c.syncs, 'sync')}` : ''}` : many(c.syncs, 'sync'),
+    many(c.collections, 'collection'),
+    c.data ? `${c.data} data ${c.data === 1 ? 'collection' : 'collections'}` : '',
+    many(c.files, 'file'),
+    many(c.conversations, 'conversation'),
+  ].filter(Boolean)
+}
+
 const sure = (q: ConfirmAsk, from?: RunFrom) => confirmFirst({ ...q, timeout: from === 'agent' ? AGENT_WAIT : undefined })
 
 /** The person kept it: a command says so, and an agent hears that nothing was deleted. */
@@ -261,6 +280,102 @@ export default function App() {
     return () => (a(), b())
   }, [])
   const computerList = computers?.computers ?? []
+  // long work mine keeps going on its own (main/jobs.ts), and its settings
+  const [jobList, setJobList] = useState<JobView[]>([])
+  const [jobPrefs, setJobPrefs] = useState<JobSettings | null>(null)
+  useEffect(() => {
+    void window.mine.jobs.list().then(setJobList)
+    void window.mine.jobs.settings().then(setJobPrefs)
+    return window.mine.jobs.onChange(setJobList)
+  }, [])
+  /** A job in a line, honest about when its worker was last heard from. */
+  const jobLine = (j: JobView) => {
+    const at = j.items.find((i) => i.state === 'running') ?? j.items.find((i) => i.state === 'pending')
+    const heard = j.heartbeat ? `, last heard from ${Math.max(0, Math.round((Date.now() - j.heartbeat) / 60_000))} min ago` : ''
+    const done = j.items.filter((i) => i.state === 'done').length
+    return `${j.title}: ${jobStateText(j)}${j.state === 'running' ? heard : ''}${at && !FINISHED.includes(j.state) ? `, on ${at.title}` : ''} (${done} of ${j.items.length} done)`
+  }
+  /** Pausing, resuming, cancelling, retrying and skipping: only the ones that fit a job there is. */
+  const jobCommands = (): AppCommand[] => {
+    const pick = (fits: (j: JobView) => boolean) => {
+      const options = jobList.filter(fits).map((j) => ({ value: j.id, description: `${j.title} (${jobStateText(j)})` }))
+      return options.length ? { about: 'job' as const, description: 'Which job (the latest that fits, if not said)', options } : undefined
+    }
+    const items = (fits: (j: JobView, i: JobView['items'][number]) => boolean) =>
+      jobList.flatMap((j) => j.items.filter((i) => fits(j, i)).map((i) => ({ value: `${j.id}/${i.id}`, description: `${i.title}${i.key ? ` [${i.key}]` : ''} in ${j.title} (${i.state})` })))
+    const control = async (job: string | undefined, action: JobAction, item?: string) => {
+      const [id, it] = item ? item.split('/') : [job, undefined]
+      const r = await window.mine.jobs.control(id || null, action, it)
+      if (!r.ok) throw new Error(r.error)
+      return { say: r.value }
+    }
+    const live = (j: JobView) => !FINISHED.includes(j.state)
+    const out: AppCommand[] = []
+    const pausable = pick((j) => ['queued', 'running', 'stalled'].includes(j.state))
+    if (pausable)
+      out.push({
+        name: 'pause-job',
+        title: 'Pause a job',
+        description: 'Pause one of mine’s jobs: its worker stops, its place is kept at the last checkpoint, and it stays paused until the person resumes it.',
+        examples: ['pause the job', 'hold the ticket work for now', 'stop the background job for a bit'],
+        params: { job: pausable },
+        canUndo: false,
+        run: ({ job }: Record<string, string>) => control(job, 'pause'),
+      })
+    const resumable = pick((j) => ['paused', 'stalled'].includes(j.state))
+    if (resumable)
+      out.push({
+        name: 'resume-job',
+        title: 'Resume a job',
+        description: 'Carry on with a paused or stalled job from its last checkpoint.',
+        examples: ['resume the job', 'carry on with the tickets', 'start the job again'],
+        params: { job: resumable },
+        canUndo: false,
+        run: ({ job }: Record<string, string>) => control(job, 'resume'),
+      })
+    const cancellable = pick(live)
+    if (cancellable)
+      out.push({
+        name: 'cancel-job',
+        title: 'Cancel a job',
+        description: 'Cancel one of mine’s jobs for good, after the person says yes: its worker stops, it never resumes, and its cleanup runs.',
+        examples: ['cancel the job', 'stop the ticket work for good', 'call off the background job'],
+        params: { job: cancellable },
+        canUndo: false,
+        run: async ({ job }: Record<string, string>, _said: string, from?: RunFrom) => {
+          const j = jobList.find((x) => x.id === job) ?? jobList.filter(live)[0]
+          if (!j) throw new Error('There’s no job going.')
+          if (!(await sure({ title: `Cancel “${j.title}”?`, body: 'Its worker stops and it won’t resume. What it already did stays.', yes: 'Cancel the job', no: 'Keep it going' }, from))) {
+            if (from === 'agent') throw new Error(`The person didn’t say yes, so “${j.title}” keeps going.`)
+            return { say: `“${j.title}” keeps going`, quiet: true }
+          }
+          return control(j.id, 'cancel')
+        },
+      })
+    const retryable = items((j, i) => i.state === 'failed' || i.state === 'waiting' || (i.state === 'running' && j.state !== 'cancelled') || (i.state === 'pending' && j.state === 'stalled'))
+    if (retryable.length)
+      out.push({
+        name: 'retry-job-item',
+        title: 'Retry a job’s item',
+        description: 'Start an item of a job again from its last checkpoint: one that failed, is waiting on a person, or is stuck. The job carries on afterwards.',
+        examples: ['retry the current item', 'try that ticket again', 'retry the failed one'],
+        params: { item: { description: 'Which item (the current one, if not said)', options: retryable } },
+        canUndo: false,
+        run: ({ item }: Record<string, string>) => control(undefined, 'retry', item),
+      })
+    const skippable = items((j, i) => live(j) && !ITEM_ENDED.includes(i.state))
+    if (skippable.length)
+      out.push({
+        name: 'skip-job-item',
+        title: 'Skip a job’s item',
+        description: 'Skip an item of a running job (the current one, unless another is named), and move on to the next.',
+        examples: ['skip this ticket', 'skip the current item', 'move on to the next one'],
+        params: { item: { description: 'Which item (the current one, if not said)', options: skippable } },
+        canUndo: false,
+        run: ({ item }: Record<string, string>) => control(undefined, 'skip', item),
+      })
+    return out
+  }
   /** A folder as the person reads it: devbox:~/code for one on another computer. */
   const where = (loc: string) =>
     showLocation(
@@ -895,6 +1010,36 @@ export default function App() {
     return brought(r.value)
   }
 
+  /** Export all: everything in one zip where the person picks. A line saying what went in, or null if they cancelled. */
+  const exportAll = async () => {
+    const r = await window.mine.backup.exportAll(screensApi.latest.current, arrangeMenu(screensApi.latest.current, screensApi.latestMenu.current))
+    if (!r.ok) throw new Error(r.error)
+    if (!r.value) return null
+    const c = r.value.counts
+    const what = backupParts(c)
+    return [`Saved ${what.length ? what.join(', ') : 'everything'} to ${r.value.path}.`, ...r.value.notes].join('\n')
+  }
+
+  /** Bring in a zip from Export all: what isn't here is added. A line saying what came in, or null if they cancelled. */
+  const importAll = async () => {
+    const r = await window.mine.backup.importAll(screensApi.latest.current, arrangeMenu(screensApi.latest.current, screensApi.latestMenu.current))
+    if (!r.ok) throw new Error(r.error)
+    if (!r.value) return null
+    const got = r.value
+    screensApi.restore(got.screens, got.menu)
+    const what = backupParts(got.counts)
+    const w = got.waiting
+    const ok = [many(w.widgets, 'widget'), many(w.commands, 'command'), many(w.sources, 'sync')].filter(Boolean)
+    return [
+      what.length ? `Brought in ${what.join(', ')}.` : 'Everything in that zip is here already.',
+      ok.length ? `Waiting for your Approve: ${ok.join(', ')}.` : '',
+      w.connections ? `${many(w.connections, 'connection')} ${w.connections === 1 ? 'needs' : 'need'} signing in to again.` : '',
+      ...got.notes,
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
+
   /** What deleting a collection's contents would delete, and what stays because it's used elsewhere. */
   const contentsOf = (c: Collection) => {
     const ids = (k: CollectionKind) => new Set(c.items.filter((i) => i.kind === k).map((i) => i.id))
@@ -1051,6 +1196,12 @@ export default function App() {
   useEffect(() => {
     void window.mine.permissions.rules().then(setRules)
     return window.mine.permissions.onRules(setRules)
+  }, [])
+  // kinds of change in connected accounts the person OKed once (main/connections/grants.ts)
+  const [grants, setGrants] = useState<GrantsState | null>(null)
+  useEffect(() => {
+    void window.mine.grants.list().then(setGrants)
+    return window.mine.grants.onChange(setGrants)
   }, [])
   // the person chose "Allow all" for the folder agents are working in
   const allowingAll = !!settings && rules.some((r) => r.tool === ALL && sameFolder(r.folder, settings.workdir))
@@ -1415,6 +1566,86 @@ export default function App() {
           } satisfies AppCommand,
         ]
       : []),
+    {
+      name: 'show-jobs',
+      title: 'Show jobs',
+      description:
+        'Show the long jobs mine keeps going on its own, whether or not a conversation is open: each one’s state (queued, running, stalled, paused, waiting on a person, done, failed), current item and step, when its worker was last heard from, restarts and recent log, with buttons to pause, resume, retry, skip and cancel. Answers whether anything is running.',
+      examples: ['is anything running', 'show my jobs', 'how are the tickets going', 'what are the background jobs doing'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const going = jobList.filter((j) => !FINISHED.includes(j.state))
+        return { say: going.length ? going.map(jobLine).join('\n') : 'No jobs are going.', view: { type: 'widget', name: 'jobs.native' } }
+      },
+    },
+    ...jobCommands(),
+    {
+      name: 'set-job-concurrency',
+      title: 'Heavy jobs at once',
+      description: 'How many heavy jobs mine runs at the same time; the rest wait their turn in the queue.',
+      examples: ['run two jobs at once', 'only one job at a time', 'let three jobs run together'],
+      params: {
+        count: {
+          description: 'How many at once',
+          required: true,
+          options: ['1', '2', '3', '4'].map((n) => ({ value: n, description: n === '1' ? 'One at a time' : `${n} at once` })),
+        },
+      },
+      canUndo: true,
+      run: async ({ count }: Record<string, string>) => {
+        const was = jobPrefs?.concurrency ?? 1
+        setJobPrefs(await window.mine.jobs.settings({ concurrency: Number(count) }))
+        return {
+          say: Number(count) === 1 ? 'One heavy job at a time' : `${count} heavy jobs at once`,
+          undo: async () => setJobPrefs(await window.mine.jobs.settings({ concurrency: was })),
+        }
+      },
+    },
+    {
+      name: 'job-watchdog',
+      title: 'Job watchdog',
+      description: 'How long a job’s worker may go without being heard from before mine checks on it, and restarts it from its checkpoint if it’s gone.',
+      examples: ['check on quiet jobs after five minutes', 'give jobs half an hour before checking', 'set the job watchdog to ten minutes'],
+      params: {
+        minutes: {
+          description: 'Minutes of quiet',
+          required: true,
+          options: ['5', '10', '20', '30', '60'].map((n) => ({ value: n, description: `${n} minutes` })),
+        },
+      },
+      canUndo: true,
+      run: async ({ minutes }: Record<string, string>) => {
+        const was = jobPrefs?.watchdogMinutes ?? 10
+        setJobPrefs(await window.mine.jobs.settings({ watchdogMinutes: Number(minutes) }))
+        return { say: `mine checks on a job after ${minutes} quiet minutes`, undo: async () => setJobPrefs(await window.mine.jobs.settings({ watchdogMinutes: was })) }
+      },
+    },
+    {
+      name: 'jobs-after-restart',
+      title: 'Jobs after a restart',
+      description: 'What happens to jobs that were running when mine (or the computer) restarted: carry on by themselves from their checkpoints, or wait paused until the person resumes them.',
+      examples: ['carry on with jobs after a restart', 'don’t resume jobs by themselves', 'ask me before resuming jobs'],
+      params: {
+        then: {
+          description: 'After a restart',
+          required: true,
+          options: [
+            { value: 'resume', description: 'Carry on by themselves' },
+            { value: 'ask', description: 'Wait for me to resume them' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ then }: Record<string, string>) => {
+        const was = jobPrefs?.onStart ?? 'resume'
+        setJobPrefs(await window.mine.jobs.settings({ onStart: then === 'ask' ? 'ask' : 'resume' }))
+        return {
+          say: then === 'ask' ? 'After a restart, jobs wait for you to resume them' : 'After a restart, jobs carry on by themselves',
+          undo: async () => setJobPrefs(await window.mine.jobs.settings({ onStart: was })),
+        }
+      },
+    },
     {
       name: 'choose-folder',
       title: 'Choose a folder',
@@ -2663,6 +2894,32 @@ export default function App() {
       },
     },
     {
+      name: 'export-all',
+      title: 'Export all',
+      description:
+        'Save everything in mine to one zip where the person picks: every screen and group, their widgets, commands and themes, connections and their syncs, collections, data and conversations. Tokens and secret fields stay out. Use it for a backup or to move to another computer.',
+      examples: ['export everything', 'back up mine', 'export all my screens and data to a zip', 'make a backup'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        const said = await exportAll()
+        return said ? { say: said.split('\n')[0] } : { say: 'Nothing saved', quiet: true }
+      },
+    },
+    {
+      name: 'import-all',
+      title: 'Import a backup',
+      description:
+        'Bring in a zip made with Export all, from a file the person picks. What isn’t here already is added; widgets, commands and syncs from it wait for their Approve, and connections need signing in to again.',
+      examples: ['import my backup', 'restore mine from a zip', 'bring in everything from my export', 'import all'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        const said = await importAll()
+        return said ? { say: said.split('\n').slice(0, 3).join(' ') } : { say: 'Nothing imported', quiet: true }
+      },
+    },
+    {
       name: 'import-collection-link',
       title: 'Import a collection from a link',
       description:
@@ -2979,6 +3236,50 @@ export default function App() {
         }
       },
     },
+    {
+      name: 'standing-approvals',
+      title: 'Standing approvals',
+      description: 'List the changes in connected accounts (Jira, GitHub…) the person OKed once so agents don’t ask each time, and what they let through. Opens them in Settings.',
+      examples: ['what changes can agents make without asking', 'show my standing approvals', 'what did the job attach without asking'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        const g = await window.mine.grants.list()
+        openSettings('approvals')
+        if (!g.grants.length) return { say: 'None. Every change in your connected accounts asks you first.' }
+        return {
+          say: `${g.grants.length} standing ${g.grants.length === 1 ? 'approval' : 'approvals'}`,
+          view: {
+            type: 'list',
+            items: g.grants.map((x) => ({ label: `${x.name}: ${x.method} ${x.pattern}`, value: x.job ? `job “${x.jobTitle ?? x.job}”${x.live ? '' : ' (ended)'}` : `used ${x.uses}×` })),
+          },
+        }
+      },
+    },
+    ...(grants?.grants.length
+      ? [
+          {
+            name: 'revoke-standing-approval',
+            title: 'Revoke a standing approval',
+            description: 'Stop letting agents make a kind of change in a connected account without asking. The next such call asks the person again.',
+            examples: ['revoke the Jira attachments approval', 'make agents ask before attaching files', 'revoke all standing approvals'],
+            params: {
+              which: {
+                description: 'Which standing approval',
+                options: [
+                  ...grants.grants.map((x) => ({ value: x.id, description: `${x.name}: ${x.method} ${x.pattern}${x.job ? ` (job “${x.jobTitle ?? x.job}”)` : ''}` })),
+                  { value: 'all', description: 'Every standing approval' },
+                ],
+              },
+            },
+            canUndo: false,
+            run: async ({ which }: Record<string, string>) => {
+              const left = await window.mine.grants.revoke(which === 'all' ? undefined : which)
+              return { say: which === 'all' ? 'Agents will ask before every change again.' : `Revoked. ${left.grants.length} left.` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     ...(allowingAll
       ? [
           {
@@ -3291,7 +3592,9 @@ export default function App() {
       else if (e.type === 'send-to-agent' && e.text.trim()) void convo.send(e.text, 'text')
     })
     const b = window.mine.widgets.onShow(({ name, props, run }) => convo.showView({ type: 'widget', name, props }, run))
-    return () => (a(), b())
+    // a job notification clicked: show the jobs where the person is
+    const c = window.mine.jobs.onOpen(() => convo.showView({ type: 'widget', name: 'jobs.native' }))
+    return () => (a(), b(), c())
   }, [convo.reset, convo.stop, convo.send, convo.showView])
 
   // an agent's new widget: onto the screen straight away, once the list has it
@@ -3602,6 +3905,8 @@ export default function App() {
         onCheckUpdate={() => void window.mine.updates.check()}
         onInstallUpdate={() => void window.mine.updates.install()}
         onDownloadUpdate={() => void window.mine.updates.openRelease()}
+        onExportAll={exportAll}
+        onImportAll={importAll}
       />
       </ScopeContext.Provider>
     ) : stage?.kind === 'setup' ? (

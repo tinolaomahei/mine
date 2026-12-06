@@ -51,6 +51,15 @@ function describe(a: PermissionAsk): { verb: string; detail?: string; code?: str
         note: 'It sees whatever is in front of your camera right now. “Allow all” doesn’t cover the camera.',
       }
     }
+    case 'connection_approvals': {
+      // a job asking up front for the kinds of change its workers will make
+      const rules = (i as { rules?: unknown })?.rules
+      return {
+        verb: `make these changes without asking each time, while the job “${field(i, 'job') ?? ''}” runs`,
+        code: Array.isArray(rules) ? rules.map(String).join('\n') : undefined,
+        note: 'Calls that fit go through on their own and are logged in Settings, under Standing approvals. Anything else, and every delete, still asks.',
+      }
+    }
     default:
       // a tool in one of the person's connected accounts: "Linear: create_issue"
       if (a.outside)
@@ -318,6 +327,28 @@ function Permission({ ask, compact }: { ask: PermissionAsk; compact?: boolean })
             className="h-8 max-w-full truncate rounded-full border border-rule px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-60"
           >
             Always allow {ask.always.replace(/`/g, '')} in {folder}
+          </button>
+        )}
+        {ask.grant && (
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => answer('grant')}
+            title={`From now on, ${ask.grant.method} calls to paths like ${ask.grant.pattern} on ${ask.grant.name} go through without asking, from any agent, until you revoke it in Settings. Each one is logged there.`}
+            className="h-8 max-w-full truncate rounded-full border border-rule px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-60"
+          >
+            Always allow {ask.grant.method} {ask.grant.pattern}
+          </button>
+        )}
+        {ask.grant?.job && (
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => answer('grant-job')}
+            title={`While the job “${ask.grant.jobTitle ?? ask.grant.job}” runs, its ${ask.grant.method} calls to paths like ${ask.grant.pattern} go through without asking. Each one is logged in Settings.`}
+            className="h-8 max-w-full truncate rounded-full border border-rule px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-60"
+          >
+            Allow for this job
           </button>
         )}
         {!ask.outside && (

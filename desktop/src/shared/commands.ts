@@ -33,6 +33,7 @@ export const THINGS = {
   theme: 'the theme',
   computer: 'the computer',
   agent: 'the agent',
+  job: 'the job mine keeps going on its own',
 } as const
 
 export type Thing = keyof typeof THINGS

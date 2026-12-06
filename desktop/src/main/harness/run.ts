@@ -301,6 +301,9 @@ export function cancelAgent(runId: string) {
   if (run.child?.pid) killTree(run.child.pid)
 }
 
+/** The agent's process for a run here, while it's going (the job watchdog checks it's still there). */
+export const agentPid = (runId: string) => running.get(runId)?.child?.pid
+
 /** The command a tool call runs, if it runs one. */
 function commandOf(t: ToolCall): string | undefined {
   const input = t.input as Record<string, unknown> | undefined

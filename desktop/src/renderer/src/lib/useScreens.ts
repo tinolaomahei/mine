@@ -207,6 +207,17 @@ export function useScreens() {
     [change],
   )
 
+  /** Screens from a backup, keeping their ids, placed in the menu where they were (groups and all). */
+  const restore = useCallback(
+    (list: Screen[], menu: MenuNode[]) => {
+      if (!list.length && !menu.length) return
+      addScreens(list)
+      const ids = new Set(list.map((s) => s.id))
+      changeMenu((m) => [...m.filter((n) => !(n.kind === 'screen' && ids.has(n.id))), ...menu])
+    },
+    [addScreens, changeMenu],
+  )
+
   const setItems = useCallback(
     (id: string, items: ScreenItem[]) => change((all) => all.map((s) => (s.id === id ? touch(s, { items }) : s))),
     [change],
@@ -266,6 +277,7 @@ export function useScreens() {
     setDefaults,
     remove,
     addScreens,
+    restore,
     setItems,
     addWidget,
     removeItem,

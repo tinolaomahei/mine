@@ -62,13 +62,27 @@ export async function apiGet(opts: { send: Sender; path: string; query?: Record<
 
 /**
  * A change through a connection: one of the verbs its way lists, with a JSON
- * body. Only ever after the person said yes to this exact call. Redirects are
- * refused rather than followed, so a body never goes somewhere it wasn't sent.
+ * body, or files as multipart/form-data (form). Only ever after the person
+ * said yes to this exact call, or to this kind of call. Redirects are refused
+ * rather than followed, so a body never goes somewhere it wasn't sent.
+ * headers: extra ones the way allows (X-Atlassian-Token), already checked.
  */
-export async function apiWrite(opts: { send: Sender; method: WriteVerb; path: string; query?: Record<string, string>; body?: unknown }): Promise<unknown> {
-  const body = opts.body === undefined ? undefined : typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)
-  const headers: Record<string, string> = { accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }
-  const { res: r, url } = await opts.send({ method: opts.method, path: opts.path, query: opts.query, headers, body, redirect: 'error', timeout: TIMEOUT })
+export async function apiWrite(opts: {
+  send: Sender
+  method: WriteVerb
+  path: string
+  query?: Record<string, string>
+  body?: unknown
+  /** A multipart body (connections/multipart.ts) and its content type, boundary and all. */
+  form?: { blob: Blob; type: string }
+  headers?: Record<string, string>
+}): Promise<unknown> {
+  const body = opts.form?.blob ?? (opts.body === undefined ? undefined : typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body))
+  const type = opts.form ? opts.form.type : body !== undefined ? 'application/json' : undefined
+  const headers: Record<string, string> = { ...opts.headers, accept: 'application/json', ...(type ? { 'content-type': type } : {}) }
+  // a few big files take longer than a JSON change
+  const timeout = opts.form ? 5 * 60_000 : TIMEOUT
+  const { res: r, url } = await opts.send({ method: opts.method, path: opts.path, query: opts.query, headers, body, redirect: 'error', timeout })
   const text = await r.text()
   if (r.status === 401) throw Object.assign(new Error(`${url.host} said no (401). The token may be wrong or expired.`), { unauthorized: true, status: 401 })
   if (r.status === 403) throw Object.assign(new Error(`${url.host} said no (403) to ${opts.method} ${url.pathname}. The token may be missing access to it.`), { unauthorized: true, status: 403 })

@@ -54,6 +54,7 @@ export type Way =
       /** A GET that proves it works, and the field of the answer that names the account. */
       test?: { path: string; account?: string }
       writes?: WriteVerb[]
+      uploads?: Uploads
       label?: string
     }
   | {
@@ -64,6 +65,7 @@ export type Way =
       oauth: { authorize: string; token: string; scopes: string[]; client: string; extra?: Record<string, string> }
       test?: { path: string; account?: string }
       writes?: WriteVerb[]
+      uploads?: Uploads
       label?: string
     }
   | { kind: 'local'; auth: 'none'; label?: string }
@@ -76,6 +78,98 @@ export type ApiCall = { path: string; query?: Record<string, string>; format?: '
 const quoteArg = (a: string) => (a && !/[\s"'`$&|<>;(){}^%!]/.test(a) ? a : `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`)
 
 export const commandLine = (c: { command: string; args: string[] }) => [c.command, ...c.args].map(quoteArg).join(' ')
+
+// --- file uploads ------------------------------------------------------------------
+// A change through a web API connection can carry files as multipart/form-data
+// (Jira attachments). mine reads each file from disk itself and streams it, so
+// an agent never handles the bytes, and the connection's auth is added as for
+// any other call.
+
+/**
+ * How a web API way takes files with its changes. headers: extra request
+ * headers a caller may set on a change (only X- headers, never auth or
+ * cookies), e.g. Jira's X-Atlassian-Token. Caps are in MB.
+ */
+export type Uploads = { headers?: string[]; maxFileMB?: number; maxTotalMB?: number }
+
+export const UPLOAD_DEFAULTS = { maxFileMB: 25, maxTotalMB: 100, files: 20 } as const
+
+/** The kinds of file mine uploads, by extension, with the type each is sent as. */
+export const UPLOAD_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  pdf: 'application/pdf',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  html: 'text/html',
+  txt: 'text/plain',
+  json: 'application/json',
+  csv: 'text/csv',
+  zip: 'application/zip',
+}
+
+/** An extra header a way may let callers set: an X- name that isn't about auth. */
+export const EXTRA_HEADER = /^X-[A-Za-z0-9][A-Za-z0-9-]{0,62}$/
+/** Ones that would change who's asking, where it goes or what it does. Jira's X-Atlassian-Token is a CSRF switch, not a credential. */
+const NEVER_HEADERS = /token|secret|key|auth|cookie|session|forwarded|real-ip|override|original-url|rewrite-url|host/i
+export const allowedExtraHeader = (name: string) => EXTRA_HEADER.test(name) && (name.toLowerCase() === 'x-atlassian-token' || !NEVER_HEADERS.test(name))
+
+// --- standing approvals ------------------------------------------------------------
+// The person can OK a kind of change once ("POST to /rest/api/3/issue/*/attachments
+// on Jira"), for one job or until they revoke it. A call that matches runs
+// without asking, and is logged. Deletes are never covered.
+
+export const GRANT_VERBS = ['POST', 'PUT', 'PATCH'] as const
+export type GrantVerb = (typeof GRANT_VERBS)[number]
+
+export type Grant = {
+  id: string
+  connection: string
+  /** The connection's name when it was granted, for the list. */
+  name: string
+  method: GrantVerb
+  /** A path where * stands for exactly one segment, like /rest/api/3/issue/{*}/attachments without the braces. */
+  pattern: string
+  /** Only for this job, while it runs; otherwise until revoked. */
+  job?: string
+  jobTitle?: string
+  createdAt: number
+  uses: number
+  lastUsed?: number
+}
+
+/** One call a standing approval let through. */
+export type GrantUse = { at: number; grant: string; connection: string; method: string; path: string; files: string[]; job?: string; jobTitle?: string }
+
+/** live: still in force (a job's ends with the job). */
+export type GrantsState = { grants: (Grant & { live: boolean })[]; log: GrantUse[] }
+
+const segmentsOf = (p: string) => p.split('/').slice(1)
+
+/** A path a standing approval can talk about: relative, plain segments, nothing that could walk out of its pattern. */
+export function grantablePath(path: string): boolean {
+  if (!path.startsWith('/') || path.length > 500) return false
+  if (/[?#\\\s]|%2f|%5c|%2e|%00/i.test(path)) return false
+  return segmentsOf(path).every((s) => s !== '' && s !== '.' && s !== '..')
+}
+
+/** Does a path fit a pattern? * fits exactly one non-empty segment; everything else must be equal. */
+export function pathMatches(pattern: string, path: string): boolean {
+  if (!grantablePath(path) || !grantablePath(pattern.replace(/\*/g, 'x'))) return false
+  const a = segmentsOf(pattern)
+  const b = segmentsOf(path)
+  return a.length === b.length && a.every((s, i) => s === '*' || s === b[i])
+}
+
+/** The pattern to offer for a call: ids and keys (ENF-130, 10042, a uuid) become *. */
+export function suggestPattern(path: string): string {
+  return `/${segmentsOf(path)
+    .map((s) => (/^[A-Z][A-Z0-9_]+-\d+$/.test(s) || /^\d{3,}$/.test(s) || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(s) || /^[0-9a-f]{16,}$/i.test(s) ? '*' : s))
+    .join('/')}`
+}
 
 /** The verbs a connection's way lets an agent change things with: none unless it's a web API that lists them. */
 export const writesOf = (w: Way): WriteVerb[] => (w.kind === 'api' && Array.isArray(w.writes) ? WRITE_VERBS.filter((v) => w.writes!.includes(v)) : [])
@@ -112,6 +206,8 @@ export type ServiceDef = {
   steps?: Record<string, Omit<Step, 'id'>[]>
   /** Ready-made sources for a way, by its index. */
   sources?: Record<string, Omit<SourceDef, 'id' | 'connection'>[]>
+  /** Worked examples of connection_call for agents, shown by connection_tools. */
+  examples?: { what: string; call: Record<string, unknown> }[]
 }
 
 /** Whether a way can be used now: sign-in needs mine registered with some services. */

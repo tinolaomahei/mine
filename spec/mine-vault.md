@@ -21,7 +21,7 @@ This document is the protocol, so you can run any vault you like. mine ships one
 1. The person enters the vault's address in mine (or follows a `mine://pair` link from the vault). mine reads `GET /.well-known/mine-vault`:
 
    ```json
-   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly"] }
+   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly", "upload"] }
    ```
 
 2. mine makes a random one-time `code` (32 bytes, base64url) and opens `{pair}?code=<code>&name=<computer name>` in the browser. The vault shows the first 6 characters of the code, which mine shows too. The owner signs in, checks they match, and approves. A code is good for 10 minutes.
@@ -82,6 +82,19 @@ The vault:
 `body` is a string, sent as is; `method` is any HTTP method. A call times out after 60 seconds.
 
 A service saying 401 to an OAuth connection makes the vault refresh and retry once. Errors from the vault itself are `{ "error": "…" }` with status 4xx, and a `vault-error: 1` header so they can't be mistaken for the service's.
+
+### Uploads
+
+A vault with the `upload` feature also takes files, for services that only take them as multipart/form-data (Jira attachments).
+
+`POST /call/upload`, with:
+
+- `vault-call`: the call as base64url JSON, everything `/call` takes except `body`. `method` is `POST`, `PUT` or `PATCH`.
+- `content-type`: `multipart/form-data; boundary=…`, the body's own type, sent on to the service as it is. A `content-type` in the call's `headers` is ignored.
+- `content-length`: required. A vault may set a limit (the reference vault's is 100 MB, Cloudflare's own) and answers 413 over it.
+- The body: the multipart/form-data to send, built by mine from the files on disk.
+
+The vault checks the call exactly as it checks `/call` (the connection, read only, the pinned hosts, its auth over the caller's headers) and streams the body through at its stated length, without holding it. The body is passed on untouched: nothing in it is filled. Since a stream can only be sent once, there's no retry after a 401; the vault refreshes a sign-in that's about to run out before it sends. An upload times out after 5 minutes. It's logged like any call, without the files.
 
 ## Rules a vault may add
 

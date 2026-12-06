@@ -2,7 +2,7 @@ import { vaultKey } from './crypto'
 import { type Def, getRow, heldKeys, held, hostsOf, pinnedKeys, statusOf } from './connections'
 import { addressOf, allowedHost, fill } from './fill'
 import { currentTokens } from './oauth'
-import { type Env, now, Refused, vaultError } from './util'
+import { type Env, fromB64, now, Refused, vaultError } from './util'
 
 // POST /call: one request through a connection. The vault fills the
 // definition's base and auth headers, and nothing else: the caller's path,
@@ -10,11 +10,21 @@ import { type Env, now, Refused, vaultError } from './util'
 // a body stays a literal {{token}}. The request goes only to the hosts the
 // stored definition pins, over https, and a redirect is never followed here:
 // it comes back to the caller, whose next call is checked again.
+//
+// POST /call/upload: the same, for files. The body is the multipart/form-data
+// to send, streamed straight through without the vault holding it, and the
+// call itself (everything /call takes but body) is in the vault-call header,
+// base64url JSON. Only POST, PUT and PATCH, with a known length.
 
 const TIMEOUT = 60_000
+/** Uploads take longer than a JSON change. */
+const UPLOAD_TIMEOUT = 5 * 60_000
+/** Cloudflare's own limit on a request body. */
+export const MAX_UPLOAD = 100 * 1024 * 1024
 const METHOD = /^[A-Za-z]{1,16}$/
-/** Headers a caller can't set: they belong to the connection between the vault and the service. */
-const HOP = new Set(['host', 'content-length', 'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-authorization', 'proxy-connection', 'expect'])
+const UPLOAD_METHODS = ['POST', 'PUT', 'PATCH']
+/** Headers a caller can't set: they belong to the connection between the vault and the service, or would say who's asking. */
+const HOP = new Set(['host', 'content-length', 'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-authorization', 'proxy-connection', 'expect', 'cookie'])
 
 export type CallInput = {
   connection: string
@@ -27,6 +37,8 @@ export type CallInput = {
   redirect?: 'manual' | 'error'
 }
 
+type Parsed = Required<Omit<CallInput, 'body'>> & { body: string | null }
+
 function strings(v: unknown, what: string): Record<string, string> {
   if (v == null) return {}
   if (typeof v !== 'object' || Array.isArray(v)) throw new Refused(400, `${what} must be an object of strings.`)
@@ -38,7 +50,7 @@ function strings(v: unknown, what: string): Record<string, string> {
   return out
 }
 
-export function parseCall(input: unknown): Required<Omit<CallInput, 'body'>> & { body: string | null } {
+export function parseCall(input: unknown): Parsed {
   const c = input as Record<string, unknown>
   if (!c || typeof c !== 'object') throw new Refused(400, 'Send a JSON object.')
   if (typeof c.connection !== 'string' || !c.connection) throw new Refused(400, 'Say which connection.')
@@ -68,8 +80,20 @@ function scrubber(secrets: string[]) {
   }
 }
 
-export async function call(env: Env, ctx: ExecutionContext, deviceId: string, input: unknown): Promise<Response> {
-  const c = parseCall(input)
+type Ready = {
+  url: URL
+  /** The headers to send: the caller's, then the connection's auth over the top. */
+  headers: (extra?: Record<string, string>) => Headers
+  /** Get a fresh sign-in, for one more try after a 401. False if there's none to get. */
+  refresh: () => Promise<boolean>
+  refreshable: boolean
+  scrub: (s: string) => string
+  vaultUrl: (u: URL) => string
+  log: (host: string, status: number) => void
+}
+
+/** Everything /call and /call/upload check before sending, and what they need to send. A Response is a refusal. */
+async function prepare(env: Env, ctx: ExecutionContext, deviceId: string, c: Parsed): Promise<Ready | Response> {
   const log = (host: string, status: number) =>
     ctx.waitUntil(env.DB.prepare('INSERT INTO log (at, device, connection, method, host, status) VALUES (?, ?, ?, ?, ?, ?)').bind(now(), deviceId, c.connection.slice(0, 64), c.method, host.slice(0, 255), status).run())
   const refuse = (status: number, error: string, host = '') => {
@@ -122,52 +146,119 @@ export async function call(env: Env, ctx: ExecutionContext, deviceId: string, in
   if ((c.method === 'GET' || c.method === 'HEAD') && c.body) return refuse(400, `A ${c.method} can’t have a body.`, url.host)
 
   const authTemplates: Record<string, string> = d.auth === 'oauth' ? { Authorization: 'Bearer {{oauth}}', ...d.headers } : d.headers
-  const send = async () => {
-    const headers = new Headers()
+  const headers = (extra: Record<string, string> = {}) => {
+    const h = new Headers()
     for (const [k, v] of Object.entries(c.headers)) {
       if (HOP.has(k.toLowerCase())) continue
       try {
-        headers.set(k, v)
+        h.set(k, v)
       } catch {
         throw new Refused(400, `The header “${k}” isn’t usable.`)
       }
     }
+    for (const [k, v] of Object.entries(extra)) h.set(k, v)
     // the connection's auth goes over the top of anything the caller set
-    for (const [k, t] of Object.entries(authTemplates)) headers.set(k, fill(t, values))
-    return fetch(url, { method: c.method, headers, body: c.body ?? undefined, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) })
+    for (const [k, t] of Object.entries(authTemplates)) h.set(k, fill(t, values))
+    return h
   }
-
-  let res: Response
-  try {
-    res = await send()
-    // an OAuth service that says 401 gets one refresh and one more try
-    if (res.status === 401 && tokens?.refresh) {
-      const fresh = await currentTokens(env, key, row.id, true)
-      if (fresh) {
-        await res.body?.cancel()
-        tokens = fresh
-        values.oauth = fresh.access
-        res = await send()
-      }
-    }
-  } catch (e) {
-    if (e instanceof Refused) return refuse(e.status, e.message, url.host)
-    const timedOut = (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError'
-    return refuse(timedOut ? 504 : 502, timedOut ? `${url.host} took longer than a minute.` : `Couldn’t reach ${url.host}.`, url.host)
+  const refresh = async () => {
+    if (!tokens?.refresh) return false
+    const fresh = await currentTokens(env, key, row.id, true)
+    if (!fresh) return false
+    tokens = fresh
+    values.oauth = fresh.access
+    secretValues.push(fresh.access, fresh.refresh ?? '')
+    return true
   }
+  return { url, headers, refresh, refreshable: !!tokens?.refresh, scrub, vaultUrl, log }
+}
 
-  log(url.host, res.status)
-  if (res.status >= 300 && res.status < 400 && c.redirect === 'error') {
+/** What went wrong sending, as the vault's own error. */
+function failed(r: Ready, e: unknown, timeout: number) {
+  if (e instanceof Refused) {
+    r.log(r.url.host, e.status)
+    return vaultError(e.status, e.message)
+  }
+  const timedOut = (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError'
+  r.log(r.url.host, timedOut ? 504 : 502)
+  return timedOut ? vaultError(504, `${r.url.host} took longer than ${timeout / 60_000 === 1 ? 'a minute' : `${timeout / 60_000} minutes`}.`) : vaultError(502, `Couldn’t reach ${r.url.host}.`)
+}
+
+/** The service's answer, streamed back, without its cookies and with any secret scrubbed from its headers. */
+async function answer(r: Ready, res: Response, redirect: Parsed['redirect']) {
+  r.log(r.url.host, res.status)
+  if (res.status >= 300 && res.status < 400 && redirect === 'error') {
     await res.body?.cancel()
-    return vaultError(400, `${url.host} answered with a redirect, and this call doesn’t follow them.`, { 'vault-url': vaultUrl(url) })
+    return vaultError(400, `${r.url.host} answered with a redirect, and this call doesn’t follow them.`, { 'vault-url': r.vaultUrl(r.url) })
   }
   const out = new Headers()
   for (const [k, v] of res.headers) {
     const l = k.toLowerCase()
     if (l === 'set-cookie' || l === 'set-cookie2' || l === 'vault-error' || l === 'vault-url') continue
-    out.append(k, scrub(v))
+    out.append(k, r.scrub(v))
   }
-  out.set('vault-url', vaultUrl(url))
+  out.set('vault-url', r.vaultUrl(r.url))
   // the body streams straight through (MCP answers in text/event-stream)
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out })
+}
+
+export async function call(env: Env, ctx: ExecutionContext, deviceId: string, input: unknown): Promise<Response> {
+  const c = parseCall(input)
+  const r = await prepare(env, ctx, deviceId, c)
+  if (r instanceof Response) return r
+  const send = () => fetch(r.url, { method: c.method, headers: r.headers(), body: c.body ?? undefined, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) })
+  let res: Response
+  try {
+    res = await send()
+    // an OAuth service that says 401 gets one refresh and one more try
+    if (res.status === 401 && r.refreshable && (await r.refresh())) {
+      await res.body?.cancel()
+      res = await send()
+    }
+  } catch (e) {
+    return failed(r, e, TIMEOUT)
+  }
+  return answer(r, res, c.redirect)
+}
+
+/** The call an upload carries in its vault-call header. */
+function uploadCall(req: Request): Parsed {
+  const raw = req.headers.get('vault-call')
+  if (!raw || raw.length > 64_000) throw new Refused(400, 'An upload says what it’s for in a vault-call header: the call as base64url JSON, without body.')
+  let input: unknown
+  try {
+    input = JSON.parse(new TextDecoder().decode(fromB64(raw)))
+  } catch {
+    throw new Refused(400, 'The vault-call header isn’t base64url JSON.')
+  }
+  const c = parseCall(input)
+  if (c.body !== null) throw new Refused(400, 'An upload’s body is the request’s own body, not one in vault-call.')
+  if (!UPLOAD_METHODS.includes(c.method)) throw new Refused(400, `An upload is a ${UPLOAD_METHODS.join(', ')}.`)
+  // the service gets the body's own type, boundary and all, and nothing a caller says instead
+  for (const k of Object.keys(c.headers)) if (k.toLowerCase() === 'content-type') delete c.headers[k]
+  return c
+}
+
+export async function upload(env: Env, ctx: ExecutionContext, deviceId: string, req: Request): Promise<Response> {
+  const c = uploadCall(req)
+  const type = req.headers.get('content-type') ?? ''
+  if (!/^multipart\/form-data;\s*boundary=/i.test(type) || type.length > 200) return vaultError(415, 'An upload is multipart/form-data, with its boundary.')
+  const length = Number(req.headers.get('content-length'))
+  if (!req.body || !Number.isSafeInteger(length) || length <= 0) return vaultError(411, 'An upload needs its length.')
+  if (length > MAX_UPLOAD) return vaultError(413, `An upload through the vault can be up to ${MAX_UPLOAD / 1024 / 1024} MB.`)
+  const r = await prepare(env, ctx, deviceId, c)
+  if (r instanceof Response) {
+    await req.body.cancel()
+    return r
+  }
+  // a stream is only sent once, so there's no retry after a 401: prepare() already refreshed a sign-in about to run out
+  try {
+    // streamed through at its stated length, so the service sees Content-Length and the vault never holds it all
+    const { readable, writable } = new FixedLengthStream(length)
+    ctx.waitUntil(req.body.pipeTo(writable).catch(() => {}))
+    const res = await fetch(r.url, { method: c.method, headers: r.headers({ 'content-type': type }), body: readable, redirect: 'manual', signal: AbortSignal.timeout(UPLOAD_TIMEOUT) })
+    return answer(r, res, c.redirect)
+  } catch (e) {
+    return failed(r, e, UPLOAD_TIMEOUT)
+  }
 }

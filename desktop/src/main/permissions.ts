@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { app, ipcMain, type BrowserWindow } from 'electron'
-import type { PermissionAsk, PermissionChoice, PermissionRule } from '@shared/permissions'
+import type { GrantOffer, PermissionAsk, PermissionChoice, PermissionRule } from '@shared/permissions'
+import { pathMatches } from '@shared/connections'
 import { ALL, QUESTION_TOOL, describeRule, questionsOf, ruleFor } from '@shared/permissions'
 
 // When an agent wants to do something it needs the person's OK for (run
@@ -16,8 +17,13 @@ const file = () => join(app.getPath('userData'), 'permissions.json')
 const key = (folder: string) => (folder.startsWith('ssh://') ? folder.replace(/\/+$/, '') : resolve(folder).toLowerCase())
 
 let getWin: () => BrowserWindow | undefined = () => undefined
-/** updatedInput replaces the tool's input: how a question's answers get back to the agent. */
-export type PermissionAnswer = { allow: boolean; message?: string; updatedInput?: unknown }
+/** updatedInput replaces the tool's input: how a question's answers get back to the agent. grant: the standing approval that let it through. */
+export type PermissionAnswer = { allow: boolean; message?: string; updatedInput?: unknown; grant?: string }
+
+/** Makes a standing approval from the person's click (connections/grants.ts); answers its id. */
+let makeGrant: (offer: GrantOffer, forJob: boolean) => string = () => {
+  throw new Error('Standing approvals aren’t ready.')
+}
 const pending = new Map<string, { ask: PermissionAsk; answer: (r: PermissionAnswer) => void }>()
 
 function loadRules(): PermissionRule[] {
@@ -58,12 +64,25 @@ function covered(tool: string, input: unknown, folder: string, outside?: string)
  * Ask the person. Resolves when they click, or denies when the run ends first.
  * Anything a remembered rule covers goes straight through.
  */
-export function askPermission(req: { tool: string; input: unknown; runId?: string; folder: string; agent: string; outside?: string }): Promise<PermissionAnswer> {
+/**
+ * once: no folder rule covers it or is offered for it (a change in a connected
+ * account); grant: the standing approval the card may offer instead.
+ */
+export function askPermission(req: {
+  tool: string
+  input: unknown
+  runId?: string
+  folder: string
+  agent: string
+  outside?: string
+  once?: boolean
+  grant?: GrantOffer
+}): Promise<PermissionAnswer> {
   const question = req.tool === QUESTION_TOOL
   // only the person can answer a question, so no rule lets one through
-  if (!question && covered(req.tool, req.input, req.folder, req.outside)) return Promise.resolve({ allow: true })
+  if (!question && !req.once && covered(req.tool, req.input, req.folder, req.outside)) return Promise.resolve({ allow: true })
   if (question && !questionsOf(req.input).length) return Promise.resolve({ allow: false, message: 'There was no question in it to ask.' })
-  const rule = ruleFor(req.tool, req.input, req.folder)
+  const rule = req.once ? null : ruleFor(req.tool, req.input, req.folder)
   const ask: PermissionAsk = {
     id: randomUUID(),
     runId: req.runId ?? null,
@@ -73,6 +92,7 @@ export function askPermission(req: { tool: string; input: unknown; runId?: strin
     folder: req.folder,
     always: rule ? describeRule(rule) : null,
     ...(req.outside ? { outside: req.outside } : {}),
+    ...(req.grant ? { grant: req.grant } : {}),
     at: Date.now(),
   }
   return new Promise<PermissionAnswer>((answer) => {
@@ -84,6 +104,9 @@ export function askPermission(req: { tool: string; input: unknown; runId?: strin
   })
 }
 
+/** Is this run waiting on the person's answer right now? */
+export const isAsking = (runId: string) => [...pending.values()].some((p) => p.ask.runId === runId)
+
 /** A run ended (finished, failed or stopped): anything it was still asking is moot. */
 export function dropPermissions(runId: string) {
   for (const [id, p] of pending)
@@ -94,8 +117,9 @@ export function dropPermissions(runId: string) {
     }
 }
 
-export function wirePermissions(win: () => BrowserWindow | undefined) {
+export function wirePermissions(win: () => BrowserWindow | undefined, grant?: typeof makeGrant) {
   getWin = win
+  if (grant) makeGrant = grant
   ipcMain.handle('permissions:list', () => [...pending.values()].map((p) => p.ask))
   // only ever from the window: the person clicking Allow, Always or Deny
   ipcMain.handle('permissions:answer', (_e, id: string, choice: PermissionChoice) => {
@@ -107,6 +131,31 @@ export function wirePermissions(win: () => BrowserWindow | undefined) {
     if (p.ask.tool === QUESTION_TOOL) {
       p.answer({ allow: false, message: 'The person dismissed the question without answering. Ask them in your reply instead, or carry on with your best judgement and say what you chose.' })
       send('permissions:drop', p.ask.id)
+      win()?.flashFrame(false)
+      return true
+    }
+    // a standing approval for this kind of change, and anything else waiting that it covers
+    if (choice === 'grant' || choice === 'grant-job') {
+      const offer = p.ask.grant
+      const forJob = choice === 'grant-job'
+      if (!offer || (forJob && !offer.job)) return false
+      let id: string
+      try {
+        id = makeGrant(offer, forJob)
+      } catch {
+        return false
+      }
+      pending.delete(p.ask.id)
+      p.answer({ allow: true, grant: id })
+      send('permissions:drop', p.ask.id)
+      for (const [other, q] of pending) {
+        const g = q.ask.grant
+        if (!g || g.connection !== offer.connection || g.method !== offer.method || !pathMatches(offer.pattern, g.path)) continue
+        if (forJob && g.job !== offer.job) continue
+        pending.delete(other)
+        q.answer({ allow: true, grant: id })
+        send('permissions:drop', other)
+      }
       win()?.flashFrame(false)
       return true
     }

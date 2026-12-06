@@ -52,7 +52,13 @@
       "writes": [
         "POST",
         "PUT"
-      ]
+      ],
+      "uploads": {
+        "headers": [
+          "X-Atlassian-Token"
+        ],
+        "maxFileMB": 25
+      }
     }
   ],
   "steps": {
@@ -98,5 +104,29 @@
       }
     ]
   },
+  "examples": [
+    {
+      "what": "Attach files (screenshots, a run's video, a PDF) to an issue. Jira wants each file in a part named file, and X-Atlassian-Token: no-check. It answers with the attachments: id, filename, content (its address), size and mimeType.",
+      "call": {
+        "connection": "<this connection's id>",
+        "method": "POST",
+        "path": "/rest/api/3/issue/ENF-130/attachments",
+        "headers": {
+          "X-Atlassian-Token": "no-check"
+        },
+        "files": [
+          {
+            "field": "file",
+            "path": "C:/work/evidence/ac-04-reminder-sent.png",
+            "name": "ac-04-reminder-sent.png"
+          },
+          {
+            "field": "file",
+            "path": "C:/work/evidence/run.webm"
+          }
+        ]
+      }
+    }
+  ],
   "logo": "jira.svg"
 }

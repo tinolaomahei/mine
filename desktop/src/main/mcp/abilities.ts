@@ -226,13 +226,13 @@ You never see what the person types into a secret field, and you can't fill one 
   {
     name: 'connection_tools',
     description:
-      'What you can read from a connected service: an MCP connection’s tools (with whether each only reads, and "app" for a tool that ships an MCP App view, which save_app_widget turns into a widget), or a web API connection’s base address and mine’s ready-made sources for it.',
+      'What you can read from a connected service: an MCP connection’s tools (with whether each only reads, and "app" for a tool that ships an MCP App view, which save_app_widget turns into a widget), or a web API connection’s base address, mine’s ready-made sources for it, whether it takes file uploads, which extra headers it allows, and worked examples of calls.',
     inputSchema: obj({ connection: str }, ['connection']),
   },
   {
     name: 'connection_call',
     description:
-      'Read from a connected service on the person’s behalf, to see what its data looks like before you make a source or a widget. For MCP: { connection, tool, args }. A tool that might change something asks the person first. For a web API: { connection, path, query?, format? } reads with a GET (query values can use {{$now}}, {{$today}}, {{$in:7d}}, {{$ago:1d}}); { connection, method, path, body } makes a change with one of the verbs its connection lists in writes (connection_tools says which), after the person OKs that exact call. For a local connection: { connection, command, args, cwd?, format? } runs the program once, without a shell (args is a list of strings, one per argument), after the person OKs that exact command; you get back its parsed output, the same shape a source would see. Ask for small pages.',
+      'Read from a connected service on the person’s behalf, to see what its data looks like before you make a source or a widget. For MCP: { connection, tool, args }. A tool that might change something asks the person first. For a web API: { connection, path, query?, format? } reads with a GET (query values can use {{$now}}, {{$today}}, {{$in:7d}}, {{$ago:1d}}); { connection, method, path, body } makes a change with one of the verbs its connection lists in writes (connection_tools says which), after the person OKs that exact call, unless a standing approval they gave covers it. To upload files (Jira attachments: screenshots, videos, PDFs), give files instead of body: { connection, method: "POST", path, headers?, files: [{ field, path, name? }], fields? }; mine reads each file from disk by its full path and sends them as multipart/form-data, so never read or base64 them yourself. headers takes only the extra ones the connection allows (connection_tools lists them, e.g. X-Atlassian-Token); mine adds the auth itself. For a local connection: { connection, command, args, cwd?, format? } runs the program once, without a shell (args is a list of strings, one per argument), after the person OKs that exact command; you get back its parsed output, the same shape a source would see. Ask for small pages.',
     inputSchema: obj({
       connection: str,
       tool: str,
@@ -240,7 +240,14 @@ You never see what the person types into a secret field, and you can't fill one 
       path: str,
       query: { type: 'object', additionalProperties: { type: 'string' } },
       method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'Web API: GET (the default) reads; the others change something and ask the person first.' },
-      body: { description: 'Web API: the JSON body of a change.' },
+      body: { description: 'Web API: the JSON body of a change. Not with files.' },
+      headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'Web API changes: extra headers the connection allows (connection_tools lists them), e.g. { "X-Atlassian-Token": "no-check" }. Never auth: mine adds that.' },
+      files: {
+        type: 'array',
+        description: 'Web API: files to upload as multipart/form-data, read from disk by mine. Up to 20; png, jpg, webp, gif, pdf, mp4, webm, html, txt, json, csv or zip; 25 MB each unless the connection says otherwise.',
+        items: obj({ field: { type: 'string', description: 'The part name, e.g. "file" (Jira).' }, path: { type: 'string', description: 'The file’s full path.' }, name: { type: 'string', description: 'The name to send; defaults to the file’s own. Keep its ending.' } }, ['path']),
+      },
+      fields: { type: 'object', additionalProperties: { type: 'string' }, description: 'Web API uploads: extra text parts sent with files.' },
       command: { type: 'string', description: 'Local: the program to run, e.g. "gh". Found on PATH.' },
       cwd: { type: 'string', description: 'Local: the full path to run it in. Defaults to the person’s home folder.' },
       format: { type: 'string', enum: ['json', 'jsonl', 'lines', 'ics'], description: 'Web API: json or ics. Local: json (default; several values in a row are read as pages), jsonl, or lines.' },
@@ -325,6 +332,76 @@ url must be on one of the connection's hosts. events: names from list_events, or
       ['connection', 'name', 'format', 'url'],
     ),
   },
+  {
+    name: 'job_start',
+    description:
+      'Hand mine a long, multi-step job ("finish these three tickets one at a time"). mine owns it, not this conversation: it runs a worker agent per item in this folder, keeps the job on disk, restarts a worker that dies from its last checkpoint, moves on to the next item by itself, carries on if the conversation closes or mine restarts, and notifies the person when it stalls, fails, needs them or finishes. Use it instead of a background sub-agent for anything that takes more than one sitting.',
+    inputSchema: obj(
+      {
+        title: { type: 'string', description: 'Short: "Finish ENG-142, ENG-150 and ENG-151".' },
+        brief: {
+          type: 'string',
+          description:
+            'Everything a worker needs, as the person put it: the process to follow for each item, and the end state that counts as finished (e.g. "PR open with CI green, ready for human review").',
+        },
+        items: {
+          type: 'array',
+          description: 'The work, in order. One item for a single task.',
+          items: obj({ title: str, key: { type: 'string', description: 'An outside key, like a ticket’s.' }, detail: { type: 'string', description: 'What’s particular to this item.' } }, ['title']),
+        },
+        itemsAtOnce: { type: 'number', description: 'How many items run at the same time. 1 (one at a time) unless the person says otherwise.' },
+        heavy: { type: 'boolean', description: 'Counts against mine’s limit on heavy jobs at once (default true). false for light work.' },
+        resources: { ...strs, description: 'What it holds while running, so no other job takes it at the same time: "docker:shop", "port:3000", "e2e-suite".' },
+        cleanup: {
+          type: 'array',
+          description: 'Commands to run when it ends (finished, failed or cancelled), each after the person OKs it: { command, args, cwd? }, run without a shell.',
+          items: obj({ command: str, args: strs, cwd: str }, ['command', 'args']),
+        },
+        approvals: {
+          type: 'array',
+          description:
+            'Changes through connections its workers will make again and again (attaching evidence to each ticket), so the person OKs them once before it starts instead of at every call: { connection, method, path }, where path is a pattern and * stands for one segment, e.g. { connection: "jira", method: "POST", path: "/rest/api/3/issue/*/attachments" }. POST, PUT or PATCH only; they last as long as the job. Calls they don’t cover still ask.',
+          items: obj({ connection: str, method: { type: 'string', enum: ['POST', 'PUT', 'PATCH'] }, path: str }, ['connection', 'method', 'path']),
+        },
+      },
+      ['title', 'brief', 'items'],
+    ),
+  },
+  {
+    name: 'jobs_status',
+    description:
+      'What mine’s jobs are really doing now: each job’s state, current item and step, last heartbeat and restarts; with id, its items, checkpoints and recent log. Check here before telling the person whether anything is running: a job is only running if this says so with a recent heartbeat.',
+    inputSchema: obj({ id: str }),
+  },
+  {
+    name: 'job_control',
+    description: 'Pause, resume, cancel, retry an item (from its last checkpoint) or skip an item of a mine job. Without id, the latest job that fits. A paused or cancelled job never resumes on its own.',
+    inputSchema: obj(
+      { id: str, action: { type: 'string', enum: ['pause', 'resume', 'cancel', 'retry', 'skip'] }, item: { type: 'string', description: 'For retry and skip: the item’s id, key or title. Default: the current one.' } },
+      ['action'],
+    ),
+  },
+  {
+    name: 'job_checkpoint',
+    description:
+      'For a job’s worker only: keep where you are on your item, at every step boundary. If you stop, the next worker starts from here, so be exact.',
+    inputSchema: obj(
+      {
+        step: { type: 'string', description: 'The step you’ve reached, in a few words: "tests green".' },
+        done: { type: 'string', description: 'What’s done so far.' },
+        next: { type: 'string', description: 'What comes next.' },
+        refs: { type: 'object', additionalProperties: { type: 'string' }, description: 'What you made or use outside mine: { branch, pr, ci, … }.' },
+      },
+      ['step', 'done', 'next'],
+    ),
+  },
+  {
+    name: 'job_item',
+    description:
+      'For a job’s worker only: say how your item ended, then stop. done when it reached the end state the brief names; failed when it can’t be done (say why); waiting when a person must act (say exactly what). mine moves on to the next item itself.',
+    inputSchema: obj({ state: { type: 'string', enum: ['done', 'failed', 'waiting'] }, note: str }, ['state']),
+  },
+  { name: 'job_log', description: 'For a job’s worker only: add a line to the job’s log.', inputSchema: obj({ text: str }, ['text']) },
 ]
 
 export const ABILITY_NAMES = new Set(ABILITY_TOOLS.map((t) => t.name))
@@ -561,6 +638,29 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       const r = await app<{ id: string; name: string }>('saveRoute', input)
       return { text: `Saved route ${r.id} (${r.name}). It sends nothing until the person clicks Share in Settings, under Usage events. Ask them to look there.` }
     }
+    case 'job_start': {
+      // with approvals, it waits for the person to OK them first
+      const r = await app<{ id: string; title: string; state: string; reason?: string; items: unknown[]; approvals?: string }>('jobStart', input, 25 * 60_000)
+      const ok =
+        r.approvals === 'granted'
+          ? ' The person OKed its standing approvals, so calls they cover won’t ask.'
+          : r.approvals === 'declined'
+            ? ' The person didn’t OK its standing approvals, so each of those calls will ask them.'
+            : ''
+      return {
+        text: `Started job ${r.id}, “${r.title}”, with ${r.items.length} ${r.items.length === 1 ? 'item' : 'items'}. It’s ${r.state}${r.reason ? ` (${r.reason})` : ''}.${ok} mine runs it from here, whether or not this conversation stays open; jobs_status says how it’s really going.`,
+      }
+    }
+    case 'jobs_status':
+      return { text: await app<string>('jobs', { id: input.id ?? '' }) }
+    case 'job_control':
+      return { text: await app<string>('jobControl', input) }
+    case 'job_checkpoint':
+      return { text: await app<string>('jobCheckpoint', input) }
+    case 'job_item':
+      return { text: await app<string>('jobItem', input) }
+    case 'job_log':
+      return { text: await app<string>('jobLog', input) }
     case 'show_widget':
       // the run it came from, so it shows in that conversation even if another is on screen
       await app('show', { name: String(input.name ?? ''), props: input.props ?? {}, run: process.env.MINE_RUN_ID ?? '' })

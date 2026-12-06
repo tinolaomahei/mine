@@ -69,6 +69,14 @@ function save(r: ConversationRecord) {
   load().set(clean.id, summarise(clean))
 }
 
+/** A conversation from a backup, kept unless one with its id is here already. Returns whether it came in. */
+export function restoreConversation(raw: unknown): boolean {
+  const r = (raw ?? {}) as ConversationRecord
+  if (typeof r.id !== 'string' || !ID.test(r.id) || !Array.isArray(r.turns) || load().has(r.id)) return false
+  save(r)
+  return true
+}
+
 export function wireConversations() {
   ipcMain.handle('conversations:list', () => [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt))
   ipcMain.handle('conversations:get', (_e, id: string) => {

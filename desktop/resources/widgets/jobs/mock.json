@@ -1,0 +1,68 @@
+{
+  "props": {},
+  "data": {
+    "jobs": [
+      {
+        "id": "j4f2a91c0",
+        "title": "Finish ENG-142, ENG-150 and ENG-151",
+        "state": "running",
+        "stateText": "running",
+        "reason": "",
+        "heartbeat": 1795741920000,
+        "watchdogMs": 600000,
+        "restarts": 1,
+        "asking": [],
+        "current": "i2",
+        "items": [
+          { "id": "i1", "title": "Retry failed webhook deliveries with backoff", "key": "ENG-142", "state": "done", "note": "PR #412 open, CI green, ready for review", "step": "PR ready for review", "doing": "" },
+          { "id": "i2", "title": "Paginate the audit log export", "key": "ENG-150", "state": "running", "note": "", "step": "tests green", "doing": "Bash: npm run test:e2e -- audit" },
+          { "id": "i3", "title": "Show refunds on the receipt page", "key": "ENG-151", "state": "pending", "note": "", "step": "", "doing": "" }
+        ],
+        "log": [
+          { "at": 1795738200000, "kind": "item", "text": "Retry failed webhook deliveries with backoff: done. PR #412 open, CI green, ready for review" },
+          { "at": 1795738260000, "kind": "worker", "text": "Started a worker on Paginate the audit log export (attempt 1)." },
+          { "at": 1795740300000, "kind": "restart", "text": "The worker on Paginate the audit log export stopped: its process was gone (found by the watchdog)." },
+          { "at": 1795740305000, "kind": "worker", "text": "Started a worker on Paginate the audit log export from its last checkpoint (attempt 2)." },
+          { "at": 1795741800000, "kind": "checkpoint", "text": "Paginate the audit log export: tests green. Next: open the PR" }
+        ],
+        "createdAt": 1795731000000,
+        "endedAt": null
+      },
+      {
+        "id": "j91be0d37",
+        "title": "Upgrade the payments service to Node 22",
+        "state": "queued",
+        "stateText": "queued",
+        "reason": "waiting for docker:payments, which “Finish ENG-142, ENG-150 and ENG-151” holds",
+        "heartbeat": null,
+        "watchdogMs": 600000,
+        "restarts": 0,
+        "asking": [],
+        "current": "i1",
+        "items": [{ "id": "i1", "title": "Upgrade payments to Node 22", "key": "", "state": "pending", "note": "", "step": "", "doing": "" }],
+        "log": [{ "at": 1795739000000, "kind": "state", "text": "Queued with 1 item, one at a time." }],
+        "createdAt": 1795739000000,
+        "endedAt": null
+      },
+      {
+        "id": "j0c77d512",
+        "title": "Tidy the flaky checkout tests",
+        "state": "waiting",
+        "stateText": "waiting on a person",
+        "reason": "1 done, 1 waiting on a person, 2 items",
+        "heartbeat": 1795720000000,
+        "watchdogMs": 600000,
+        "restarts": 0,
+        "asking": [],
+        "current": null,
+        "items": [
+          { "id": "i1", "title": "Stabilise the coupon test", "key": "ENG-133", "state": "done", "note": "", "step": "PR ready for review", "doing": "" },
+          { "id": "i2", "title": "Fix the 3-D Secure test", "key": "ENG-134", "state": "waiting", "note": "Needs a Stripe test key in the CI secrets", "step": "reproduced", "doing": "" }
+        ],
+        "log": [{ "at": 1795720000000, "kind": "item", "text": "Fix the 3-D Secure test: waiting on a person. Needs a Stripe test key in the CI secrets" }],
+        "createdAt": 1795700000000,
+        "endedAt": 1795720000000
+      }
+    ]
+  }
+}

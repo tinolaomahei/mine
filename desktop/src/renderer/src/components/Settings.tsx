@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { ArrowLeft, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
+import { ArrowLeft, Archive, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
 import { VAULT_DEPLOY_URL } from '@shared/vault'
 import { useVault } from '@/lib/useVault'
-import type { Connection, ConnectionsState } from '@shared/connections'
+import type { Connection, ConnectionsState, GrantsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { computerOf, type ComputerInfo, type ComputersState } from '@shared/computers'
@@ -29,6 +29,8 @@ export const SETTINGS_SECTIONS = {
   secrets: 'Secrets',
   usage: 'Usage events',
   permissions: 'Permissions',
+  approvals: 'Standing approvals',
+  backup: 'Export all',
   shortcuts: 'Shortcuts',
   about: 'About',
 } as const
@@ -1088,6 +1090,117 @@ function PermissionsSection({
   )
 }
 
+// --- standing approvals ----------------------------------------------------------------------
+
+const when = (t: number) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/**
+ * Kinds of change through a connection the person OKed once, from an ask card
+ * or a job's up-front ask, and every call they let through. Revoking is a click
+ * here or the revoke-standing-approval command; nothing here makes one.
+ */
+function ApprovalsSection() {
+  const [state, setState] = useState<GrantsState | null>(null)
+  useEffect(() => {
+    void window.mine.grants.list().then(setState)
+    return window.mine.grants.onChange(setState)
+  }, [])
+  const grants = state?.grants ?? []
+  const log = state?.log ?? []
+  const revoke = (id?: string) => void window.mine.grants.revoke(id).then(setState)
+  return (
+    <Section
+      id="approvals"
+      title="Standing approvals"
+      about="Changes in your connected accounts you’ve OKed once, so agents don’t ask each time: a connection, a verb and a path pattern, for one job or until you revoke it. Deletes always ask."
+    >
+      {grants.length === 0 && <p className="text-[0.875rem] text-muted-foreground">None. Every change in your connected accounts asks you first.</p>}
+      {grants.map((g) => (
+        <Row
+          key={g.id}
+          label={`${g.name}: ${g.method} ${g.pattern}`}
+          detail={
+            <>
+              {g.job ? `For the job “${g.jobTitle ?? g.job}”${g.live ? '' : ', which has ended'}` : 'Until you revoke it'}
+              {` · OKed ${when(g.createdAt)} · used ${g.uses === 1 ? 'once' : `${g.uses} times`}`}
+              {g.lastUsed ? `, last ${when(g.lastUsed)}` : ''}
+            </>
+          }
+        >
+          <button type="button" onClick={() => revoke(g.id)} className={quiet}>
+            Revoke
+          </button>
+        </Row>
+      ))}
+      {grants.length > 1 && (
+        <button type="button" onClick={() => revoke()} className={cn(quiet, 'self-start')}>
+          Revoke them all
+        </button>
+      )}
+      {log.length > 0 && (
+        <details className="mt-1">
+          <summary className="cursor-pointer font-mono text-[10.5px] text-neutral uppercase">What they let through ({log.length})</summary>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {log.map((u) => (
+              <li key={`${u.at}${u.path}`} className="text-[0.8125rem] leading-snug">
+                <span className="font-mono text-[11px] text-neutral">{when(u.at)}</span>{' '}
+                <span className="font-mono text-[12px] break-all">
+                  {u.method} {u.path}
+                </span>
+                {u.jobTitle || u.job ? <span className="text-muted-foreground"> · job “{u.jobTitle ?? u.job}”</span> : null}
+                {u.files.length > 0 && <span className="block text-muted-foreground">{u.files.join(', ')}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </Section>
+  )
+}
+
+// --- export all ---------------------------------------------------------------------------
+
+/** Everything in one zip, and bringing one back. Each button answers with a line to show, or null if the person cancelled. */
+function BackupSection({ onExport, onImport }: { onExport: () => Promise<string | null>; onImport: () => Promise<string | null> }) {
+  const [busy, setBusy] = useState<'export' | 'import' | null>(null)
+  const [said, setSaid] = useState<{ text: string; error?: boolean } | null>(null)
+  const run = (which: 'export' | 'import', fn: () => Promise<string | null>) => {
+    setBusy(which)
+    setSaid(null)
+    void fn()
+      .then((text) => text && setSaid({ text }), (err: Error) => setSaid({ text: err.message, error: true }))
+      .finally(() => setBusy(null))
+  }
+  return (
+    <Section
+      id="backup"
+      title="Export all"
+      about="Every screen and group, your widgets, commands and themes, connections and their syncs, collections, your data and conversations, in one zip. Keep it as a backup or bring it into mine on another computer."
+    >
+      <Row
+        label="Export everything"
+        detail="Tokens and secret fields stay out, so connections need signing in to again after an import. The zip holds your data and conversations, so keep it somewhere private."
+      >
+        <button type="button" disabled={!!busy} onClick={() => run('export', onExport)} className={solid}>
+          {busy === 'export' ? <Loader2 className="size-3.5 animate-spin" /> : <Archive className="size-3.5" />}
+          Export all
+        </button>
+      </Row>
+      <Row label="Import a zip" detail="Adds what isn’t here already and leaves what is. Widgets, commands and syncs from it wait for your Approve.">
+        <button type="button" disabled={!!busy} onClick={() => run('import', onImport)} className={quiet}>
+          {busy === 'import' ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+          Import
+        </button>
+      </Row>
+      {said && (
+        <p role="status" className={cn('text-[0.875rem] leading-snug whitespace-pre-line', said.error ? 'text-ink' : 'text-muted-foreground')}>
+          {said.text}
+        </p>
+      )}
+    </Section>
+  )
+}
+
 // --- about and updates ---------------------------------------------------------------------
 
 const since = (t: number) => {
@@ -1264,6 +1377,8 @@ export type SettingsPageProps = {
   onCheckUpdate: () => void
   onInstallUpdate: () => void
   onDownloadUpdate: () => void
+  onExportAll: () => Promise<string | null>
+  onImportAll: () => Promise<string | null>
 }
 
 /** The section at the top of the view, as the page scrolls. */
@@ -1337,6 +1452,8 @@ export function SettingsPage(p: SettingsPageProps) {
             <SecretsSection />
             <UsageSection state={p.usage} connections={p.connections} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />
+            <ApprovalsSection />
+            <BackupSection onExport={p.onExportAll} onImport={p.onImportAll} />
             <ShortcutsSection />
             <AboutSection
               update={p.update}

@@ -55,6 +55,13 @@ const api: MineApi = {
     onShow: (cb) => listen('widgets:show', cb),
     onPlace: (cb) => listen('widgets:place', cb),
   },
+  jobs: {
+    list: () => ipcRenderer.invoke('jobs:list'),
+    control: (id, action, item) => ipcRenderer.invoke('jobs:control', id, action, item),
+    settings: (patch) => ipcRenderer.invoke('jobs:settings', patch),
+    onChange: (cb) => listen('jobs:changed', cb),
+    onOpen: (cb) => listen('jobs:open', cb),
+  },
   permissions: {
     list: () => ipcRenderer.invoke('permissions:list'),
     answer: (id, choice) => ipcRenderer.invoke('permissions:answer', id, choice),
@@ -65,6 +72,11 @@ const api: MineApi = {
     onRules: (cb) => listen('permissions:rules', cb),
     onAsk: (cb) => listen('permissions:ask', cb),
     onDrop: (cb) => listen('permissions:drop', cb),
+  },
+  grants: {
+    list: () => ipcRenderer.invoke('grants:list'),
+    revoke: (id) => ipcRenderer.invoke('grants:revoke', id),
+    onChange: (cb) => listen('grants:changed', cb),
   },
   themes: {
     list: () => ipcRenderer.invoke('themes:list'),
@@ -97,6 +109,10 @@ const api: MineApi = {
     open: (url) => ipcRenderer.invoke('connections:open', url),
     appCall: (widget, screen, tool, args) => ipcRenderer.invoke('connections:app-call', widget, screen, tool, args),
     appOpen: (widget, url) => ipcRenderer.invoke('connections:app-open', widget, url),
+  },
+  backup: {
+    exportAll: (screens, menu) => ipcRenderer.invoke('backup:export', screens, menu),
+    importAll: (screens, menu) => ipcRenderer.invoke('backup:import', screens, menu),
   },
   collections: {
     list: () => ipcRenderer.invoke('collections:list'),

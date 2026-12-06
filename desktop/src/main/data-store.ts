@@ -122,6 +122,43 @@ export const data = {
     write(userDir, collection, docs)
     return fresh.length
   },
+  /** Replace a whole collection mine itself keeps (a mirror, like "jobs"), in one write. */
+  replace(userDir: string, collection: string, fresh: Record<string, unknown>[]) {
+    const docs = read(userDir, collection)
+    const now = Date.now()
+    const next: Record<string, Doc> = {}
+    for (const f of fresh) {
+      const d = plain(f)
+      const id = String(d.id)
+      next[id] = { ...d, id, createdAt: (docs[id]?.createdAt as number) ?? now, updatedAt: now }
+    }
+    write(userDir, collection, next)
+  },
+  /**
+   * Bring in documents from a backup, in one write: ones that aren't here, and
+   * ones changed there more recently than here. Synced documents stay out, since
+   * their source fills them again. Returns how many came in.
+   */
+  merge(userDir: string, collection: string, incoming: unknown): number {
+    const docs = read(userDir, collection)
+    let n = 0
+    for (const raw of Object.values(incoming && typeof incoming === 'object' ? incoming : {})) {
+      let d: Record<string, unknown>
+      try {
+        d = plain(raw)
+      } catch {
+        continue
+      }
+      const id = typeof d.id === 'string' ? d.id : ''
+      if (!id || d.source) continue
+      const here = docs[id]
+      if (here && Number(here.updatedAt) >= Number(d.updatedAt)) continue
+      docs[id] = { ...d, id }
+      n++
+    }
+    if (n) write(userDir, collection, docs)
+    return n
+  },
   drop(userDir: string, collection: string) {
     rmSync(fileOf(userDir, collection), { force: true })
     dropFiles(userDir, collection)

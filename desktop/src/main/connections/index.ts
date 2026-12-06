@@ -1,10 +1,15 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import {
   CONNECTION_ID,
+  GRANT_VERBS,
   STANDARD_COLLECTIONS,
+  UPLOAD_DEFAULTS,
+  UPLOAD_TYPES,
+  allowedExtraHeader,
   atPath,
+  grantablePath,
   commandLine,
   hostMatches,
   isCommandCall,
@@ -12,6 +17,7 @@ import {
   pickDocs,
   slug,
   stepsLeft,
+  suggestPattern,
   WRITE_VERBS,
   writesOf,
   type ApiCall,
@@ -20,6 +26,7 @@ import {
   type Connection,
   type ConnectionsState,
   type Field,
+  type GrantVerb,
   type ServiceDef,
   type ServiceInfo,
   type SourceDef,
@@ -27,6 +34,7 @@ import {
   type SourceInfo,
   type Step,
   type ToolCall,
+  type Uploads,
   type Way,
   type WayInfo,
   type WriteVerb,
@@ -41,11 +49,13 @@ import { emit } from '../events'
 import { homeOut, isHomePath, looksSecret, queryLooksSecret, tokensIn } from '../leaks'
 import { deleteSecrets, getSecret, setSecret } from '../secrets'
 import { apiGet, apiWrite, fill } from './api'
+import { addGrant, grantFor, logUse, revokeFor, ruleProblem } from './grants'
+import { multipart } from './multipart'
 import { fetchLogo, isLogo } from './logo'
 import { runCommand } from './command'
 import { McpClient, resultData, Unauthorized, type RemoteTool } from './mcp-client'
 import { send, type Details, type Sender } from './send'
-import { forgetInVault, openInVault, vaultCall, vaultOn, vaultState, vaultStatus } from '../vault'
+import { forgetInVault, openInVault, vaultCall, vaultOn, vaultState, vaultStatus, vaultTakesUploads } from '../vault'
 import { cancelSignIn, NeedsClient, refresh, signIn, type OAuthClient, type SignInPlan, type Tokens } from './oauth'
 
 // The person's connections to the tools they use, and the sources that pull
@@ -649,6 +659,7 @@ export function addCustom(input: Record<string, any>, screens = here()): Connect
       w.writes = writesOf({ ...w, writes: w.writes.map((v) => String(v).toUpperCase()) as WriteVerb[] })
       if (!w.writes.length) delete w.writes
     }
+    if (w.uploads !== undefined) w.uploads = checkUploads(w.uploads)
   }
   if (w.auth === 'fields' && typeof w.headers !== 'object') throw new Error('A fields way needs headers, e.g. { "Authorization": "Bearer {{token}}" }.')
   noTokensIn(w)
@@ -803,6 +814,7 @@ export function removeConnection(id: string) {
   const c = find(id)
   for (const s of store.sources.filter((x) => x.connection === c.id)) removeSource(s.id, false)
   forgetCredentials(c)
+  revokeFor(c.id)
   clearInterval(watching.get(c.id))
   if (vaultOn() && c.way.kind !== 'local') void forgetInVault(c.id).catch(() => {})
   store.connections = store.connections.filter((x) => x.id !== c.id)
@@ -1235,8 +1247,30 @@ export function dataBrief(at: string | null = showing): string {
   return `What the person's own data holds right now${v.screen ? ` (screen ${v.screen.split('.')[0]})` : ''}:\n${lines.join('\n')}`
 }
 
-/** who: what the card says is asking, when it isn't the agent (an app widget). */
-type Ask = (tool: string, input: unknown, run?: string, outside?: string, who?: string) => Promise<{ allow: boolean; message?: string }>
+/**
+ * A kind of change the person can OK once and for all (connections/grants.ts),
+ * offered on the ask card for a change through a web API. path: this call's,
+ * so other calls waiting that fit go through too.
+ */
+export type GrantOffer = { connection: string; name: string; method: GrantVerb; pattern: string; path: string; job?: string; jobTitle?: string }
+
+/**
+ * who: what the card says is asking, when it isn't the agent (an app widget).
+ * extra.once: no folder rule ever covers it, or is offered ("Always allow" in a folder);
+ * extra.grant: offer a standing approval for this kind of call instead.
+ * grant on the answer: the standing approval the person made, or that let it through.
+ */
+type Ask = (
+  tool: string,
+  input: unknown,
+  run?: string,
+  outside?: string,
+  who?: string,
+  extra?: { once?: boolean; grant?: GrantOffer },
+) => Promise<{ allow: boolean; message?: string; grant?: string }>
+
+/** Which job a run works for, if it's a job's worker (index.ts wires it to main/jobs.ts). */
+type JobOf = (run?: string) => { id: string; title: string } | undefined
 
 async function agentCommand(c: Connection, req: Record<string, unknown>, ask: Ask) {
   const call = checkCommand(req)
@@ -1246,7 +1280,7 @@ async function agentCommand(c: Connection, req: Record<string, unknown>, ask: As
   return runCommand(call)
 }
 
-async function agentCall(req: Record<string, any>, ask: Ask) {
+async function agentCall(req: Record<string, any>, ask: Ask, jobOf: JobOf) {
   const c = seen(String(req.connection ?? ''), screenFor(req))
   if (c.status !== 'connected') throw new Error(`${c.name} isn’t connected yet. The person has ${stepsLeft(c)} step(s) left on its checklist.`)
   if (c.way.kind === 'local') return agentCommand(c, req, ask)
@@ -1265,17 +1299,18 @@ async function agentCall(req: Record<string, any>, ask: Ask) {
   // the verb, not method: the pipe's envelope uses method for its own name
   const method = String(req.verb || 'GET').toUpperCase()
   if (method === 'GET') {
-    if (req.body !== undefined) throw new Error('A GET has no body.')
+    if (req.body !== undefined || req.files !== undefined) throw new Error('A GET has no body or files.')
+    if (req.headers !== undefined) throw new Error('Extra headers go with changes only.')
     return callService(c, { path: String(req.path ?? ''), query: req.query, format: req.format })
   }
-  return agentWrite(c, method, req, ask)
+  return agentWrite(c, method, req, ask, jobOf)
 }
 
 /**
  * A change through a web API connection: only a verb its way lists, and only
  * after the person says yes to this exact call. "Allow all" never covers it.
  */
-async function agentWrite(c: Connection, method: string, req: Record<string, any>, ask: Ask) {
+async function agentWrite(c: Connection, method: string, req: Record<string, any>, ask: Ask, jobOf: JobOf) {
   const allowed = writesOf(c.way)
   if (!(WRITE_VERBS as readonly string[]).includes(method)) throw new Error(`method is GET or one of ${WRITE_VERBS.join(', ')}.`)
   if (!allowed.includes(method as WriteVerb))
@@ -1283,16 +1318,196 @@ async function agentWrite(c: Connection, method: string, req: Record<string, any
   const path = String(req.path ?? '')
   if (!path) throw new Error('Give the path to send it to.')
   const query = req.query ? Object.fromEntries(Object.entries(record(req.query)).map(([k, v]) => [k, String(v)])) : undefined
-  const r = await ask(`${c.name}: ${method} ${path}`, req.body ?? {}, req.run ? String(req.run) : undefined, c.name)
-  if (!r.allow) throw new Error(r.message ?? 'The person said no.')
-  const once = (fresh: boolean) => apiWrite({ send: sender(c, fresh), method: method as WriteVerb, path, query, body: req.body })
+  // everything is checked before anyone is asked, so a refused call sends nothing
+  const headers = extraHeaders(c, req.headers)
+  const files = req.files === undefined ? undefined : checkFiles(c, req.files)
+  const fields = req.fields === undefined ? undefined : checkFormFields(req.fields)
+  if (files && req.body !== undefined) throw new Error('Send body or files, not both. Extra text parts go in fields.')
+  if (fields && !files) throw new Error('fields are the text parts that go with files. Without files, send a JSON body.')
+  if (files && vaultOn()) await vaultTakesUploads()
+
+  const run = req.run ? String(req.run) : undefined
+  const job = jobOf(run)
+  const names = (files ?? []).map((f) => f.name)
+  const standing = grantFor(c.id, method, path, job?.id)
+  let used = standing?.id
+  if (!standing) {
+    const shown = files
+      ? { files: files.map((f) => ({ field: f.field, name: f.name, size: sizeText(f.size) })), ...(fields ? { fields } : {}), ...(headers ? { headers } : {}) }
+      : { ...(headers ? { headers } : {}), ...(req.body !== undefined ? { body: req.body } : {}) }
+    const r = await ask(`${c.name}: ${method} ${path}`, shown, run, c.name, undefined, { once: true, grant: offerFor(c, method, path, job) })
+    if (!r.allow) throw new Error(r.message ?? 'The person said no.')
+    used = r.grant
+  }
+  const once = async (fresh: boolean) =>
+    apiWrite({ send: sender(c, fresh), method: method as WriteVerb, path, query, headers, ...(files ? { form: await formOf(files, fields) } : { body: req.body }) })
+  let result: unknown
   try {
-    return await once(false)
+    result = await once(false)
   } catch (err) {
     // an expired sign-in gets one refresh; a change is never retried for anything else
-    if ((err as { status?: number }).status === 401 && c.way.auth === 'oauth' && tokensOf(c)?.refresh) return once(true)
-    throw err
+    if (!((err as { status?: number }).status === 401 && c.way.auth === 'oauth' && tokensOf(c)?.refresh)) throw err
+    result = await once(true)
   }
+  if (used) {
+    const g = grantFor(c.id, method, path, job?.id)
+    if (g) logUse(g, { method, path, files: names, job: job?.id })
+  }
+  return result
+}
+
+/** A standing approval to offer on the card: the call with its ids as *, or just this path if that's too broad. Never for deletes. */
+function offerFor(c: Connection, method: string, path: string, job?: { id: string; title: string }): GrantOffer | undefined {
+  if (!(GRANT_VERBS as readonly string[]).includes(method) || !grantablePath(path)) return undefined
+  const pattern = [suggestPattern(path), path].find((p) => !ruleProblem(method, p))
+  if (!pattern) return undefined
+  return { connection: c.id, name: c.name, method: method as GrantVerb, pattern, path, ...(job ? { job: job.id, jobTitle: job.title } : {}) }
+}
+
+/** Ask for standing approvals a job needs, once, before it starts. Returns the ones the person OKed (made by addGrantsForJob). */
+export function checkJobGrants(raw: unknown, screen: string | null): Omit<GrantOffer, 'path' | 'job' | 'jobTitle'>[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 10) throw new Error('approvals is a list of up to 10 { connection, method, path } rules.')
+  return raw.map((x) => {
+    const o = record(x)
+    const c = seen(String(o.connection ?? ''), screen)
+    const method = String(o.method ?? '').toUpperCase()
+    const pattern = String(o.path ?? '')
+    if (!writesOf(c.way).includes(method as WriteVerb)) throw new Error(`${c.name} can’t change things with ${method || 'that'}: connection_tools says which verbs it can.`)
+    const problem = ruleProblem(method, pattern)
+    if (problem) throw new Error(problem)
+    return { connection: c.id, name: c.name, method: method as GrantVerb, pattern }
+  })
+}
+
+/** Only after the person OKed them on the job's card. */
+export function addGrantsForJob(rules: Omit<GrantOffer, 'path' | 'job' | 'jobTitle'>[], job: string) {
+  for (const r of rules) addGrant({ ...r, job })
+}
+
+// --- file uploads ---------------------------------------------------------------------
+
+type FilePart = { field: string; path: string; name: string; size: number; type: string }
+
+const PART_NAME = /^[A-Za-z0-9_.[\]-]{1,60}$/
+const mb = (n: number) => n * 1024 * 1024
+const sizeText = (n: number) => (n >= mb(1) ? `${(n / mb(1)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+
+function checkUploads(raw: unknown): Uploads | undefined {
+  const u = record(raw)
+  const headers = Array.isArray(u.headers) ? u.headers.map(String) : []
+  const bad = headers.find((h) => !allowedExtraHeader(h))
+  if (bad) throw new Error(`uploads.headers may only list X- headers that aren’t about auth, so not ${bad}.`)
+  const cap = (v: unknown, max: number) => (v === undefined ? undefined : Math.max(1, Math.min(max, Math.round(Number(v) || 0))))
+  const out: Uploads = { ...(headers.length ? { headers: headers.slice(0, 5) } : {}) }
+  const f = cap(u.maxFileMB, 500)
+  const t = cap(u.maxTotalMB, 1000)
+  if (f) out.maxFileMB = f
+  if (t) out.maxTotalMB = t
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Jira and Confluence want X-Atlassian-Token on uploads, however the connection was made. */
+const ATLASSIAN_HOSTS = /(^|\.)atlassian\.net$|^api\.atlassian\.com$/i
+
+/** What a connection allows for uploads and extra headers, or null for one that can't change things. */
+function uploadsOf(c: Connection) {
+  if (c.way.kind !== 'api' || !writesOf(c.way).length) return null
+  // mine's own services: what its catalogue says now, not when it was connected
+  const now = catalogue.find((s) => s.id === c.service)?.ways[c.wayIndex ?? -1]
+  const u: Uploads = { ...(c.way.uploads ?? {}), ...(now?.kind === 'api' ? (now.uploads ?? {}) : {}) }
+  const headers = new Set((u.headers ?? []).filter(allowedExtraHeader))
+  if (hostsOf(c).some((h) => ATLASSIAN_HOSTS.test(h))) headers.add('X-Atlassian-Token')
+  return {
+    files: writesOf(c.way).some((v) => v === 'POST' || v === 'PUT'),
+    headers: [...headers],
+    maxFileMB: u.maxFileMB ?? UPLOAD_DEFAULTS.maxFileMB,
+    maxTotalMB: u.maxTotalMB ?? UPLOAD_DEFAULTS.maxTotalMB,
+  }
+}
+
+/** A caller's extra headers: only ones the connection allows, never auth or cookies. */
+function extraHeaders(c: Connection, raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined) return undefined
+  const given = record(raw)
+  const allowed = uploadsOf(c)?.headers ?? []
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(given)) {
+    if (/^(authorization|proxy-authorization|cookie)$/i.test(k)) throw new Error(`mine adds ${c.name}’s own auth to every call, so a call can’t set ${k}.`)
+    const name = allowed.find((a) => a.toLowerCase() === k.toLowerCase())
+    if (!name) throw new Error(allowed.length ? `${c.name} only takes these extra headers: ${allowed.join(', ')}.` : `${c.name} doesn’t take any extra headers.`)
+    const value = String(v)
+    if (value.length > 200 || /[\r\n\0]/.test(value) || looksSecret(k, value)) throw new Error(`The ${k} header’s value isn’t one mine will send.`)
+    out[name] = value
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Inside mine's own folder: its secrets, approvals and the person's data. Never uploaded. */
+function inMine(real: string) {
+  let root = app.getPath('userData')
+  try {
+    root = realpathSync(root)
+  } catch {
+    /* not there: compare as it is */
+  }
+  const r = relative(root.toLowerCase(), real.toLowerCase())
+  return r === '' || (!r.startsWith('..') && !isAbsolute(r))
+}
+
+/** Each file an agent asks to upload, checked before anything is asked or sent. */
+function checkFiles(c: Connection, raw: unknown): FilePart[] {
+  const u = uploadsOf(c)
+  if (!u?.files) throw new Error(`${c.name} can’t take files: it needs to be a web API connection that can POST or PUT.`)
+  if (!Array.isArray(raw) || !raw.length) throw new Error('files is a list of { field, path, name? }, one per file.')
+  if (raw.length > UPLOAD_DEFAULTS.files) throw new Error(`Send up to ${UPLOAD_DEFAULTS.files} files in one call.`)
+  let total = 0
+  const parts = raw.map((x): FilePart => {
+    const o = record(x)
+    const field = o.field === undefined ? 'file' : String(o.field)
+    if (!PART_NAME.test(field)) throw new Error(`${field} isn’t a part name mine will send. Use letters, digits, _ . - [ ].`)
+    const given = String(o.path ?? '')
+    if (!given || !isAbsolute(given)) throw new Error(`Give each file’s full path${given ? `, not ${given}` : ''}.`)
+    let real: string
+    let size: number
+    try {
+      real = realpathSync(given)
+      const st = statSync(real)
+      if (!st.isFile()) throw new Error(`${given} isn’t a file.`)
+      size = st.size
+    } catch (err) {
+      throw new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? `${given} isn’t there.` : (err as Error).message)
+    }
+    if (inMine(real)) throw new Error(`${given} is in mine’s own folder, which is never uploaded.`)
+    const name = o.name === undefined ? basename(real) : String(o.name)
+    if (!name || name.length > 200 || /[\\/\0\r\n"]/.test(name) || name === '.' || name === '..') throw new Error(`${name || 'That'} isn’t a file name mine will send.`)
+    const ext = extname(real).slice(1).toLowerCase()
+    const named = extname(name).slice(1).toLowerCase()
+    const kinds = Object.keys(UPLOAD_TYPES).join(', ')
+    if (!UPLOAD_TYPES[ext]) throw new Error(`${basename(real)}: mine only uploads ${kinds}.`)
+    if (named !== ext && !(UPLOAD_TYPES[named] && UPLOAD_TYPES[named] === UPLOAD_TYPES[ext])) throw new Error(`${name} should keep its file’s .${ext} ending.`)
+    if (size > mb(u.maxFileMB)) throw new Error(`${name} is ${sizeText(size)}; ${c.name} takes files up to ${u.maxFileMB} MB.`)
+    total += size
+    return { field, path: real, name, size, type: UPLOAD_TYPES[ext] }
+  })
+  if (total > mb(u.maxTotalMB)) throw new Error(`Together they’re ${sizeText(total)}; one call to ${c.name} takes up to ${u.maxTotalMB} MB. Send them in a few calls.`)
+  return parts
+}
+
+function checkFormFields(raw: unknown): Record<string, string> {
+  const o = record(raw)
+  const entries = Object.entries(o)
+  if (entries.length > 20) throw new Error('Up to 20 fields.')
+  for (const [k, v] of entries) {
+    if (!PART_NAME.test(k)) throw new Error(`${k} isn’t a part name mine will send.`)
+    if (typeof v !== 'string' || v.length > 10_000) throw new Error(`fields.${k} is a string of up to 10,000 characters.`)
+  }
+  return o as Record<string, string>
+}
+
+/** The multipart body, built afresh for each try: its files are read from disk as it's sent. */
+function formOf(files: FilePart[], fields?: Record<string, string>) {
+  return multipart(fields ?? {}, files)
 }
 
 async function agentTools(req: Record<string, any>) {
@@ -1318,9 +1533,21 @@ async function agentTools(req: Record<string, any>) {
   const s = catalogue.find((x) => x.id === c.service)
   const index = c.wayIndex ?? -1
   const writes = writesOf(c.way)
+  const up = uploadsOf(c)
   return {
-    kind: writes.length ? `web API: reads with GET; changes with ${writes.join(', ')}, each one only after the person says yes` : 'web API (GET only)',
+    kind: writes.length ? `web API: reads with GET; changes with ${writes.join(', ')}, each one after the person says yes, or under a standing approval they gave` : 'web API (GET only)',
     ...(writes.length ? { change: `connection_call { connection, method: "${writes[0]}", path, body } makes one change, after the person OKs it. Sources only read.` } : {}),
+    ...(up
+      ? {
+          uploads: up.files
+            ? `Yes. connection_call { connection, method: "POST", path, files: [{ field: "file", path: "<full path>", name? }], fields?, headers? } sends them as multipart/form-data; mine reads each file from disk itself. Up to ${up.maxFileMB} MB a file and ${up.maxTotalMB} MB a call, ${UPLOAD_DEFAULTS.files} files at most, only ${Object.keys(UPLOAD_TYPES).join(', ')}. Not with body.`
+            : 'No: files need POST or PUT.',
+          extraHeaders: up.headers.length ? up.headers : 'none',
+          standingApprovals:
+            'Each change asks the person unless a standing approval they gave covers it (connection, verb and path pattern; never deletes). A job can ask for the ones it needs up front: job_start approvals.',
+        }
+      : {}),
+    ...(s?.examples?.length ? { examples: s.examples } : {}),
     base: c.way.base.includes('{{') ? fill(c.way.base, c.fields) : c.way.base,
     hosts: hostsOf(c),
     readyMadeSources: index >= 0 ? s?.sources?.[index] ?? [] : [],
@@ -1419,7 +1646,7 @@ export function wireConnections(win: () => BrowserWindow | undefined) {
 }
 
 /** What mine's MCP server (run by the agent) can ask for, over the pipe. */
-export function connectionsPipe(ask: Ask) {
+export function connectionsPipe(ask: Ask, jobOf: JobOf) {
   return {
     // each run works with the screen it started on (pinRun), not whichever is in view now
     connections: (req: Record<string, any>) => agentView(screenFor(req)),
@@ -1434,7 +1661,7 @@ export function connectionsPipe(ask: Ask) {
     },
     connectionTools: (req: Record<string, any>) => agentTools(req),
     connectionCall: async (req: Record<string, any>) => {
-      const v = await agentCall(req, ask)
+      const v = await agentCall(req, ask, jobOf)
       const text = typeof v === 'string' ? v : JSON.stringify(v)
       return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (cut at 20,000 characters; ask for less)` : text
     },

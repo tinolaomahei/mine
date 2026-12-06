@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jobs</title>
+<style>
+  :root:is([data-place=screen], [data-place=preview]),
+  :root:is([data-place=screen], [data-place=preview]) body { height: 100%; }
+  :root:is([data-place=screen], [data-place=preview]) body { overflow: hidden; }
+
+  .w { display: flex; flex-direction: column; gap: 10px; padding: 14px; container-type: inline-size; }
+  :root:is([data-place=screen], [data-place=preview]) .w { height: 100%; container-type: size; }
+
+  .label {
+    font: 500 10.5px/1.3 var(--font-mono); letter-spacing: 0.02em;
+    text-transform: uppercase; color: var(--neutral);
+  }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex: none; }
+
+  .list {
+    margin: 0 -6px; padding: 0 6px;
+    flex: 1 1 auto; min-height: 0; overflow: auto;
+    scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
+  }
+  :root:not([data-place=screen]):not([data-place=preview]) .list { max-height: 520px; }
+
+  .job { padding: 10px 0 12px; }
+  .job + .job { border-top: 1px solid var(--rule); }
+  .head { display: flex; align-items: flex-start; gap: 10px; }
+  .title { flex: 1; min-width: 0; font-size: 14px; line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; }
+  .meta { display: flex; flex-wrap: wrap; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--muted-ink); }
+  .meta > span + span::before { content: "\00b7"; padding: 0 6px; color: var(--neutral); }
+  .reason { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--muted-ink); }
+  .warn { color: var(--signal); }
+
+  .pill {
+    flex: none; margin-top: 1px; padding: 2px 8px; white-space: nowrap;
+    font: 500 11.5px/1.35 var(--font-ui); border-radius: 999px; border: 1px solid transparent;
+  }
+  .pill.go { color: var(--bloom-deep); background: var(--bloom-wash); }
+  .pill.calm { color: var(--muted-ink); background: var(--paper-2); }
+  .pill.end { color: var(--neutral); border-color: var(--rule); }
+  .pill.bad { color: var(--signal); border-color: currentColor; }
+
+  .items { list-style: none; margin: 8px 0 0; padding: 0; }
+  .item { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; font-size: 13px; line-height: 1.4; color: var(--ink); }
+  .dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 999px; border: 1.5px solid var(--neutral); }
+  .dot.running { border-color: var(--bloom-deep); background: var(--bloom-deep); }
+  .dot.done { border-color: var(--neutral); background: var(--neutral); }
+  .dot.failed, .dot.waiting { border-color: var(--signal); }
+  .dot.failed { background: var(--signal); }
+  .item.ended .name { color: var(--neutral); }
+  .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .key { font: 500 11px/1.55 var(--font-mono); color: var(--muted-ink); margin-right: 6px; }
+  .sub { display: block; font-size: 12px; color: var(--muted-ink); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .btn {
+    display: inline-flex; align-items: center; height: 26px; padding: 0 10px;
+    font: 500 12.5px var(--font-ui); color: var(--muted-ink); background: transparent; cursor: pointer;
+    border: 1px solid var(--rule); border-radius: 999px;
+  }
+  .btn:hover { color: var(--ink); background: var(--paper-2); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+
+  details { margin-top: 8px; }
+  summary { cursor: pointer; list-style: none; width: fit-content; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { color: var(--ink); }
+  .log { list-style: none; margin: 6px 0 0; padding: 0; }
+  .log li { display: flex; gap: 8px; padding: 2px 0; font-size: 12px; line-height: 1.45; color: var(--muted-ink); }
+  .log time { flex: none; font: 500 10.5px/1.75 var(--font-mono); color: var(--neutral); }
+
+  [hidden] { display: none !important; }
+  .empty { flex: 1; display: grid; place-items: center; text-align: center; color: var(--muted-ink); font-size: 13px; line-height: 1.5; padding: 16px; }
+</style>
+</head>
+<body>
+<div class="w">
+  <div class="top"><span class="label">Jobs</span><span class="label" id="count"></span></div>
+  <div class="list" id="list"></div>
+  <div class="empty" id="empty" hidden>No jobs yet. Ask your agent to take on something long, like “finish these three tickets one at a time”, and it runs here on its own.</div>
+</div>
+<script>
+(() => {
+  const C = 'jobs'
+  const root = document.documentElement
+  if (!root.dataset.place) root.dataset.place = mine.place || 'conversation'
+  const $ = (id) => document.getElementById(id)
+  const list = $('list'), empty = $('empty'), count = $('count')
+  const FINISHED = ['done', 'failed', 'cancelled', 'waiting']
+  const open = new Set() // jobs whose log is open
+  let docs = []
+  let busy = false
+
+  const str = (v) => (v == null ? '' : String(v)).trim()
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag)
+    if (cls) e.className = cls
+    if (text != null) e.textContent = text
+    return e
+  }
+  const ago = (t) => {
+    if (!t) return 'never'
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+    if (s < 60) return 'just now'
+    if (s < 3600) return Math.round(s / 60) + ' min ago'
+    if (s < 86400) return Math.round(s / 3600) + ' h ago'
+    return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+  }
+  const clock = (t) => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+  // sample data is written around one moment: move it so the preview reads as now
+  function rebase(all) {
+    let latest = 0
+    for (const j of all) for (const l of j.log || []) latest = Math.max(latest, l.at || 0)
+    if (!latest) return all
+    const shift = Date.now() - 90_000 - latest
+    const move = (t) => (typeof t === 'number' ? t + shift : t)
+    return all.map((j) => ({ ...j, heartbeat: move(j.heartbeat), createdAt: move(j.createdAt), endedAt: move(j.endedAt), log: (j.log || []).map((l) => ({ ...l, at: move(l.at) })) }))
+  }
+
+  // honest about a quiet worker: "running" only with a heartbeat inside the watchdog's window
+  function look(j) {
+    const live = j.heartbeat && Date.now() - j.heartbeat < (j.watchdogMs || 600000)
+    if (j.state === 'running' && (j.asking || []).length) return { text: 'waiting on you', cls: 'bad' }
+    if (j.state === 'running') return live ? { text: 'running', cls: 'go' } : { text: 'quiet', cls: 'bad' }
+    if (j.state === 'stalled' || j.state === 'failed') return { text: j.state, cls: 'bad' }
+    if (j.state === 'waiting') return { text: 'waiting on a person', cls: 'bad' }
+    if (j.state === 'queued' || j.state === 'paused') return { text: j.state, cls: 'calm' }
+    return { text: j.state, cls: 'end' }
+  }
+
+  async function act(command, params) {
+    if (busy || mine.preview) return
+    busy = true
+    try { await mine.run(command, params) } catch { /* mine says why */ }
+    finally { busy = false }
+  }
+
+  function button(label, command, params) {
+    const b = el('button', 'btn', label)
+    b.type = 'button'
+    b.dataset.key = command + ':' + JSON.stringify(params)
+    b.addEventListener('click', () => act(command, params))
+    return b
+  }
+
+  function job(j) {
+    const box = el('div', 'job')
+    const head = el('div', 'head')
+    const left = el('div', 'title')
+    left.textContent = str(j.title) || 'A job'
+    const s = look(j)
+    head.append(left, el('span', 'pill ' + s.cls, s.text))
+    box.append(head)
+
+    const items = j.items || []
+    const cur = items.find((i) => i.id === j.current)
+    const done = items.filter((i) => i.state === 'done').length
+    const meta = el('div', 'meta')
+    meta.append(el('span', '', done + ' of ' + items.length + ' done'))
+    if (j.heartbeat && j.state === 'running') {
+      const quiet = j.state === 'running' && Date.now() - j.heartbeat >= (j.watchdogMs || 600000)
+      meta.append(el('span', quiet ? 'warn' : '', 'heard from ' + ago(j.heartbeat)))
+    }
+    if (j.restarts) meta.append(el('span', '', j.restarts + (j.restarts === 1 ? ' restart' : ' restarts')))
+    if (FINISHED.includes(j.state) && j.endedAt) meta.append(el('span', '', 'ended ' + ago(j.endedAt)))
+    box.append(meta)
+    if (str(j.reason) && !['done'].includes(j.state)) box.append(el('div', 'reason' + (['stalled', 'failed'].includes(j.state) ? ' warn' : ''), str(j.reason)))
+
+    const ul = el('ul', 'items')
+    for (const i of items) {
+      const li = el('li', 'item' + (['done', 'skipped'].includes(i.state) ? ' ended' : ''))
+      li.append(el('span', 'dot ' + i.state))
+      const name = el('span', 'name')
+      if (str(i.key)) name.append(el('span', 'key', str(i.key)))
+      name.append(str(i.title))
+      const sub = i.state === 'running' ? [str(i.step) && 'at ' + str(i.step), str(i.doing)].filter(Boolean).join(' · ')
+        : i.state === 'skipped' ? str(i.note) || 'skipped'
+        : ['failed', 'waiting'].includes(i.state) ? [i.state === 'waiting' ? 'waiting on a person' : i.state, str(i.note)].filter(Boolean).join(': ')
+        : i.state === 'done' ? str(i.note) : ''
+      if (sub) name.append(el('span', 'sub', sub))
+      li.append(name)
+      ul.append(li)
+    }
+    box.append(ul)
+
+    // the controls are mine's own commands, so they're sayable too
+    const row = el('div', 'actions')
+    const live = !['done', 'failed', 'cancelled', 'waiting'].includes(j.state)
+    if (['queued', 'running', 'stalled'].includes(j.state)) row.append(button('Pause', 'pause-job', { job: j.id }))
+    if (['paused', 'stalled'].includes(j.state)) row.append(button('Resume', 'resume-job', { job: j.id }))
+    const again = items.find((i) => i.state === 'running') || items.find((i) => i.state === 'failed' || i.state === 'waiting')
+    if (again && j.state !== 'cancelled') row.append(button('Retry ' + (str(again.key) || 'item'), 'retry-job-item', { item: j.id + '/' + again.id }))
+    if (live && cur && !['done', 'failed', 'waiting', 'skipped'].includes(cur.state)) row.append(button('Skip ' + (str(cur.key) || 'item'), 'skip-job-item', { item: j.id + '/' + cur.id }))
+    if (live) row.append(button('Cancel', 'cancel-job', { job: j.id }))
+    if (row.childNodes.length) box.append(row)
+
+    const log = (j.log || []).slice().reverse()
+    if (log.length) {
+      const d = el('details')
+      d.open = open.has(j.id)
+      d.addEventListener('toggle', () => (d.open ? open.add(j.id) : open.delete(j.id)))
+      const sum = el('summary', 'label', 'Log')
+      d.append(sum)
+      const ol = el('ul', 'log')
+      for (const l of log) {
+        const li = el('li')
+        const t = el('time', '', clock(l.at))
+        li.append(t, el('span', '', str(l.text)))
+        ol.append(li)
+      }
+      d.append(ol)
+      box.append(d)
+    }
+    return box
+  }
+
+  function draw() {
+    const going = docs.filter((j) => !FINISHED.includes(j.state))
+    const ended = docs.filter((j) => FINISHED.includes(j.state)).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0)).slice(0, 8)
+    const shown = [...going.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)), ...ended]
+    count.textContent = going.length ? going.length + ' going' : ''
+    empty.hidden = shown.length > 0
+    list.hidden = !shown.length
+    list.replaceChildren(...shown.map(job))
+  }
+
+  async function load() {
+    let all = await mine.data.list(C)
+    if (mine.preview) all = rebase(all)
+    docs = all
+    draw()
+  }
+
+  mine.data.watch(C, load)
+  setInterval(draw, 30_000) // "heard from … ago", and quiet once it's been too long
+  load()
+})()
+</script>
+</body>
+</html>

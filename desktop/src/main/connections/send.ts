@@ -20,8 +20,8 @@ export type Outbound = {
   headers?: Record<string, string>
   /** From the connection's definition: filled, and laid over the caller's headers. */
   auth: Record<string, string>
-  /** From the caller, never filled. */
-  body?: string
+  /** From the caller, never filled. A Blob is a multipart upload (connections/multipart.ts), its files read from disk as it goes. */
+  body?: string | Blob
   redirect: 'manual' | 'error'
   timeout: number
 }
@@ -40,6 +40,19 @@ export function addressOf(req: Pick<Outbound, 'base' | 'path' | 'query'>, values
   return url
 }
 
+/** Never from a caller, whatever the case: who's asking, and what fetch works out itself. */
+const NEVER = new Set(['authorization', 'proxy-authorization', 'cookie', 'host', 'content-length', 'transfer-encoding', 'connection'])
+
+/**
+ * A caller's headers, without any that would change who's asking: auth and
+ * cookies, or any the connection's own auth sets (so "authorization" can't sit
+ * beside "Authorization").
+ */
+export function callerHeaders(headers: Record<string, string> | undefined, auth: Record<string, string>) {
+  const own = new Set(Object.keys(auth).map((k) => k.toLowerCase()))
+  return Object.fromEntries(Object.entries(headers ?? {}).filter(([k]) => !NEVER.has(k.toLowerCase()) && !own.has(k.toLowerCase())))
+}
+
 /** Send one request with a connection's details, only to that connection's hosts. */
 export async function send(name: string, details: () => Promise<Details>, req: Outbound): Promise<{ res: Response; url: URL }> {
   const d = await details()
@@ -48,7 +61,7 @@ export async function send(name: string, details: () => Promise<Details>, req: O
   const auth = Object.fromEntries(Object.entries(req.auth).map(([k, t]) => [k, fill(t, d.values)]))
   const res = await fetch(url, {
     method: req.method,
-    headers: { ...req.headers, ...auth },
+    headers: { ...callerHeaders(req.headers, req.auth), ...auth },
     body: req.body,
     redirect: req.redirect,
     signal: AbortSignal.timeout(req.timeout),

@@ -59,7 +59,7 @@ Then open http://localhost:8787. `npm test` runs the tests, and `npm run typeche
 | --- | --- |
 | `src/index.ts` | The routes |
 | `src/owner.ts`, `src/pair.ts` | Passkey sign-in, and pairing computers |
-| `src/connections.ts`, `src/call.ts`, `src/oauth.ts` | Connections, calls and OAuth sign-ins |
+| `src/connections.ts`, `src/call.ts`, `src/oauth.ts` | Connections, calls (and file uploads, streamed through `/call/upload`) and OAuth sign-ins |
 | `src/crypto.ts`, `src/db.ts` | Locking secrets with `VAULT_KEY`, and the D1 tables |
 | `src/ui.ts`, `src/pages.ts` | The pages you see, in mine's own look |
 | `public/fonts/` | mine's fonts, under the SIL Open Font License |

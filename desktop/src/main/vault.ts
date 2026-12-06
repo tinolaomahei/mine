@@ -212,14 +212,53 @@ export async function openInVault(id: string, definition: object) {
  * send() through the vault: the same request, with the connection named
  * instead of its details. The vault fills them in and checks the host.
  */
+/** What the paired vault says it can do (its /.well-known/mine-vault features), asked once per vault. */
+const features = new Map<string, Promise<string[]>>()
+
+function vaultFeatures(): Promise<string[]> {
+  const p = paired()
+  if (!p) return Promise.resolve([])
+  let f = features.get(p.url)
+  if (!f) {
+    f = fetch(`${p.url}/.well-known/mine-vault`, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+      .then((r) => r.json() as Promise<{ features?: unknown }>)
+      .then((j: { features?: unknown }) => (Array.isArray(j?.features) ? j.features.map(String) : []))
+      .catch(() => {
+        features.delete(p.url)
+        return []
+      })
+    features.set(p.url, f)
+  }
+  return f
+}
+
+/** Refuses, before anything is asked or sent, if the paired vault can't pass files on. */
+export async function vaultTakesUploads() {
+  if (!(await vaultFeatures()).includes('upload')) throw new Error(`Your vault (${paired()?.name ?? 'the vault'}) can’t pass files on yet. Update it to the latest mine vault, then try again.`)
+}
+
 export async function vaultCall(id: string, definition: () => object, fields: Record<string, string>, req: Omit<Outbound, 'base' | 'auth'>): Promise<{ res: Response; url: URL }> {
+  const envelope = { connection: id, method: req.method, path: req.path ?? '', query: req.query, headers: req.headers, fields, redirect: req.redirect }
+  // files go to /call/upload: the multipart body streams through, and the call rides in the vault-call header
+  const upload = req.body instanceof Blob ? req.body : null
+  const type = Object.entries(req.headers ?? {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? ''
   const call = () =>
-    vaultFetch('/call', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ connection: id, method: req.method, path: req.path ?? '', query: req.query, headers: req.headers, fields, body: req.body ?? null, redirect: req.redirect }),
-      timeout: req.timeout,
-    })
+    upload
+      ? vaultFetch('/call/upload', {
+          method: 'POST',
+          headers: {
+            'content-type': type,
+            'vault-call': Buffer.from(JSON.stringify({ ...envelope, headers: Object.fromEntries(Object.entries(req.headers ?? {}).filter(([k]) => k.toLowerCase() !== 'content-type')) })).toString('base64url'),
+          },
+          body: upload,
+          timeout: req.timeout,
+        })
+      : vaultFetch('/call', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...envelope, body: req.body ?? null }),
+          timeout: req.timeout,
+        })
   let res = await call()
   // a connection the vault hasn't heard of yet: tell it, then try again
   if (res.status === 404 && res.headers.get('vault-error')) {

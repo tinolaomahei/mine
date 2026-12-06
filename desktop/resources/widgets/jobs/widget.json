@@ -1,0 +1,8 @@
+{
+  "title": "Jobs",
+  "description": "Long work mine keeps going on its own, whether or not a conversation is open: each job's state (queued, running, quiet, stalled, paused, waiting on a person, done, failed, cancelled), its items, the current item and step, when its worker was last heard from, restarts and the recent log, with pause, resume, retry, skip and cancel. mine's job engine keeps \"jobs\" up to date; it's read only. Documents in \"jobs\": { title, state, stateText, reason, heartbeat: ms | null, watchdogMs, restarts, asking: itemId[], current: itemId | null, items: [{ id, title, key, state, note, step, doing }], log: [{ at, kind, text }], createdAt, endedAt }.",
+  "examples": ["show my jobs", "is anything running", "how is the job going", "show the background work"],
+  "data": ["jobs"],
+  "size": { "w": 5, "h": 6 },
+  "minSize": { "w": 3, "h": 3 }
+}

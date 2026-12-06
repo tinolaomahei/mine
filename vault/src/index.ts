@@ -1,4 +1,4 @@
-import { call } from './call'
+import { call, upload } from './call'
 import { CONNECTION_ID, approve, forget, getRow, held, pinnedKeys, putConnection, reject, setHeld, setKeys, statusOf, type Def } from './connections'
 import { newKey, vaultKey } from './crypto'
 import { ensureSchema } from './db'
@@ -35,16 +35,21 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const m = req.method
 
   // --- open to anyone --------------------------------------------------------------
-  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly'] })
+  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly', 'upload'] })
   if (path === '/assets/vault.css') return new Response(CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=300' } })
   if (path === '/assets/vault.js') return new Response(JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' } })
   if (path === '/pair/claim' && m === 'POST') return claim(env, await body(req))
 
   // --- a paired computer -----------------------------------------------------------
   const cm = path.match(/^\/connections\/([^/]+)$/)
-  if (path === '/call' || cm) {
+  if (path === '/call' || path === '/call/upload' || cm) {
     const dev = await device(env, req)
     if (!dev) return vaultError(401, 'This computer isn’t paired with the vault, or was removed.')
+    // files, streamed through: the call is in the vault-call header (call.ts)
+    if (path === '/call/upload') {
+      if (m !== 'POST') return vaultError(405, 'Use POST.')
+      return upload(env, ctx, dev.id, req)
+    }
     if (path === '/call') {
       if (m !== 'POST') return vaultError(405, 'Use POST.')
       return call(env, ctx, dev.id, await body(req))

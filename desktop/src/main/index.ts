@@ -1,8 +1,10 @@
 import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type MenuItemConstructorOptions } from 'electron'
-import type { Answer, DetachedInfo, HarnessId, RunRequest, Settings } from '@shared/ipc'
+import type { AgentEvent, Answer, DetachedInfo, HarnessId, RunRequest, Settings } from '@shared/ipc'
+import { JOBS_GUIDE, WORKER_GUIDE, type JobAction } from '@shared/jobs'
 import { detectHarnesses } from './harness/detect'
-import { attachThere, cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
+import { agentPid, attachThere, cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
+import { checkpoint, controlJob, isWorker, jobAlive, jobsBrief, jobsReport, reportItem, startJob, stopJobsForQuit, wireJobs, workerJob, workerLog } from './jobs'
 import { cancelSignIn, onSignIn, signIn, signInCode, signInState } from './harness/login'
 import { detachedRun, detachedRuns, retryAway, setAlone } from './remote/detached'
 import { getSettings, setSettings } from './settings'
@@ -19,10 +21,12 @@ import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './wid
 import { wireScreens } from './screens'
 import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { listThemes, wireThemes } from './themes'
-import { askPermission, dropPermissions, wirePermissions } from './permissions'
-import { connectionsPipe, dataBrief, hiddenSources, pinRun, screenFor, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections } from './connections'
+import { askPermission, dropPermissions, isAsking, wirePermissions } from './permissions'
+import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, screenFor, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
+import { addGrant, wireGrants } from './connections/grants'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
+import { wireBackup } from './backup'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
 import { adapter } from './harness/registry'
 import { collectionText, dataCall, dataDir } from './data-store'
@@ -37,6 +41,9 @@ import { stopBridge } from './mcp/bridge'
 
 // One place on disk for settings and the speech model, however we're launched.
 app.setName('mine')
+// Windows groups taskbar buttons by app ID; without one a dev run is filed under
+// electron.exe and wears Electron's icon. The packaged ID matches electron-builder's appId.
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'computer.mine.desktop' : 'computer.mine.desktop.dev')
 app.setPath('userData', process.env.MINE_USER_DATA || join(app.getPath('appData'), 'mine'))
 registerWidgetScheme()
 
@@ -138,13 +145,82 @@ const isHarness = (id: string): id is HarnessId => {
 const runs = new Map<string, { folder: string; agent: string }>()
 
 /** Ask the person, in the window, whether an agent may do something. Only their click answers. */
-function ask(tool: string, input: unknown, runId?: string, outside?: string, who?: string) {
+function ask(tool: string, input: unknown, runId?: string, outside?: string, who?: string, extra: { once?: boolean; grant?: GrantOffer } = {}) {
   const run = runs.get(runId ?? '')
   const s = getSettings()
   // an agent on another computer changing something through its kit: an account elsewhere, never covered by "allow all"
   const there = run && computerOf(run.folder)
   if (!outside && there) outside = kitChange(there, tool)
-  return askPermission({ tool, input, runId, outside, folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
+  return askPermission({ tool, input, runId, outside, ...extra, folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
+}
+
+/** The job a run works for, if it's one of a job's workers. */
+const jobOfRun = (runId?: string) => {
+  const id = runId ? workerJob(runId) : undefined
+  return id ? jobAlive(id) : undefined
+}
+
+/**
+ * Start an agent run with everything it's told: a conversation's, or a job's
+ * worker (`worker`: what that worker is told about its job, instead of the
+ * jobs brief a conversation's agent gets).
+ */
+function launchRun(req: RunRequest, send: (ev: AgentEvent) => void, opts: { worker?: string; agent?: string } = {}): Promise<void> {
+  const settings = getSettings()
+  // a conversation keeps its own agent and folder, while they're still there
+  const harness = req.harness && isHarness(req.harness) ? req.harness : settings.harness
+  const workdir = req.workdir && (isFolder(req.workdir) || (isRemote(req.workdir) && !!getComputer(computerOf(req.workdir)!))) ? req.workdir : settings.workdir
+  if (!harness) throw new Error('Pick a harness first.')
+  runs.set(req.runId, { folder: workdir, agent: opts.agent ?? adapter(harness).name })
+  // it works on its conversation's screen, whichever one the person moves to
+  const screen = pinRun(req.runId, req.screen)
+  emit('agent.run', { harness, on: isRemote(workdir) ? 'ssh' : 'this' })
+  // what's syncing changes between runs, so each run is told afresh
+  let brief = ''
+  try {
+    brief = dataBrief(screen)
+  } catch {
+    /* no brief is better than no run */
+  }
+  // and what's on the screen, with the widget the person selected: Pi reads files where Claude Code has tools
+  const seen = (files: boolean) => {
+    try {
+      return uiBrief(screen, files ? dataDir(app.getPath('userData')) : undefined)
+    } catch {
+      return ''
+    }
+  }
+  // jobs: a worker hears about its own; a conversation's agent hears what's really going on with all of them
+  let jobs = ''
+  try {
+    jobs = opts.worker ? `${WORKER_GUIDE}\n\n${opts.worker}` : [JOBS_GUIDE, jobsBrief()].filter(Boolean).join('\n\n')
+  } catch {
+    /* as above */
+  }
+  const toldClaude = [brief, seen(false), jobs].filter(Boolean).join('\n\n')
+  const toldPi = [brief, seen(true)].filter(Boolean).join('\n\n')
+  const run = toldClaude
+    ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${toldClaude}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${toldPi}` } }
+    : ctx
+  // on another computer: told where it is, with mine's tools reached through the bridge
+  const remote = isRemote(workdir)
+    ? {
+        ctx: (name: string) => {
+          const r = ctx.remote(name)
+          // Pi there reaches neither mine's tools nor its files, so it only hears what the screen holds
+          const add = (p: string, t: string) => (t ? `${p}\n\n${t}` : p)
+          return { claude: { mcpConfig: '', systemPrompt: add(r.claude.systemPrompt, toldClaude) }, pi: { systemPrompt: add(r.pi.systemPrompt, brief) } }
+        },
+        mcp: ctx.mcp,
+        env: {},
+      }
+    : undefined
+  return runAgent(harness, workdir, run, req, send, remote).finally(() => {
+    // whatever it was still asking the person about no longer matters
+    runs.delete(req.runId)
+    unpinRun(req.runId)
+    dropPermissions(req.runId)
+  })
 }
 
 function wireIpc() {
@@ -220,58 +296,10 @@ function wireIpc() {
   })
 
   ipcMain.handle('agent:run', (e, req: RunRequest) => {
-    const settings = getSettings()
-    // a conversation keeps its own agent and folder, while they're still there
-    const harness = req.harness && isHarness(req.harness) ? req.harness : settings.harness
-    const workdir = req.workdir && (isFolder(req.workdir) || (isRemote(req.workdir) && !!getComputer(computerOf(req.workdir)!))) ? req.workdir : settings.workdir
-    if (!harness) throw new Error('Pick a harness first.')
-    runs.set(req.runId, { folder: workdir, agent: adapter(harness).name })
-    // it works on its conversation's screen, whichever one the person moves to
-    const screen = pinRun(req.runId, req.screen)
-    emit('agent.run', { harness, on: isRemote(workdir) ? 'ssh' : 'this' })
-    // what's syncing changes between runs, so each run is told afresh
-    let brief = ''
-    try {
-      brief = dataBrief(screen)
-    } catch {
-      /* no brief is better than no run */
-    }
-    // and what's on the screen, with the widget the person selected: Pi reads files where Claude Code has tools
-    const seen = (files: boolean) => {
-      try {
-        return uiBrief(screen, files ? dataDir(app.getPath('userData')) : undefined)
-      } catch {
-        return ''
-      }
-    }
-    const toldClaude = [brief, seen(false)].filter(Boolean).join('\n\n')
-    const toldPi = [brief, seen(true)].filter(Boolean).join('\n\n')
-    const run = toldClaude
-      ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${toldClaude}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${toldPi}` } }
-      : ctx
-    // on another computer: told where it is, with mine's tools reached through the bridge
-    const remote = isRemote(workdir)
-      ? {
-          ctx: (name: string) => {
-            const r = ctx.remote(name)
-            // Pi there reaches neither mine's tools nor its files, so it only hears what the screen holds
-            const add = (p: string, t: string) => (t ? `${p}\n\n${t}` : p)
-            return { claude: { mcpConfig: '', systemPrompt: add(r.claude.systemPrompt, toldClaude) }, pi: { systemPrompt: add(r.pi.systemPrompt, brief) } }
-          },
-          mcp: ctx.mcp,
-          env: {},
-        }
-      : undefined
-    void runAgent(harness, workdir, run, req, (ev) => {
+    void launchRun(req, (ev) => {
       if (!e.sender.isDestroyed()) e.sender.send('agent:event', ev)
-    }, remote).finally(() => {
-      // whatever it was still asking the person about no longer matters
-      runs.delete(req.runId)
-      unpinRun(req.runId)
-      dropPermissions(req.runId)
     })
   })
-  // runs on other computers that outlived the last mine, to pick back up
   ipcMain.handle('agent:detached', (): DetachedInfo[] =>
     detachedRuns().map((r) => ({ runId: r.runId, conversationId: r.conversationId, computer: r.computer, alone: r.alone, startedAt: r.startedAt })),
   )
@@ -347,7 +375,11 @@ app.whenReady().then(() => {
   wireWidgets(() => win)
   wireScreens(() => win)
   wireUi()
-  wirePermissions(() => win)
+  // a standing approval is only ever made from the person's click on an ask card
+  wirePermissions(() => win, (offer, forJob) =>
+    addGrant({ connection: offer.connection, name: offer.name, method: offer.method, pattern: offer.pattern, ...(forJob && offer.job ? { job: offer.job } : {}) }).id,
+  )
+  wireGrants(() => win, { alive: jobAlive })
   wireThemes(() => win)
   wireConnections(() => win)
   // secrets in the person's vault (spec/mine-vault.md): pairing forgets every copy here
@@ -361,6 +393,7 @@ app.whenReady().then(() => {
   wireAppCalls(ask)
   wireUpdates(() => win)
   wireCollections(() => win)
+  wireBackup(() => win)
   wireEvents(() => win)
   wireComputers(() => win)
   wireKits(() => win)
@@ -394,9 +427,35 @@ app.whenReady().then(() => {
         return takeStill(collection)
       },
       // the tools the person uses every day (see main/connections)
-      ...connectionsPipe(ask),
+      ...connectionsPipe(ask, jobOfRun),
       // usage events: what mine sends, and where (see main/events)
       ...eventsPipe(),
+      // jobs: long work mine keeps going on its own (main/jobs.ts). A conversation's agent starts and steers them;
+      // a worker reports on its own item, tied to it by its run
+      jobStart: async (req) => {
+        if (isWorker(req.run)) throw new Error('A job’s worker can’t start other jobs.')
+        const screen = screenFor(req)
+        // standing approvals it needs: checked, then OKed once by the person before it starts
+        const wants = checkJobGrants(req.approvals, screen)
+        let approvals: 'none' | 'granted' | 'declined' = 'none'
+        if (wants.length) {
+          const title = String(req.title ?? '').trim().slice(0, 120) || 'a job'
+          const r = await ask('connection_approvals', { job: title, rules: wants.map((w) => `${w.name}: ${w.method} ${w.pattern}`) }, req.run ? String(req.run) : undefined, 'connections', undefined, { once: true })
+          approvals = r.allow ? 'granted' : 'declined'
+        }
+        const job = startJob({ ...req, screen })
+        if (approvals === 'granted') addGrantsForJob(wants, job.id)
+        return { ...job, approvals }
+      },
+      jobs: (req) => jobsReport(typeof req.id === 'string' && req.id ? req.id : undefined),
+      jobControl: (req) => {
+        const id = typeof req.id === 'string' && req.id ? req.id : undefined
+        if (isWorker(req.run) && (!id || id === workerJob(req.run))) throw new Error('A worker doesn’t steer its own job: report with job_item instead.')
+        return controlJob(id, String(req.action ?? '') as JobAction, typeof req.item === 'string' && req.item ? req.item : undefined)
+      },
+      jobCheckpoint: (req) => checkpoint(req.run, req),
+      jobItem: (req) => reportItem(req.run, req),
+      jobLog: (req) => workerLog(req.run, req.text),
       // set_workdir from an agent on another computer: a folder there
       remoteWorkdir: async (req) => {
         const c = getComputer(String(req.computer ?? ''))
@@ -408,6 +467,19 @@ app.whenReady().then(() => {
     },
   })
   ctx = agentContext(pipe)
+
+  // jobs belong to mine, not to a conversation: a worker per item, started the way a conversation's agent is
+  wireJobs(() => win, {
+    start: ({ runId, harness, folder, screen, prompt, agent, job }, send) =>
+      launchRun({ runId, prompt, harness: harness as HarnessId, workdir: folder, screen }, send, {
+        agent,
+        worker: `Your job is “${job.title}” (${job.id}). Its folder is ${folder}.`,
+      }),
+    cancel: cancelAgent,
+    pid: agentPid,
+    asking: isAsking,
+    ask: (tool, input, folder, agent) => askPermission({ tool, input, folder, agent }),
+  })
 
   wireIpc()
   wireDecisions()
@@ -424,6 +496,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  // jobs stay as they are on disk, so their workers' ends aren't taken for crashes
+  stopJobsForQuit()
   cancelAll()
   cancelSignIn()
   closeAllSessions()
