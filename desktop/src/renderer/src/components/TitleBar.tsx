@@ -72,6 +72,7 @@ export function TitleBar({
   history,
   screens,
   setup,
+  approvals,
   onMinimise,
   onStopAllowAll,
   folder,
@@ -92,6 +93,8 @@ export function TitleBar({
   screens?: ReactNode
   /** How much of connecting the person's tools is left. */
   setup?: ReactNode
+  /** Everything waiting on the person's OK; renders nothing when there's none. */
+  approvals?: ReactNode
   /** Shown when the conversation is full screen and a screen could show instead. */
   onMinimise?: () => void
   /** Set while agents may do anything in this folder without asking; turns it off. */
@@ -118,6 +121,7 @@ export function TitleBar({
 
         {screens && <div className="ml-3 flex shrink-0 items-center">{screens}</div>}
         {setup && <div className="-ml-1.5 flex shrink-0 items-center">{setup}</div>}
+        {approvals && <div className="-ml-1.5 flex shrink-0 items-center empty:hidden">{approvals}</div>}
 
         {onStopAllowAll && (
           <Tooltip>

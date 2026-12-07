@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { AgentEvent, HeardSpeech, MineApi, Settings, SignInState, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
 import type { VaultState } from '@shared/vault'
+import type { ShareState } from '@shared/share'
 import type { EventsState } from '@shared/events'
 
 function listen<T>(channel: string, cb: (v: T) => void) {
@@ -178,6 +179,20 @@ const api: MineApi = {
     cancel: () => ipcRenderer.invoke('vault:cancel'),
     forget: () => ipcRenderer.invoke('vault:forget'),
     onChange: (cb) => listen<VaultState>('vault:changed', cb),
+  },
+  share: {
+    state: () => ipcRenderer.invoke('share:state'),
+    refresh: () => ipcRenderer.invoke('share:refresh'),
+    pair: (url) => ipcRenderer.invoke('share:pair', url),
+    cancel: () => ipcRenderer.invoke('share:cancel'),
+    forget: () => ipcRenderer.invoke('share:forget'),
+    prepare: (screen) => ipcRenderer.invoke('share:prepare', screen),
+    push: (plan) => ipcRenderer.invoke('share:push', plan),
+    drop: (plan) => ipcRenderer.invoke('share:drop', plan),
+    stop: (screen) => ipcRenderer.invoke('share:stop', screen),
+    relink: (screen) => ipcRenderer.invoke('share:relink', screen),
+    copy: (screen) => ipcRenderer.invoke('share:copy', screen),
+    onChange: (cb) => listen<ShareState>('share:changed', cb),
   },
   theme: {
     get: () => ipcRenderer.invoke('theme:get'),

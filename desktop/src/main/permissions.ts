@@ -20,8 +20,12 @@ let getWin: () => BrowserWindow | undefined = () => undefined
 /** updatedInput replaces the tool's input: how a question's answers get back to the agent. grant: the standing approval that let it through. */
 export type PermissionAnswer = { allow: boolean; message?: string; updatedInput?: unknown; grant?: string }
 
-/** Makes a standing approval from the person's click (connections/grants.ts); answers its id. */
-let makeGrant: (offer: GrantOffer, forJob: boolean) => string = () => {
+/**
+ * Makes a standing approval from the person's click (connections/grants.ts); answers its id.
+ * always: until revoked; job: this kind of call, for the job; job-all: every change the job makes, until it ends.
+ */
+export type GrantKind = 'always' | 'job' | 'job-all'
+let makeGrant: (offer: GrantOffer, kind: GrantKind) => string = () => {
   throw new Error('Standing approvals aren’t ready.')
 }
 const pending = new Map<string, { ask: PermissionAsk; answer: (r: PermissionAnswer) => void }>()
@@ -77,6 +81,7 @@ export function askPermission(req: {
   outside?: string
   once?: boolean
   grant?: GrantOffer
+  job?: PermissionAsk['job']
 }): Promise<PermissionAnswer> {
   const question = req.tool === QUESTION_TOOL
   // only the person can answer a question, so no rule lets one through
@@ -93,6 +98,7 @@ export function askPermission(req: {
     always: rule ? describeRule(rule) : null,
     ...(req.outside ? { outside: req.outside } : {}),
     ...(req.grant ? { grant: req.grant } : {}),
+    ...(req.job ? { job: req.job } : {}),
     at: Date.now(),
   }
   return new Promise<PermissionAnswer>((answer) => {
@@ -135,13 +141,14 @@ export function wirePermissions(win: () => BrowserWindow | undefined, grant?: ty
       return true
     }
     // a standing approval for this kind of change, and anything else waiting that it covers
-    if (choice === 'grant' || choice === 'grant-job') {
+    if (choice === 'grant' || choice === 'grant-job' || choice === 'grant-job-all') {
       const offer = p.ask.grant
-      const forJob = choice === 'grant-job'
+      const forJob = choice !== 'grant'
+      const wide = choice === 'grant-job-all'
       if (!offer || (forJob && !offer.job)) return false
       let id: string
       try {
-        id = makeGrant(offer, forJob)
+        id = makeGrant(offer, wide ? 'job-all' : forJob ? 'job' : 'always')
       } catch {
         return false
       }
@@ -150,7 +157,9 @@ export function wirePermissions(win: () => BrowserWindow | undefined, grant?: ty
       send('permissions:drop', p.ask.id)
       for (const [other, q] of pending) {
         const g = q.ask.grant
-        if (!g || g.connection !== offer.connection || g.method !== offer.method || !pathMatches(offer.pattern, g.path)) continue
+        if (!g) continue
+        // job-wide: every change that job is waiting on, on any connection
+        if (wide ? g.job !== offer.job : g.connection !== offer.connection || g.method !== offer.method || !pathMatches(offer.pattern, g.path)) continue
         if (forJob && g.job !== offer.job) continue
         pending.delete(other)
         q.answer({ allow: true, grant: id })

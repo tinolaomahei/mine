@@ -1,0 +1,43 @@
+{
+  "name": "mine-share",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Frozen copies of your mine screens, each at a link. See ../spec/mine-share.md.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^14.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.9.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.166.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SHARE_KEY": {
+        "description": "Proves you deployed this share when you make its first passkey. Leave it as it is and the share's first page gives you one to paste into **Settings → Variables and Secrets**, or put the output of `openssl rand -base64 32` here."
+      },
+      "DB": {
+        "description": "The index: which screens are shared, their versions, and the computers paired with the share. No widget or data is kept in it."
+      },
+      "BLOBS": {
+        "description": "Every file of every shared screen, each kept once under its SHA-256."
+      },
+      "SHARE_NAME": {
+        "description": "What mine calls this share, like *Tino's shares*."
+      },
+      "VIEW_HOST": {
+        "description": "Optional. A second domain on this Worker, like `view.example.com`, to run shared widgets on instead of the share's own address. Leave it empty to use one address."
+      }
+    }
+  }
+}

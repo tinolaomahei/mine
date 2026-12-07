@@ -12,6 +12,7 @@ import { feedSpeech, onHandsFree, onSpeechStatus, prepareSpeech, speechStatus, s
 import { agentContext, frameColors, watchTheme } from './theme'
 import { forgetDecisionKeys, wireDecisions } from './decisions'
 import { wireVault } from './vault'
+import { wireShare } from './share'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
 import { wireScreenshot } from './screenshot'
@@ -23,7 +24,7 @@ import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, isAsking, wirePermissions } from './permissions'
 import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, screenFor, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
-import { addGrant, wireGrants } from './connections/grants'
+import { addGrant, addJobWideGrant, wireGrants } from './connections/grants'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
 import { wireBackup } from './backup'
@@ -86,6 +87,14 @@ function createWindow() {
     if (input.type === 'keyDown' && (input.control || input.meta) && !input.shift && !input.alt && input.key.toLowerCase() === 'w') {
       e.preventDefault()
       win?.webContents.send('shortcut', 'close-tab')
+    }
+    // Ctrl+= (and Ctrl++) zooms in. The default menu's zoom-in listens for
+    // "Plus", which a keyboard's =/+ key doesn't send without Shift, so zoom out
+    // worked and zoom in didn't. Same step as the menu's: half a level.
+    if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && (input.key === '=' || input.key === '+')) {
+      e.preventDefault()
+      const page = win?.webContents
+      if (page) page.setZoomLevel(Math.min(page.getZoomLevel() + 0.5, 5))
     }
   })
 
@@ -151,7 +160,9 @@ function ask(tool: string, input: unknown, runId?: string, outside?: string, who
   // an agent on another computer changing something through its kit: an account elsewhere, never covered by "allow all"
   const there = run && computerOf(run.folder)
   if (!outside && there) outside = kitChange(there, tool)
-  return askPermission({ tool, input, runId, outside, ...extra, folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
+  // a job's worker asks in the approvals tray, under its job and screen
+  const job = jobOfRun(runId)
+  return askPermission({ tool, input, runId, outside, ...extra, ...(job ? { job } : {}), folder: run?.folder ?? s.workdir, agent: who ?? run?.agent ?? (s.harness ? adapter(s.harness).name : 'The agent') })
 }
 
 /** The job a run works for, if it's one of a job's workers. */
@@ -376,8 +387,10 @@ app.whenReady().then(() => {
   wireScreens(() => win)
   wireUi()
   // a standing approval is only ever made from the person's click on an ask card
-  wirePermissions(() => win, (offer, forJob) =>
-    addGrant({ connection: offer.connection, name: offer.name, method: offer.method, pattern: offer.pattern, ...(forJob && offer.job ? { job: offer.job } : {}) }).id,
+  wirePermissions(() => win, (offer, kind) =>
+    kind === 'job-all' && offer.job
+      ? addJobWideGrant(offer.job).id
+      : addGrant({ connection: offer.connection, name: offer.name, method: offer.method, pattern: offer.pattern, ...(kind === 'job' && offer.job ? { job: offer.job } : {}) }).id,
   )
   wireGrants(() => win, { alive: jobAlive })
   wireThemes(() => win)
@@ -390,6 +403,7 @@ app.whenReady().then(() => {
     },
     forgotten: () => stopUsingVault(),
   })
+  wireShare(() => win)
   wireAppCalls(ask)
   wireUpdates(() => win)
   wireCollections(() => win)

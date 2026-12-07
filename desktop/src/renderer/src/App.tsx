@@ -10,7 +10,7 @@ import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule 
 import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
 import type { BackupCounts } from '@shared/backup'
-import type { Connection, GrantsState } from '@shared/connections'
+import { grantLabel, type Connection, type GrantsState } from '@shared/connections'
 import { computerOf, isRemote, showLocation, type ComputerInfo, type ComputersState } from '@shared/computers'
 import type { KitMode, KitsState } from '@shared/kits'
 import { FINISHED, ITEM_ENDED, jobStateText, type JobAction, type JobSettings, type JobView } from '@shared/jobs'
@@ -23,6 +23,8 @@ import { ThemeShelf } from '@/components/ThemeShelf'
 import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, takeOff as takeToolOff, whereItIs, type Scope } from '@/components/Connections'
 import { CollectionsShelf, ExportSummary, countOf, itemsOf, type Thing } from '@/components/Collections'
 import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
+import { ShareHost, showSharePlan } from '@/components/ShareDialog'
+import { useShare } from '@/lib/useShare'
 import { useCollections } from '@/lib/useCollections'
 import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
 import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
@@ -41,6 +43,7 @@ import { DecisionsSetup } from '@/components/DecisionsSetup'
 import { Explorer, type ExplorerHandle } from '@/components/Explorer'
 import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
+import { ApprovalsTray, type AskGroup } from '@/components/ApprovalsTray'
 import { History } from '@/components/History'
 import { Conversations } from '@/components/Conversations'
 import { ThemeWatch } from '@/components/ThemeWatch'
@@ -535,6 +538,64 @@ export default function App() {
   const allConns = useConnections()
   const update = useUpdates()
   const usage = useUsageEvents()
+  const sharing = useShare()
+  const shareScreen = async (id: string) => {
+    if (!sharing?.paired) {
+      openSettings('sharing')
+      return false
+    }
+    const r = await window.mine.share.prepare(id)
+    if (!r.ok) throw new Error(r.error)
+    showSharePlan(r.value)
+    return true
+  }
+  const sharedCommands = (): AppCommand[] => {
+    const on = sharing?.screens.filter((s) => s.on) ?? []
+    if (!on.length) return []
+    const screen = { about: 'screen' as const, description: 'Which shared screen', required: true, options: on.map((s) => ({ value: s.screen, description: s.name })) }
+    const named = (id: string) => on.find((s) => s.screen === id)?.name ?? 'That screen'
+    return [
+      {
+        name: 'stop-sharing-screen',
+        title: 'Stop sharing a screen',
+        description: 'Turn off the link to a shared screen. It stops working straight away; sharing the screen again later makes a new link.',
+        examples: ['stop sharing this screen', 'turn off the link to the work screen', 'unshare that screen', 'take the shared screen down'],
+        params: { screen },
+        canUndo: false,
+        run: async ({ screen: id }: Record<string, string>) => {
+          const r = await window.mine.share.stop(id)
+          if (!r.ok) throw new Error(r.error)
+          return { say: `${named(id)} isn’t shared any more` }
+        },
+      },
+      {
+        name: 'new-share-link',
+        title: 'Give a shared screen a new link',
+        description: 'Give a shared screen a new link and turn the old one off, so only people given the new link can see it. The new link is copied.',
+        examples: ['new link for this screen', 'change the share link', 'the link leaked, make a new one', 'rotate the shared screen’s link'],
+        params: { screen },
+        canUndo: false,
+        run: async ({ screen: id }: Record<string, string>) => {
+          const r = await window.mine.share.relink(id)
+          if (!r.ok) throw new Error(r.error)
+          return { say: `${named(id)} has a new link, and it’s copied. The old one no longer works.` }
+        },
+      },
+      {
+        name: 'copy-share-link',
+        title: 'Copy a shared screen’s link',
+        description: 'Copy the link to a shared screen, to paste wherever the person wants to hand it out.',
+        examples: ['copy the link to this screen', 'copy the share link', 'give me the shared screen’s link'],
+        params: { screen },
+        canUndo: false,
+        run: async ({ screen: id }: Record<string, string>) => {
+          const r = await window.mine.share.copy(id)
+          if (!r.ok) throw new Error(r.error)
+          return { say: `Copied ${r.value}` }
+        },
+      },
+    ]
+  }
   const updateWaiting = update?.state === 'ready' || (update?.state === 'available' && update.manual)
   // "Later" on a screen's setup notice, until something new needs doing
   const [later, setLater] = useState(false)
@@ -1162,18 +1223,56 @@ export default function App() {
     void window.mine.permissions.list().then(setAsks)
     const a = window.mine.permissions.onAsk((ask) => {
       setAsks((l) => [...l.filter((x) => x.id !== ask.id), ask])
-      if (chatRef.current === 'button') setChat('panel')
+      // a job's asks wait in the approvals tray, so the conversation stays put
+      if (chatRef.current === 'button' && !ask.job) setChat('panel')
     })
     const b = window.mine.permissions.onDrop((id) => setAsks((l) => l.filter((x) => x.id !== id)))
     return () => (a(), b())
   }, [setChat])
   // runs waiting on the person, so the conversation list can say so
   const asking = useMemo(() => new Set(asks.flatMap((a) => (a.runId ? [a.runId] : []))), [asks])
-  // the prompts shown are this conversation's, and any that belong to none open; the others wait in their own
+  // the prompts shown are this conversation's, and any that belong to none open; the others wait in their own,
+  // and a job's never show in a conversation: everything waiting is in the approvals tray
   const shownAsks = useMemo(() => {
     const elsewhere = new Set(convo.live.flatMap((c) => (c.id !== convo.id && c.runId ? [c.runId] : [])))
-    return asks.filter((a) => !a.runId || !elsewhere.has(a.runId))
+    return asks.filter((a) => !a.job && (!a.runId || !elsewhere.has(a.runId)))
   }, [asks, convo.live, convo.id])
+  // the approvals tray in the title bar: everything waiting, by job and conversation, this one first
+  const [trayOpen, setTrayOpen] = useState(false)
+  const askGroups = useMemo<AskGroup[]>(() => {
+    const byRun = new Map(convo.live.flatMap((c) => (c.runId ? [[c.runId, c] as const] : [])))
+    const groups = new Map<string, AskGroup>()
+    for (const a of asks) {
+      const c = a.runId ? byRun.get(a.runId) : undefined
+      const key = a.job ? `job:${a.job.id}` : c ? `convo:${c.id}` : 'other'
+      let g = groups.get(key)
+      if (!g) {
+        g = a.job
+          ? { key, kind: 'job', label: a.job.title, screen: screens.find((x) => x.id === a.job?.screen)?.name, asks: [] }
+          : c
+            ? { key, kind: 'conversation', label: c.id === convo.id ? `${c.title || 'This conversation'} (this one)` : c.title || 'A conversation', asks: [] }
+            : { key, kind: 'other', label: 'Other requests', asks: [] }
+        groups.set(key, g)
+      }
+      g.asks.push(a)
+    }
+    const here = convo.live.find((c) => c.id === convo.id)
+    return [...groups.values()].sort((x, y) => Number(y.key === `convo:${here?.id}`) - Number(x.key === `convo:${here?.id}`))
+  }, [asks, convo.live, convo.id, screens])
+  // a job that starts waiting on the person says so once; its asks don't pop up anywhere
+  const heardJobs = useRef(new Set<string>())
+  useEffect(() => {
+    const waiting = new Set(asks.flatMap((a) => (a.job ? [a.job.id] : [])))
+    for (const a of asks)
+      if (a.job && !heardJobs.current.has(a.job.id)) {
+        heardJobs.current.add(a.job.id)
+        say(`The job “${a.job.title}” needs your OK. It’s in the approvals at the top.`)
+      }
+    for (const id of heardJobs.current) if (!waiting.has(id)) heardJobs.current.delete(id)
+  }, [asks])
+  useEffect(() => {
+    if (!asks.length) setTrayOpen(false)
+  }, [asks.length])
   // a conversation in the background that finishes, fails or needs the person says so
   const heard = useRef(new Map<string, string>())
   useEffect(() => {
@@ -1583,7 +1682,7 @@ export default function App() {
     {
       name: 'set-job-concurrency',
       title: 'Heavy jobs at once',
-      description: 'How many heavy jobs mine runs at the same time; the rest wait their turn in the queue.',
+      description: 'How many heavy jobs mine runs at the same time across different repos; the rest wait their turn in the queue. Jobs in the same repo always run one at a time.',
       examples: ['run two jobs at once', 'only one job at a time', 'let three jobs run together'],
       params: {
         count: {
@@ -1594,7 +1693,7 @@ export default function App() {
       },
       canUndo: true,
       run: async ({ count }: Record<string, string>) => {
-        const was = jobPrefs?.concurrency ?? 1
+        const was = jobPrefs?.concurrency ?? 4
         setJobPrefs(await window.mine.jobs.settings({ concurrency: Number(count) }))
         return {
           say: Number(count) === 1 ? 'One heavy job at a time' : `${count} heavy jobs at once`,
@@ -2390,6 +2489,23 @@ export default function App() {
               return { say: `Deleted ${r.s.name}`, undo: r.undo }
             },
           } satisfies AppCommand,
+          {
+            name: 'share-screen',
+            where: ['screen', 'screen-settings'],
+            title: 'Share a screen',
+            description:
+              'Show what would go up to the person’s share for one screen (its widgets, the collections they show with document counts, and their files), so they can share a frozen copy of it at a link. Nothing goes up until the person clicks Share. Only the person can share a screen.',
+            examples: ['share this screen', 'send the work screen to my share', 'make a link to this screen', 'update the shared copy of this screen'],
+            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            canUndo: false,
+            run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
+              if (from === 'agent') throw new Error('Only the person can share a screen. Suggest it to them instead.')
+              const s = screens.find((x) => x.id === screen) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              return (await shareScreen(s.id)) ? { quiet: true } : { say: 'Pair a share first, in Settings.' }
+            },
+          } satisfies AppCommand,
+          ...sharedCommands(),
         ]
       : []),
     {
@@ -3237,6 +3353,20 @@ export default function App() {
       },
     },
     {
+      name: 'show-approvals',
+      title: 'Show what’s waiting on you',
+      description:
+        'Open the approvals tray in the title bar: everything agents and jobs are waiting on the person to OK, grouped by job and conversation, with the screen each job was started from. Only opens it; the person approves by clicking.',
+      examples: ['what needs my approval', 'show the approvals', 'what is the job waiting on', 'open the approvals tray'],
+      params: {},
+      canUndo: false,
+      run: async () => {
+        if (!asks.length) return { say: 'Nothing is waiting on you.' }
+        setTrayOpen(true)
+        return { say: `${asks.length} waiting on you.` }
+      },
+    },
+    {
       name: 'standing-approvals',
       title: 'Standing approvals',
       description: 'List the changes in connected accounts (Jira, GitHub…) the person OKed once so agents don’t ask each time, and what they let through. Opens them in Settings.',
@@ -3251,7 +3381,7 @@ export default function App() {
           say: `${g.grants.length} standing ${g.grants.length === 1 ? 'approval' : 'approvals'}`,
           view: {
             type: 'list',
-            items: g.grants.map((x) => ({ label: `${x.name}: ${x.method} ${x.pattern}`, value: x.job ? `job “${x.jobTitle ?? x.job}”${x.live ? '' : ' (ended)'}` : `used ${x.uses}×` })),
+            items: g.grants.map((x) => ({ label: grantLabel(x), value: x.job ? `job “${x.jobTitle ?? x.job}”${x.live ? '' : ' (ended)'}` : `used ${x.uses}×` })),
           },
         }
       },
@@ -3267,7 +3397,7 @@ export default function App() {
               which: {
                 description: 'Which standing approval',
                 options: [
-                  ...grants.grants.map((x) => ({ value: x.id, description: `${x.name}: ${x.method} ${x.pattern}${x.job ? ` (job “${x.jobTitle ?? x.job}”)` : ''}` })),
+                  ...grants.grants.map((x) => ({ value: x.id, description: `${grantLabel(x)}${x.job ? ` (job “${x.jobTitle ?? x.job}”)` : ''}` })),
                   { value: 'all', description: 'Every standing approval' },
                 ],
               },
@@ -4055,6 +4185,7 @@ export default function App() {
       <div className="flex h-full flex-col">
         <ThemeWatch />
         <ConfirmHost />
+        <ShareHost />
         <TitleBar
           canReset={!empty}
           theme={settings?.theme ?? 'system'}
@@ -4110,6 +4241,7 @@ export default function App() {
               />
             ) : undefined
           }
+          approvals={inApp ? <ApprovalsTray groups={askGroups} open={trayOpen} onOpen={setTrayOpen} /> : undefined}
           setup={
             inApp && conns?.connections.length ? (
               <button
@@ -4198,6 +4330,7 @@ export default function App() {
                         : undefined
                     }
                     onScreenSettings={() => openScreenSettings(currentScreen.id)}
+                    onShare={sharing?.paired ? () => void shareScreen(currentScreen.id).catch((e: Error) => say(e.message)) : undefined}
                     onSettings={() => openSettings()}
                     settingsKeys={keysFor('settings')}
                   />

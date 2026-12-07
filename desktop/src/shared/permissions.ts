@@ -26,6 +26,8 @@ export type PermissionAsk = {
    * segment). With job, it can be just for that job. Never offered for deletes.
    */
   grant?: GrantOffer
+  /** Set when a job's worker is asking: it waits in the approvals tray, not in a conversation. screen: the one it was started from. */
+  job?: { id: string; title: string; screen: string | null }
   at: number
 }
 
@@ -66,8 +68,9 @@ export function questionsOf(input: unknown): Question[] {
 /**
  * allow: this once. always: this kind of thing, in this folder. all: anything, in this folder.
  * grant: this kind of change through a connection, until revoked; grant-job: the same, for this job only.
+ * grant-job-all: every change (not deletes) this job makes through any connection, until it ends.
  */
-export type PermissionChoice = 'allow' | 'always' | 'all' | 'deny' | 'grant' | 'grant-job'
+export type PermissionChoice = 'allow' | 'always' | 'all' | 'deny' | 'grant' | 'grant-job' | 'grant-job-all'
 
 /** Something the person always allows in a folder. tool "*" is everything. */
 export type PermissionRule = { folder: string; tool: string; prefix?: string; domain?: string }

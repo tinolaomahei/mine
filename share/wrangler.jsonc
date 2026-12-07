@@ -1,0 +1,25 @@
+// mine share: see README.md and ../spec/mine-share.md
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mine-share",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  // the viewer's scripts are written in TypeScript and sent to browsers as text,
+  // so the bundler mustn't add helpers they can't see
+  "keep_names": false,
+  // mine's fonts, so the share's pages and shared widgets look like mine. Served before the Worker runs.
+  "assets": { "directory": "./public" },
+  "vars": {
+    // What mine calls this share.
+    "SHARE_NAME": "mine share",
+    // A second domain for widgets, like "view.example.com". Empty: widgets run on this address, sandboxed.
+    "VIEW_HOST": ""
+  },
+  // Made for you on deploy (no database_id needed). The share makes its tables itself;
+  // migrations/ holds the same tables for `wrangler d1 migrations apply`.
+  "d1_databases": [{ "binding": "DB", "database_name": "mine-share", "migrations_dir": "migrations" }],
+  // Made for you on deploy too. Every file of every shared screen, under its SHA-256.
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "mine-share" }]
+  // SHARE_KEY is a secret, not a var: see .dev.vars.example and README.md.
+}

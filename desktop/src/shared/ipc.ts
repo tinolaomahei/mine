@@ -6,6 +6,7 @@ import type { Theme } from './theme'
 import type { ThemeInfo } from './themes'
 import type { ConnectionsState, GrantsState } from './connections'
 import type { VaultState } from './vault'
+import type { SharedScreen, SharePlan, SharePushed, ShareState } from './share'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileFound, FileListing, FilePreview, FileSaved } from './commands'
 import type { DiskEntry, MenuNode, Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
@@ -428,6 +429,20 @@ export interface MineApi {
     cancel(): Promise<Answer>
     forget(): Promise<Answer>
     onChange(cb: (s: VaultState) => void): Unsubscribe
+  }
+  share: {
+    state(): Promise<ShareState>
+    refresh(): Promise<Answer<SharedScreen[]>>
+    pair(url: string): Promise<Answer>
+    cancel(): Promise<Answer>
+    forget(): Promise<Answer>
+    prepare(screen: string): Promise<Answer<SharePlan>>
+    push(plan: string): Promise<Answer<SharePushed>>
+    drop(plan: string): Promise<void>
+    stop(screen: string): Promise<Answer>
+    relink(screen: string): Promise<Answer<string>>
+    copy(screen: string): Promise<Answer<string>>
+    onChange(cb: (s: ShareState) => void): Unsubscribe
   }
   theme: {
     get(): Promise<ThemeState>

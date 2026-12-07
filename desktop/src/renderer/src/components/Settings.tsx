@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefOb
 import { ArrowLeft, Archive, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
 import { VAULT_DEPLOY_URL } from '@shared/vault'
 import { useVault } from '@/lib/useVault'
-import type { Connection, ConnectionsState, GrantsState } from '@shared/connections'
+import { SHARE_DEPLOY_URL, type SharedScreen } from '@shared/share'
+import { useShare } from '@/lib/useShare'
+import { grantLabel, type Connection, type ConnectionsState, type GrantsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
 import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { computerOf, type ComputerInfo, type ComputersState } from '@shared/computers'
@@ -27,6 +29,7 @@ export const SETTINGS_SECTIONS = {
   appearance: 'Appearance',
   connections: 'Connections',
   secrets: 'Secrets',
+  sharing: 'Sharing',
   usage: 'Usage events',
   permissions: 'Permissions',
   approvals: 'Standing approvals',
@@ -1024,6 +1027,141 @@ function SecretsSection() {
   )
 }
 
+// --- sharing ---------------------------------------------------------------------------------
+
+function SharedRow({ s }: { s: SharedScreen }) {
+  const [busy, setBusy] = useState(false)
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true)
+    await fn()
+    setBusy(false)
+  }
+  return (
+    <Row label={s.name} detail={<span className="font-mono text-[11px]">{s.url.replace(/^https:\/\//, '')}</span>}>
+      <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.copy(s.screen))} className={quiet}>
+        Copy link
+      </button>
+      <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.relink(s.screen))} className={quiet}>
+        New link
+      </button>
+      <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.stop(s.screen))} className={quiet}>
+        Stop sharing
+      </button>
+    </Row>
+  )
+}
+
+function SharePaired({ name, url, host, screens }: { name: string; url: string; host: string; screens: SharedScreen[] }) {
+  const [sure, setSure] = useState(false)
+  const on = screens.filter((s) => s.on)
+  return (
+    <>
+      <Row label={`Sharing through ${name}`} detail={<span className="font-mono text-[11px]">{host}</span>}>
+        <a href={url} target="_blank" rel="noreferrer" className={quiet}>
+          Open <ExternalLink className="size-3" />
+        </a>
+        {sure ? (
+          <>
+            <button type="button" onClick={() => setSure(false)} className={quiet}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSure(false)
+                void window.mine.share.forget()
+              }}
+              className={solid}
+            >
+              Forget it
+            </button>
+          </>
+        ) : (
+          <button type="button" onClick={() => setSure(true)} className={quiet}>
+            Forget it
+          </button>
+        )}
+      </Row>
+      {on.length ? on.map((s) => <SharedRow key={s.share} s={s} />) : <p className="text-[0.8125rem] text-muted-foreground">No screens are shared. Say “share this screen” on one.</p>}
+    </>
+  )
+}
+
+function SharePairForm() {
+  const [address, setAddress] = useState('')
+  const [busy, setBusy] = useState(false)
+  const pair = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!address.trim()) return
+    setBusy(true)
+    const r = await window.mine.share.pair(address)
+    setBusy(false)
+    if (r.ok) setAddress('')
+  }
+  return (
+    <>
+      <Row label="No share yet" detail="A share is a small service of yours that shows a copy of a screen at a link.">
+        <a href={SHARE_DEPLOY_URL} target="_blank" rel="noreferrer" className={solid}>
+          Set up a share <ExternalLink className="size-3" />
+        </a>
+      </Row>
+      <form onSubmit={pair} className="flex flex-col gap-1.5 rounded-xl border border-rule bg-surface px-4 py-3">
+        <label htmlFor="share-address" className="text-[0.9375rem] font-semibold">
+          Already have one?
+        </label>
+        <p className="text-[0.8125rem] leading-snug text-muted-foreground">Its address, then approve this computer in your browser.</p>
+        <div className="mt-1 flex gap-2">
+          <input
+            id="share-address"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="share.example.workers.dev"
+            className="h-9 min-w-0 flex-1 rounded-[calc(var(--radius)*0.6)] border border-rule bg-paper px-3 font-mono text-[12.5px] outline-none placeholder:text-neutral focus-visible:border-bloom-deep"
+          />
+          <button type="submit" disabled={!address.trim() || busy} className={solid}>
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : 'Pair'}
+          </button>
+        </div>
+      </form>
+    </>
+  )
+}
+
+function SharingSection() {
+  const share = useShare()
+  return (
+    <Section
+      id="sharing"
+      title="Sharing"
+      about="Show someone a screen without them installing anything. A share of your own keeps a frozen copy of the screen, its widgets and the data they show, at a link only you hand out."
+    >
+      {share?.paired ? (
+        <SharePaired {...share.paired} screens={share.screens} />
+      ) : share?.pairing ? (
+        <Row
+          label={`Waiting for you in ${share.pairing.name}`}
+          detail={
+            <>
+              Check your browser shows <span className="font-mono text-[12px] font-semibold text-ink">{share.pairing.code}</span>, then approve this computer.
+            </>
+          }
+        >
+          <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+          <button type="button" onClick={() => void window.mine.share.cancel()} className={quiet}>
+            Cancel
+          </button>
+        </Row>
+      ) : (
+        <SharePairForm />
+      )}
+      {share?.error && <p className="text-[0.8125rem] text-signal">{share.error}</p>}
+    </Section>
+  )
+}
+
 // --- permissions ---------------------------------------------------------------------------
 
 function byFolder(rules: PermissionRule[]) {
@@ -1118,7 +1256,7 @@ function ApprovalsSection() {
       {grants.map((g) => (
         <Row
           key={g.id}
-          label={`${g.name}: ${g.method} ${g.pattern}`}
+          label={grantLabel(g)}
           detail={
             <>
               {g.job ? `For the job “${g.jobTitle ?? g.job}”${g.live ? '' : ', which has ended'}` : 'Until you revoke it'}
@@ -1450,6 +1588,7 @@ export function SettingsPage(p: SettingsPageProps) {
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
             <SecretsSection />
+            <SharingSection />
             <UsageSection state={p.usage} connections={p.connections} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />
             <ApprovalsSection />

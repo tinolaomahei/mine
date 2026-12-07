@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { app, ipcMain, Notification, type BrowserWindow } from 'electron'
 import type { AgentEvent } from '@shared/ipc'
 import { isRemote } from '@shared/computers'
@@ -291,12 +291,45 @@ function held(except?: string) {
   return out
 }
 
+const repos = new Map<string, string>()
+/**
+ * The repo a folder is in (the nearest folder above it with a .git), or the
+ * folder itself when it isn't in one. Two jobs in the same repo would trip over
+ * each other's branches and working tree, so a repo runs one job at a time.
+ */
+function repoOf(folder: string) {
+  const known = repos.get(folder)
+  if (known) return known
+  let at = resolve(folder)
+  let found = at
+  for (;;) {
+    if (existsSync(join(at, '.git'))) {
+      found = at
+      break
+    }
+    const up = dirname(at)
+    if (up === at) break
+    at = up
+  }
+  const id = process.platform === 'win32' ? found.toLowerCase() : found
+  repos.set(folder, id)
+  return id
+}
+
 /** Start what can start, and keep running jobs going. */
 function tick() {
   if (quitting || !deps) return
   const s = jobSettings()
   const queued = [...jobs.values()].filter((j) => j.state === 'queued').sort((a, b) => a.createdAt - b.createdAt)
   for (const j of queued) {
+    // one job per repo at a time; jobs in different repos run side by side
+    const repo = repoOf(j.folder)
+    const same = [...jobs.values()].find((x) => x.id !== j.id && (x.state === 'running' || cleaning.has(x.id)) && repoOf(x.folder) === repo)
+    if (same) {
+      const r = `waiting for “${same.title}”, which is working in the same repo`
+      if (j.reason !== r) (j.reason = r), save(j)
+      continue
+    }
     const heavy = [...jobs.values()].filter((x) => x.state === 'running' && x.heavy).length
     if (j.heavy && heavy >= s.concurrency) {
       const r = `waiting for a free slot (${s.concurrency} heavy ${s.concurrency === 1 ? 'job' : 'jobs'} at once)`
@@ -677,9 +710,9 @@ export const isWorker = (runId: unknown) => workers.has(String(runId ?? ''))
 export const workerJob = (runId: unknown) => workers.get(String(runId ?? ''))?.job
 
 /** A job that hasn't ended yet, for standing approvals that last as long as it does. */
-export function jobAlive(id: string): { id: string; title: string } | undefined {
+export function jobAlive(id: string): { id: string; title: string; screen: string | null } | undefined {
   const j = jobs.get(id)
-  return j && !FINISHED.includes(j.state) ? { id: j.id, title: j.title } : undefined
+  return j && !FINISHED.includes(j.state) ? { id: j.id, title: j.title, screen: j.screen ?? null } : undefined
 }
 
 export function checkpoint(runId: unknown, req: Record<string, unknown>) {

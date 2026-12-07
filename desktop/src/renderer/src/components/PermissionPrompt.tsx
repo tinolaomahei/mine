@@ -293,6 +293,7 @@ function Permission({ ask, compact }: { ask: PermissionAsk; compact?: boolean })
       <p className="flex items-center gap-2 font-mono text-[10.5px] text-neutral uppercase">
         <ShieldQuestion className="size-3.5 text-bloom-deep" aria-hidden="true" />
         Needs your OK
+        {ask.job && <span className="ml-auto min-w-0 truncate normal-case">job · {ask.job.title}</span>}
       </p>
       <p className="mt-1.5 text-[0.9375rem] leading-snug">
         <span className="font-semibold">{ask.agent}</span> wants to {d.verb}
@@ -348,7 +349,18 @@ function Permission({ ask, compact }: { ask: PermissionAsk; compact?: boolean })
             title={`While the job “${ask.grant.jobTitle ?? ask.grant.job}” runs, its ${ask.grant.method} calls to paths like ${ask.grant.pattern} go through without asking. Each one is logged in Settings.`}
             className="h-8 max-w-full truncate rounded-full border border-rule px-3.5 text-[0.8125rem] font-semibold transition-colors hover:bg-paper-2 disabled:opacity-60"
           >
-            Allow for this job
+            Allow this kind for this job
+          </button>
+        )}
+        {ask.grant?.job && (
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => answer('grant-job-all')}
+            title={`While the job “${ask.grant.jobTitle ?? ask.grant.job}” runs, every change it makes in your connected accounts goes through without asking, on any connection. Deletes still ask. Each one is logged in Settings, under Standing approvals, and it ends when the job does.`}
+            className="h-8 max-w-full truncate rounded-full border border-rule px-3.5 text-[0.8125rem] font-semibold transition-colors hover:border-bloom-deep/50 hover:bg-bloom-wash disabled:opacity-60"
+          >
+            Allow all changes for this job
           </button>
         )}
         {!ask.outside && (

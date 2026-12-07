@@ -101,7 +101,7 @@ export type JobView = Job & {
 export type JobAction = 'pause' | 'resume' | 'cancel' | 'retry' | 'skip'
 
 export type JobSettings = {
-  /** Heavy jobs that may run at once. */
+  /** Heavy jobs that may run at once, across all repos. Within one repo it's always one at a time. */
   concurrency: number
   /** Minutes without a heartbeat before the watchdog looks at a worker. */
   watchdogMinutes: number
@@ -109,7 +109,7 @@ export type JobSettings = {
   onStart: 'resume' | 'ask'
 }
 
-export const JOB_DEFAULTS: JobSettings = { concurrency: 1, watchdogMinutes: 10, onStart: 'resume' }
+export const JOB_DEFAULTS: JobSettings = { concurrency: 4, watchdogMinutes: 10, onStart: 'resume' }
 
 /** Crashes this close together stall a job, rather than restarting it again. */
 export const CRASH_LIMIT = 3

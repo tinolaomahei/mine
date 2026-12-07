@@ -16,7 +16,9 @@ import { approve, forget, hashOf, isApproved } from '../approvals'
 // - Each grant is signed like any approval (approvals.ts), so one written into
 //   the file by anything else covers nothing.
 // - Deletes are never covered, and a grant covers only its connection, its
-//   verb and paths that fit its pattern segment for segment.
+//   verb and paths that fit its pattern segment for segment. The one wider
+//   kind is job-wide (everything): every POST, PUT and PATCH one job's workers
+//   make, through any connection, and it ends with the job.
 // - Revoking is always safe, so a command may do it.
 
 type JobHooks = { alive(job: string): { title: string } | undefined }
@@ -49,7 +51,9 @@ function save() {
   if (w && !w.isDestroyed()) w.webContents.send('grants:changed', grantsState())
 }
 
-const hashFor = (g: Pick<Grant, 'connection' | 'method' | 'pattern' | 'job'>) => hashOf(JSON.stringify([g.connection, g.method, g.pattern, g.job ?? null]))
+// a job-wide one signs its kind too, so no narrow grant can be edited into one
+const hashFor = (g: Pick<Grant, 'connection' | 'method' | 'pattern' | 'job' | 'everything'>) =>
+  hashOf(JSON.stringify([g.connection, g.method, g.pattern, g.job ?? null, ...(g.everything ? ['everything'] : [])]))
 const signed = (g: Grant) => isApproved('grant', g.id, hashFor(g))
 /** In force: signed, and its job (if it has one) still going. */
 const live = (g: Grant) => signed(g) && (!g.job || !!jobs.alive(g.job))
@@ -93,6 +97,35 @@ export function addGrant(g: { connection: string; name: string; method: GrantVer
   return grant
 }
 
+/**
+ * Only from the person's click on an ask card ("Allow all changes for this
+ * job"): every POST, PUT and PATCH the job's workers make, through any
+ * connection, until the job ends. Never deletes.
+ */
+export function addJobWideGrant(job: string): Grant {
+  const title = jobs.alive(job)?.title
+  if (!title) throw new Error('That job has ended.')
+  const s = load()
+  const had = s.grants.find((x) => x.everything && x.job === job && signed(x))
+  if (had) return had
+  const grant: Grant = {
+    id: `g${randomBytes(5).toString('hex')}`,
+    connection: '*',
+    name: 'Every connection',
+    method: '*',
+    pattern: '*',
+    everything: true,
+    job,
+    jobTitle: title,
+    createdAt: Date.now(),
+    uses: 0,
+  }
+  approve('grant', grant.id, hashFor(grant))
+  s.grants.push(grant)
+  save()
+  return grant
+}
+
 /** Revoke one, or all of them (no id). Always safe. */
 export function revokeGrant(id?: string): number {
   const s = load()
@@ -111,7 +144,11 @@ export function revokeFor(connection: string) {
 /** The live grant that covers this call, if one does. job: the job of the run making it, if it's a job's worker. */
 export function grantFor(connection: string, method: string, path: string, job?: string): Grant | null {
   if (!(GRANT_VERBS as readonly string[]).includes(method)) return null
-  return load().grants.find((g) => g.connection === connection && g.method === method && (!g.job || g.job === job) && pathMatches(g.pattern, path) && live(g)) ?? null
+  const fits = (g: Grant) =>
+    g.everything
+      ? !!job && g.job === job && g.connection === '*' && g.method === '*' && grantablePath(path)
+      : g.connection === connection && g.method === method && (!g.job || g.job === job) && pathMatches(g.pattern, path)
+  return load().grants.find((g) => fits(g) && live(g)) ?? null
 }
 
 /** Log a call a grant let through. */

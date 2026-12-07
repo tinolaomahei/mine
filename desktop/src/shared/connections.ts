@@ -130,9 +130,15 @@ export type Grant = {
   connection: string
   /** The connection's name when it was granted, for the list. */
   name: string
-  method: GrantVerb
-  /** A path where * stands for exactly one segment, like /rest/api/3/issue/{*}/attachments without the braces. */
+  /** '*' only on a job-wide one (everything). */
+  method: GrantVerb | '*'
+  /** A path where * stands for exactly one segment, like /rest/api/3/issue/{*}/attachments without the braces. '*' on a job-wide one. */
   pattern: string
+  /**
+   * Job-wide: every POST, PUT and PATCH the job's workers make through any
+   * connection, while the job runs. Never a delete. Always has a job.
+   */
+  everything?: true
   /** Only for this job, while it runs; otherwise until revoked. */
   job?: string
   jobTitle?: string
@@ -140,6 +146,10 @@ export type Grant = {
   uses: number
   lastUsed?: number
 }
+
+// "Jira: POST /issue/*/attachments", or "Every change in your connected accounts, except deletes"
+export const grantLabel = (g: { name: string; method: string; pattern: string; everything?: true }) =>
+  g.everything ? 'Every change in your connected accounts, except deletes' : `${g.name}: ${g.method} ${g.pattern}`
 
 /** One call a standing approval let through. */
 export type GrantUse = { at: number; grant: string; connection: string; method: string; path: string; files: string[]; job?: string; jobTitle?: string }

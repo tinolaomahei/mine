@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronUp, CloudDownload, Plus, RotateCw, Settings, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, ChevronUp, CloudDownload, Plus, RotateCw, Settings, Share2, SlidersHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 // A glass dock along the bottom of a screen, with what you'd do to the screen
@@ -48,6 +48,7 @@ export function ScreenDock({
   onReload,
   onSync,
   onScreenSettings,
+  onShare,
   onSettings,
   settingsKeys,
 }: {
@@ -60,6 +61,7 @@ export function ScreenDock({
   /** Pull fresh data from the person's tools; absent when nothing syncs. */
   onSync?: () => Promise<unknown>
   onScreenSettings: () => void
+  onShare?: () => void
   onSettings: () => void
   settingsKeys?: string
 }) {
@@ -126,6 +128,11 @@ export function ScreenDock({
         <Action label="Screen settings" onClick={onScreenSettings}>
           <SlidersHorizontal className="size-[1.1875rem]" />
         </Action>
+        {onShare && (
+          <Action label="Share this screen" onClick={onShare}>
+            <Share2 className="size-[1.1875rem]" />
+          </Action>
+        )}
         <Action label="Settings" keys={settingsKeys} onClick={onSettings}>
           <Settings className="size-5" />
         </Action>

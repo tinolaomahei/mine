@@ -350,7 +350,7 @@ url must be on one of the connection's hosts. events: names from list_events, or
           items: obj({ title: str, key: { type: 'string', description: 'An outside key, like a ticket’s.' }, detail: { type: 'string', description: 'What’s particular to this item.' } }, ['title']),
         },
         itemsAtOnce: { type: 'number', description: 'How many items run at the same time. 1 (one at a time) unless the person says otherwise.' },
-        heavy: { type: 'boolean', description: 'Counts against mine’s limit on heavy jobs at once (default true). false for light work.' },
+        heavy: { type: 'boolean', description: 'Counts against mine’s limit on heavy jobs at once (default true). false for light work. Whatever this says, jobs in the same repo run one at a time.' },
         resources: { ...strs, description: 'What it holds while running, so no other job takes it at the same time: "docker:shop", "port:3000", "e2e-suite".' },
         cleanup: {
           type: 'array',
