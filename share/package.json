@@ -34,9 +34,6 @@
       },
       "SHARE_NAME": {
         "description": "What mine calls this share, like *Tino's shares*."
-      },
-      "VIEW_HOST": {
-        "description": "Optional. A second domain on this Worker, like `view.example.com`, to run shared widgets on instead of the share's own address. Leave it empty to use one address."
       }
     }
   }

@@ -12,10 +12,12 @@
   "assets": { "directory": "./public" },
   "vars": {
     // What mine calls this share.
-    "SHARE_NAME": "mine share",
-    // A second domain for widgets, like "view.example.com". Empty: widgets run on this address, sandboxed.
-    "VIEW_HOST": ""
+    "SHARE_NAME": "mine share"
+    // VIEW_HOST, a second domain for widgets like "view.example.com", is optional and set in the
+    // dashboard: Cloudflare's deploy form won't take an empty value. See "A second domain" in README.md.
   },
+  // Keep variables set in the dashboard (like VIEW_HOST) when the share is deployed again.
+  "keep_vars": true,
   // Made for you on deploy (no database_id needed). The share makes its tables itself;
   // migrations/ holds the same tables for `wrangler d1 migrations apply`.
   "d1_databases": [{ "binding": "DB", "database_name": "mine-share", "migrations_dir": "migrations" }],

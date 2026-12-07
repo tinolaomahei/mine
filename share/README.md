@@ -20,7 +20,6 @@ When it asks for values:
 
 - **`SHARE_NAME`**: what mine calls the share, like *Tino's shares*.
 - **`SHARE_KEY`**: leave it as it is. The share's first page makes you a key and shows you where to paste it.
-- **`VIEW_HOST`**: leave it empty. See [A second domain](#a-second-domain) if you'd like one.
 
 ## Make it yours
 
@@ -44,7 +43,7 @@ The full protocol is in [`spec/mine-share.md`](../spec/mine-share.md), so you ca
 
 Out of the box, the share runs everything on one address. Shared widgets are kept apart from its own pages by the browser's sandbox: each widget's page is served with `Content-Security-Policy: sandbox allow-scripts`, which gives it an origin of its own that can't read the share's pages or your cookies.
 
-If you add a second domain to the Worker (under **Settings → Domains & Routes**), set `VIEW_HOST` to it, like `view.example.com`. Widgets then run there, on a different host from your sign-in, and that host serves nothing but widgets.
+If you add a second domain to the Worker (under **Settings → Domains & Routes**), add a variable `VIEW_HOST` under **Settings → Variables and Secrets** with that domain, like `view.example.com`. Widgets then run there, on a different host from your sign-in, and that host serves nothing but widgets.
 
 ## Running it locally
 
