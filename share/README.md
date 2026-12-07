@@ -69,3 +69,4 @@ Then open http://localhost:8787. `npm test` runs the tests, and `npm run typeche
 | `src/ui.ts`, `src/pages.ts` | The owner's pages, in mine's own look |
 | `src/db.ts`, `migrations/` | The index's tables, made on first use |
 | `public/fonts/` | mine's fonts, under the SIL Open Font License |
+| `art/` | The banner above. `sh art/render.sh` redraws it into `assets/` |

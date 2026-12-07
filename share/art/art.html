@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The share's README artwork. render.sh turns each #name into a PNG in ../assets. -->
+<style>
+  @font-face { font-family: "Familjen Grotesk"; src: url(../public/fonts/familjen-grotesk.woff2) format("woff2"); font-weight: 400 700; }
+  @font-face { font-family: "Newsreader"; src: url(../public/fonts/newsreader.woff2) format("woff2"); font-weight: 200 800; }
+  @font-face { font-family: "Martian Mono"; src: url(../public/fonts/martian-mono.woff2) format("woff2"); font-weight: 100 800; }
+  :root {
+    --plum: oklch(19% 0.045 330);
+    --plum-2: oklch(23% 0.05 330);
+    --paper: oklch(96% 0.014 350);
+    --paper-muted: oklch(80% 0.04 345);
+    --paper-faint: oklch(66% 0.05 340);
+    --gum: oklch(81% 0.14 352);
+  }
+  * { margin: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  .art { display: none; position: absolute; inset: 0; overflow: hidden; border-radius: 28px; /* 2.2% of 1280, like .github/banner.png */ }
+  .bg { background: radial-gradient(120% 120% at 80% 50%, var(--plum-2), var(--plum) 60%); }
+  .word { font-family: "Familjen Grotesk"; font-weight: 700; color: var(--paper); letter-spacing: -0.045em; line-height: 0.8; }
+  .word i { font-style: normal; color: var(--gum); }
+  .lede { font-family: "Newsreader"; font-weight: 400; color: var(--paper); letter-spacing: -0.01em; line-height: 1.18; }
+  .mono { font-family: "Martian Mono"; font-weight: 400; color: var(--paper-muted); letter-spacing: 0.02em; }
+  .mono b { color: var(--gum); font-weight: 400; }
+</style>
+</head>
+<body>
+
+<!-- README banner: "share." beside the mark, a frozen screen inside mine's rings -->
+<section class="art bg" id="banner">
+  <svg id="rings" style="position:absolute;inset:0" width="1280" height="440" viewBox="0 0 1280 440"></svg>
+  <div style="position:absolute; left:84px; top:50%; transform:translateY(-50%);">
+    <div class="mono" style="font-size:15px; letter-spacing:.16em; text-transform:uppercase; color:var(--paper-faint); margin-bottom:26px;">mine<b style="margin:0 .6em">•</b>for your screens</div>
+    <div class="word" style="font-size:168px;">share<i>.</i></div>
+    <div class="lede" style="font-size:30px; margin-top:30px; max-width:640px;">A copy of one of your screens at a link anyone can open, and nobody can change.</div>
+    <div class="mono" style="font-size:13.5px; margin-top:26px;">read only <b>•</b> one click on cloudflare <b>•</b> turn a link off any time</div>
+  </div>
+</section>
+
+<script>
+  const which = location.hash.slice(1)
+  document.getElementById(which).style.display = 'block'
+  if (which === 'banner') {
+    // growth rings around a small screen of widgets, like the vault's keyhole
+    const W = 1280, H = 440, cx = W * 0.8, cy = H * 0.5, r0 = H * 0.13
+    let out = ''
+    for (let i = 1; i <= 16; i++) {
+      const r = r0 * 1.45 + i * H * 0.075
+      const o = Math.max(0.12, 0.85 - i * 0.05)
+      out += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="oklch(48% 0.09 335)" stroke-width="1.4" opacity="${o}"/>`
+    }
+    const g = 'oklch(81% 0.14 352)'
+    out += `<circle cx="${cx}" cy="${cy}" r="${r0}" fill="none" stroke="${g}" stroke-width="${H * 0.018}"/>`
+    // the screen: three widget tiles, one wide on top, two below
+    const s = r0 * 0.95, x0 = cx - s / 2, y0 = cy - s * 0.42, gap = s * 0.08, rad = s * 0.07
+    const half = (s - gap) / 2, top = s * 0.36, bot = s * 0.44
+    out += `<rect x="${x0}" y="${y0}" width="${s}" height="${top}" rx="${rad}" fill="${g}"/>`
+    out += `<rect x="${x0}" y="${y0 + top + gap}" width="${half}" height="${bot}" rx="${rad}" fill="${g}"/>`
+    out += `<rect x="${x0 + half + gap}" y="${y0 + top + gap}" width="${half}" height="${bot}" rx="${rad}" fill="${g}" opacity=".55"/>`
+    document.getElementById('rings').innerHTML = out
+  }
+</script>
+</body>
+</html>
