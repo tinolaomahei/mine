@@ -3,7 +3,7 @@ import { AlertDialog } from 'radix-ui'
 import { Check, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import type { PlaceholderWhy, SharePlan, SharePushed } from '@shared/share'
 
-type Step = { kind: 'check' } | { kind: 'sending' } | { kind: 'done'; pushed: SharePushed; copied: boolean } | { kind: 'failed'; error: string }
+type Step = { kind: 'check' } | { kind: 'sending' } | { kind: 'stopping' } | { kind: 'stopped' } | { kind: 'done'; pushed: SharePushed; copied: boolean } | { kind: 'failed'; error: string }
 
 let current: SharePlan | null = null
 const listeners = new Set<() => void>()
@@ -102,21 +102,33 @@ const quiet = `${btn} border border-rule hover:bg-paper-2`
 const solid = `${btn} bg-solid text-on-solid hover:bg-solid-hover`
 
 function intro(plan: SharePlan) {
+  if (plan.link) {
+    if (plan.stop.length) return 'This screen is shared at the link below. It can’t be updated until what’s below is out of it.'
+    return 'This screen is already shared at the link below. Anyone with it sees the screen as it was when you last shared it. Updating sends it as it is now, at the same link.'
+  }
   if (plan.stop.length) return 'This screen can’t be shared until what’s below is out of it.'
-  const again = plan.link ? ' It updates the link you already have.' : ''
-  return `Anyone with the link sees this screen as it is now, at ${plan.host}. It stays like this until you share it again.${again}`
+  return `Anyone with the link sees this screen as it is now, at ${plan.host}. It stays like this until you share it again.`
+}
+
+function LinkRow({ url, copied, onCopy }: { url: string; copied: boolean; onCopy: () => void }) {
+  return (
+    <div className="mt-3 flex items-center gap-2 rounded-xl border border-rule bg-paper px-3 py-2">
+      <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={url}>{url}</span>
+      <button type="button" onClick={onCopy} className={quiet}>
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} {copied ? 'Copied' : 'Copy'}
+      </button>
+      <a href={url} target="_blank" rel="noreferrer" className={quiet} aria-label="Open the link">
+        <ExternalLink className="size-3" />
+      </a>
+    </div>
+  )
 }
 
 function DoneBody({ step, onCopy }: { step: Extract<Step, { kind: 'done' }>; onCopy: () => void }) {
   const { pushed } = step
   return (
     <>
-      <div className="mt-3 flex items-center gap-2 rounded-xl border border-rule bg-paper px-3 py-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{pushed.url}</span>
-        <button type="button" onClick={onCopy} className={quiet}>
-          {step.copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} {step.copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
+      <LinkRow url={pushed.url} copied={step.copied} onCopy={onCopy} />
       <p className="mt-2 text-[0.8125rem] text-muted-foreground">
         {pushed.uploaded ? `${count(pushed.uploaded, 'file', 'files')} went up (${sizeOf(pushed.uploadedBytes)}); the share already had the rest.` : 'The share already had every file.'}
       </p>
@@ -124,23 +136,23 @@ function DoneBody({ step, onCopy }: { step: Extract<Step, { kind: 'done' }>; onC
   )
 }
 
-function Buttons({ plan, step, onShare }: { plan: SharePlan; step: Step; onShare: () => void }) {
-  if (step.kind === 'done')
-    return (
-      <>
-        <a href={step.pushed.url} target="_blank" rel="noreferrer" className={quiet}>
-          Open <ExternalLink className="size-3" />
-        </a>
-        <AlertDialog.Cancel className={solid}>Done</AlertDialog.Cancel>
-      </>
-    )
+function Buttons({ plan, step, onShare, onStop }: { plan: SharePlan; step: Step; onShare: () => void; onStop: () => void }) {
+  if (step.kind === 'done' || step.kind === 'stopped') return <AlertDialog.Cancel className={solid}>Done</AlertDialog.Cancel>
+  const sending = step.kind === 'sending'
+  const stopping = step.kind === 'stopping'
   return (
     <>
-      <AlertDialog.Cancel className={quiet}>{plan.stop.length ? 'Close' : 'Keep it private'}</AlertDialog.Cancel>
+      {plan.link && (
+        <button type="button" onClick={onStop} disabled={sending || stopping} className={`${quiet} mr-auto text-signal hover:border-signal/50`}>
+          {stopping ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {stopping ? 'Stopping' : 'Stop sharing'}
+        </button>
+      )}
+      <AlertDialog.Cancel className={quiet} disabled={stopping}>{plan.stop.length || plan.link ? 'Close' : 'Keep it private'}</AlertDialog.Cancel>
       {!plan.stop.length && (
-        <button type="button" onClick={onShare} disabled={step.kind === 'sending'} className={solid}>
-          {step.kind === 'sending' ? <Loader2 className="size-3.5 animate-spin" /> : null}
-          {step.kind === 'sending' ? 'Sharing' : `Share · ${sizeOf(plan.bytes)}`}
+        <button type="button" onClick={onShare} disabled={sending || stopping} className={solid}>
+          {sending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {sending ? (plan.link ? 'Updating' : 'Sharing') : `${plan.link ? 'Update' : 'Share'} · ${sizeOf(plan.bytes)}`}
         </button>
       )}
     </>
@@ -149,6 +161,7 @@ function Buttons({ plan, step, onShare }: { plan: SharePlan; step: Step; onShare
 
 function Card({ plan }: { plan: SharePlan }) {
   const [step, setStep] = useState<Step>({ kind: 'check' })
+  const [linkCopied, setLinkCopied] = useState(false)
   const share = async () => {
     setStep({ kind: 'sending' })
     const r = await window.mine.share.push(plan.id)
@@ -156,25 +169,44 @@ function Card({ plan }: { plan: SharePlan }) {
     const copied = await window.mine.share.copy(plan.screen)
     setStep({ kind: 'done', pushed: r.value, copied: copied.ok })
   }
+  const stop = async () => {
+    setStep({ kind: 'stopping' })
+    const r = await window.mine.share.stop(plan.screen)
+    setStep(r.ok ? { kind: 'stopped' } : { kind: 'failed', error: r.error })
+  }
   const copy = async () => {
     const r = await window.mine.share.copy(plan.screen)
     if (step.kind === 'done') setStep({ ...step, copied: r.ok })
+    else setLinkCopied(r.ok)
   }
   return (
-    <AlertDialog.Root open onOpenChange={(open) => !open && step.kind !== 'sending' && closePlan()}>
+    <AlertDialog.Root open onOpenChange={(open) => !open && step.kind !== 'sending' && step.kind !== 'stopping' && closePlan()}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-[90] bg-ink/25 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0" />
         <AlertDialog.Content className="fixed top-1/2 left-1/2 z-[91] flex max-h-[min(40rem,calc(100vh-4rem))] w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-rule bg-surface p-5 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.35)] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95">
           <AlertDialog.Title className="font-display text-[1.25rem] leading-tight font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]">
-            {step.kind === 'done' ? `${plan.name} is shared` : `Share ${plan.name}?`}
+            {step.kind === 'stopped'
+              ? `${plan.name} isn’t shared any more`
+              : step.kind === 'done'
+                ? `${plan.name} is ${plan.link ? 'updated' : 'shared'}`
+                : plan.link
+                  ? `${plan.name} is shared`
+                  : `Share ${plan.name}?`}
           </AlertDialog.Title>
           <AlertDialog.Description asChild>
-            <div className="mt-2 font-serif text-[1rem] leading-snug text-muted-foreground">{step.kind === 'done' ? 'The link is copied. Anyone who has it sees the screen.' : intro(plan)}</div>
+            <div className="mt-2 font-serif text-[1rem] leading-snug text-muted-foreground">
+              {step.kind === 'stopped'
+                ? 'The link has stopped working. Sharing the screen again makes a new one.'
+                : step.kind === 'done'
+                  ? 'The link is copied. Anyone who has it sees the screen.'
+                  : intro(plan)}
+            </div>
           </AlertDialog.Description>
-          {step.kind === 'done' ? <DoneBody step={step} onCopy={() => void copy()} /> : <WhatGoesUp plan={plan} />}
+          {step.kind !== 'done' && step.kind !== 'stopped' && plan.link && <LinkRow url={plan.link} copied={linkCopied} onCopy={() => void copy()} />}
+          {step.kind === 'done' ? <DoneBody step={step} onCopy={() => void copy()} /> : step.kind === 'stopped' ? null : <WhatGoesUp plan={plan} />}
           {step.kind === 'failed' && <p className="mt-3 text-[0.8125rem] text-signal">{step.error}</p>}
           <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <Buttons plan={plan} step={step} onShare={() => void share()} />
+            <Buttons plan={plan} step={step} onShare={() => void share()} onStop={() => void stop()} />
           </div>
         </AlertDialog.Content>
       </AlertDialog.Portal>
