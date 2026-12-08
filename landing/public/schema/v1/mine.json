@@ -201,7 +201,8 @@
       "properties": {
         "items": { "type": "string", "description": "Dotted path to the list." },
         "id": { "type": "string", "description": "Dotted path to each item's id." },
-        "fields": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each document field: a path, a {{template}} or a fixed =value." }
+        "fields": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each document field: a path, a {{template}} or a fixed =value." },
+        "files": { "type": "array", "maxItems": 10, "items": { "type": "string", "pattern": "^[A-Za-z_][\\w-]{0,47}$" }, "description": "Document fields holding a public https address of a picture, video or sound, which the app downloads and keeps with the collection." }
       }
     },
     "source": {

@@ -3,6 +3,7 @@ import { ArrowUp, Mic, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { WaySwitch } from './WaySwitch'
+import { pastePicture } from './ChatDock'
 
 export const TypeWay = forwardRef<
   HTMLTextAreaElement,
@@ -18,8 +19,10 @@ export const TypeWay = forwardRef<
     slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
     /** How full the agent's context is. */
     meter?: ReactNode
+    /** Pictures going with the message, and one offered from the clipboard (PictureTray). */
+    pictures?: { tray: ReactNode; any: boolean; onPaste: () => void }
   }
->(function TypeWay({ draft, setDraft, running, harness, onSend, onStop, onSwitch, slash, meter }, ref) {
+>(function TypeWay({ draft, setDraft, running, harness, onSend, onStop, onSwitch, slash, meter, pictures }, ref) {
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash?.onKeyDown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -28,7 +31,7 @@ export const TypeWay = forwardRef<
       onSend()
     }
   }
-  const empty = draft.trim().length === 0
+  const empty = draft.trim().length === 0 && !pictures?.any
 
   return (
     <div className="relative flex min-h-full items-center px-20">
@@ -38,6 +41,7 @@ export const TypeWay = forwardRef<
 
       <div className="composer relative mx-auto w-full max-w-[40rem]">
         {slash?.menu}
+        {pictures?.tray}
         <label htmlFor="prompt" className="sr-only">
           Tell mine what you want
         </label>
@@ -47,6 +51,7 @@ export const TypeWay = forwardRef<
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
+          onPaste={(e) => pastePicture(e, pictures?.onPaste)}
           placeholder={running ? 'Type what’s next. It goes when this finishes.' : 'Tell mine what you want'}
           rows={1}
           className="max-h-56 min-h-[3.75rem] resize-none border-0 bg-transparent px-5 pt-4 pb-1 font-serif text-[1.125rem] leading-[1.5] shadow-none placeholder:text-neutral focus-visible:ring-0 md:text-[1.125rem] dark:bg-transparent"

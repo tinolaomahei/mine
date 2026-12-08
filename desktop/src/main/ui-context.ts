@@ -62,10 +62,24 @@ function feeding(collection: string, screen: string | null) {
 const sourceLine = (f: ReturnType<typeof feeding>[number]) =>
   `${f.connection} "${f.title}" (source ${f.id}, every ${f.every} min${f.count != null ? `, ${f.count} items` : ''}${f.lastRun ? `, last synced ${f.lastRun}` : ', not synced yet'}${f.approved ? '' : ', waiting for approval'}${f.lastError ? `, last error: ${f.lastError}` : ''})`
 
-/** The screen in view (or a run's), what's on it, and what's selected. */
-export function uiContext(screenId: string | null) {
+/**
+ * When the person is looking at another screen than the conversation's own, say so: the agent sees
+ * that screen, but its connections are still the conversation's.
+ */
+function elsewhere(screen: Screen, conversation: string | null) {
+  if (!conversation || conversation === screen.id) return null
+  const own = screenOf(conversation)
+  return own
+    ? `This conversation belongs to the screen "${own.name}" (${own.id}), so your connections and sources are that screen's. The person is looking at "${screen.name}" now.`
+    : null
+}
+
+/** The screen in view (or a run's), what's on it, and what's selected; and the conversation's own screen when that's another. */
+export function uiContext(screenId: string | null, conversation: string | null = null) {
   const screen = screenOf(screenId)
   if (!screen) return { screen: null, note: 'No screen is in view; the person is in the conversation.' }
+  const away = elsewhere(screen, conversation)
+  const own = away ? screenOf(conversation) : undefined
   const pick = selected.get(screen.id)
   const item = screen.items.find((i) => i.id === pick)
   const describe = (it: Screen['items'][number]) => {
@@ -85,12 +99,13 @@ export function uiContext(screenId: string | null) {
   }
   return {
     screen: { id: screen.id, name: screen.name, ...(screen.folder ? { folder: screen.folder } : {}) },
+    ...(own ? { conversationScreen: { id: own.id, name: own.name }, note: away } : {}),
     widgets: screen.items.map(describe),
     selected: item
       ? {
           ...describe(item),
           dir: infoOf(item.widget)?.dir,
-          collections: Object.fromEntries((infoOf(item.widget)?.data ?? []).map((c) => [c, feeding(c, screen.id)])),
+          collections: Object.fromEntries((infoOf(item.widget)?.data ?? []).map((c) => [c, feeding(c, own?.id ?? screen.id)])),
         }
       : null,
   }
@@ -100,10 +115,11 @@ export function uiContext(screenId: string | null) {
  * For the start of every run: where the person is, and the widget they selected.
  * dataDir: for an agent without mine's tools (Pi), where it reads collections as files instead.
  */
-export function uiBrief(screenId: string | null, dataDir?: string): string {
+export function uiBrief(screenId: string | null, dataDir?: string, conversation: string | null = null): string {
   const screen = screenOf(screenId)
   if (!screen) return ''
-  const lines = [`What the person sees in mine: the screen "${screen.name}".`]
+  const away = elsewhere(screen, conversation)
+  const lines = [`What the person sees in mine: the screen "${screen.name}".${away ? ` ${away}` : ''}`]
   const paras: string[] = []
   if (screen.items.length) {
     lines.push(
@@ -118,7 +134,7 @@ export function uiBrief(screenId: string | null, dataDir?: string): string {
   const w = item && infoOf(item.widget)
   if (item && w) {
     const fed = w.data.map((c) => {
-      const f = feeding(c, screen.id)
+      const f = feeding(c, conversation ?? screen.id)
       const std = c in STANDARD_COLLECTIONS ? ' (a standard collection)' : ''
       return `"${c}"${std}${f.length ? `, filled by ${f.map(sourceLine).join('; ')}` : ', which nothing syncs into: the widget and agents write it'}`
     })

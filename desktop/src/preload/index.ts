@@ -192,6 +192,7 @@ const api: MineApi = {
     stop: (screen) => ipcRenderer.invoke('share:stop', screen),
     relink: (screen) => ipcRenderer.invoke('share:relink', screen),
     copy: (screen) => ipcRenderer.invoke('share:copy', screen),
+    auto: (screen, every) => ipcRenderer.invoke('share:auto', screen, every),
     onChange: (cb) => listen<ShareState>('share:changed', cb),
   },
   theme: {
@@ -244,6 +245,8 @@ const api: MineApi = {
   },
   context: {
     screenshot: () => ipcRenderer.invoke('context:screenshot'),
+    onClipboardImage: (cb) => listen('clipboard:image', cb),
+    takeClipboardImage: () => ipcRenderer.invoke('clipboard:takeImage'),
   },
   camera: {
     save: (png, collection) => ipcRenderer.invoke('camera:save', png, collection),

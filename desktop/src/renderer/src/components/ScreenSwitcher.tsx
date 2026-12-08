@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, FolderPlus, PencilLine, Plus, Settings, SlidersHorizontal, Store, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, CopyPlus, FolderPlus, PencilLine, Plus, Settings, SlidersHorizontal, Store, X } from 'lucide-react'
 import { canDrop, findNode, pathTo, type Drop } from '@shared/menu'
 import type { MenuGroup, MenuNode, Screen } from '@shared/widgets'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -7,8 +7,9 @@ import { ICON_NAMES, iconFor, MENU_ICONS } from '@/lib/menuIcons'
 import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
-// The way to every screen, from the title bar: open one, make one, change its
-// settings or delete it, or go to the widget marketplace. Screens sit in the
+// The way to every screen, from the title bar: open one, make one, duplicate
+// one, change its settings, or go to the widget marketplace. Deleting is in a
+// screen's settings, so it's never one stray click away. Screens sit in the
 // person's own order, in groups they name. Drag a row to move it: between two
 // rows to reorder, onto a group to put it in, onto a screen to make a group of
 // the two. Groups go inside groups the same way. Alt+Up and Alt+Down move the
@@ -34,7 +35,7 @@ export function ScreenSwitcher({
   onOpen,
   onCreate,
   onScreenSettings,
-  onDelete,
+  onDuplicate,
   onMarket,
   onSettings,
   onMove,
@@ -53,7 +54,8 @@ export function ScreenSwitcher({
   onOpen: (id: string) => void
   onCreate: () => void
   onScreenSettings: (id: string) => void
-  onDelete: (id: string) => void
+  /** Copy a screen beside itself and open the copy. Deleting lives in the screen's settings, out of easy reach. */
+  onDuplicate: (id: string) => void
   onMarket: () => void
   onSettings: () => void
   /** Move a row. Returns the id of the group it made, when it was dropped on a screen. */
@@ -230,8 +232,8 @@ export function ScreenSwitcher({
                   <button type="button" onClick={() => go(() => onScreenSettings(s.id))} aria-label={`Settings for ${s.name}`} className={iconBtn}>
                     <SlidersHorizontal className="size-3.5" />
                   </button>
-                  <button type="button" onClick={() => go(() => onDelete(s.id))} aria-label={`Delete ${s.name}`} className={iconBtn}>
-                    <X className="size-3.5" strokeWidth={2.25} />
+                  <button type="button" onClick={() => go(() => onDuplicate(s.id))} aria-label={`Duplicate ${s.name}`} title="Duplicate" className={iconBtn}>
+                    <CopyPlus className="size-3.5" />
                   </button>
                 </span>
               )}

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Maximize2, Mic, PanelRightClose, Square, X } from 'lucide-react'
 import type { Turn } from '@/lib/useConversation'
 import type { MicLook } from '@/lib/useSpeech'
@@ -55,6 +55,14 @@ function peekOf(turns: Turn[], harness: string): { key: string; text: string; wh
   return null
 }
 
+/** A picture pasted into the message box goes with the message, rather than nowhere. */
+export function pastePicture(e: ClipboardEvent<HTMLTextAreaElement>, onPicture?: () => void) {
+  if (!onPicture || e.clipboardData.getData('text/plain')) return
+  if (![...e.clipboardData.items].some((i) => i.kind === 'file' && i.type.startsWith('image/'))) return
+  e.preventDefault()
+  onPicture()
+}
+
 export const DockComposer = forwardRef<
   HTMLTextAreaElement,
   {
@@ -72,9 +80,11 @@ export const DockComposer = forwardRef<
     slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
     /** How full the agent's context is. */
     meter?: ReactNode
+    /** Pictures going with the message, and one offered from the clipboard (PictureTray). */
+    pictures?: { tray: ReactNode; any: boolean; onPaste: () => void }
   }
->(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter }, ref) {
-  const empty = !draft.trim()
+>(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter, pictures }, ref) {
+  const empty = !draft.trim() && !pictures?.any
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash?.onKeyDown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -99,6 +109,7 @@ export const DockComposer = forwardRef<
         </span>
         {meter}
       </p>
+      {pictures?.tray}
       <div className="composer relative flex items-end gap-1.5 !rounded-[1.375rem] p-1.5">
         {slash?.menu}
         <div ref={voiceRef} className="dock-mic" data-state={mic}>
@@ -123,6 +134,7 @@ export const DockComposer = forwardRef<
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
+          onPaste={(e) => pastePicture(e, pictures?.onPaste)}
           placeholder={running ? 'What’s next' : 'Tell mine what you want'}
           className="max-h-32 min-h-9 flex-1 resize-none self-center bg-transparent px-1 py-[7px] font-serif text-[1rem] leading-[1.4] outline-none select-text [field-sizing:content] placeholder:text-neutral"
         />

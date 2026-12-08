@@ -142,6 +142,33 @@ export function useScreens() {
     [change],
   )
 
+  /**
+   * A copy of a screen, just below it in the menu: its widgets where they were, its folder, theme
+   * and icon. Each widget is a new placement with its own instance, so per-placement state (a note)
+   * starts fresh rather than changing on both screens at once.
+   */
+  const duplicate = useCallback(
+    (id: string) => {
+      const s = latest.current.find((x) => x.id === id)
+      if (!s) return null
+      const taken = new Set(latest.current.map((x) => x.name.toLowerCase()))
+      const base = `${s.name.slice(0, 55)} copy`
+      let name = base
+      for (let k = 2; taken.has(name.toLowerCase()); k++) name = `${base} ${k}`
+      const now = Date.now()
+      const items = s.items.map((i) => {
+        const nid = uid()
+        return { ...i, id: nid, props: { ...i.props, instance: nid } }
+      })
+      const copy: Screen = { ...s, id: uid(), name, items, createdAt: now, updatedAt: now }
+      change((all) => [...all, copy])
+      moveInMenu(copy.id, { target: s.id, where: 'after' })
+      window.mine.events.emit('screen.created')
+      return copy
+    },
+    [change, moveInMenu],
+  )
+
   const rename = useCallback(
     (id: string, name: string) => change((all) => all.map((s) => (s.id === id ? touch(s, { name: name.trim().slice(0, 60) || s.name }) : s))),
     [change],
@@ -273,6 +300,7 @@ export function useScreens() {
     setMenu,
     setIcon,
     create,
+    duplicate,
     rename,
     setDefaults,
     remove,

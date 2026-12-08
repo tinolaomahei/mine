@@ -270,6 +270,13 @@ export type Pick = {
    * Without fields, items are kept as they are.
    */
   fields?: Record<string, string>
+  /**
+   * Document fields that hold the public https address of a picture, video or
+   * sound. mine downloads each one (no one's details sent) and keeps it for the
+   * collection, so the field becomes its "/_files/…" src, which widgets load
+   * offline and a share carries. Unchanged addresses aren't downloaded again.
+   */
+  files?: string[]
 }
 
 export type SourceAuthor = 'agent' | 'person' | 'import'

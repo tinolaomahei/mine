@@ -5,7 +5,7 @@ import { arrangeMenu, canDrop, groupsOf } from '@shared/menu'
 import type { CommandListItem, CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import { useVault } from './lib/useVault'
-import { canSignIn, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
+import { canSignIn, type ClipboardImage, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
 import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
@@ -17,7 +17,7 @@ import { FINISHED, ITEM_ENDED, jobStateText, type JobAction, type JobSettings, t
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
-import { Conversation } from '@/components/Conversation'
+import { Conversation, copyText } from '@/components/Conversation'
 import { Marketplace, type MarketFilter, type MarketKind } from '@/components/Marketplace'
 import { ThemeShelf } from '@/components/ThemeShelf'
 import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, takeOff as takeToolOff, whereItIs, type Scope } from '@/components/Connections'
@@ -25,6 +25,7 @@ import { CollectionsShelf, ExportSummary, countOf, itemsOf, type Thing } from '@
 import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
 import { ShareHost, showSharePlan } from '@/components/ShareDialog'
 import { useShare } from '@/lib/useShare'
+import { SHARE_EVERY, type ShareEvery } from '@shared/share'
 import { useCollections } from '@/lib/useCollections'
 import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
 import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
@@ -53,6 +54,7 @@ import { baseName } from '@/components/FilePreview'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
 import { TypeWay } from '@/components/TypeWay'
+import { PictureTray } from '@/components/PictureTray'
 import { SignInCard } from '@/components/SignIn'
 import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
 import { findMentions } from '@/lib/mentions'
@@ -174,6 +176,12 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [mode, setMode] = useState<Mode>('voice')
   const [draft, setDraft] = useState('')
+  // a picture just copied to the clipboard, offered once; and the pictures going with the next message
+  const [offer, setOffer] = useState<ClipboardImage | null>(null)
+  const [pictures, setPictures] = useState<string[]>([])
+  const picturesRef = useRef(pictures)
+  picturesRef.current = pictures
+  const addPicture = (path: string) => setPictures((ps) => (ps.includes(path) ? ps : [...ps, path]))
   const voiceRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -594,6 +602,32 @@ export default function App() {
           return { say: `Copied ${r.value}` }
         },
       },
+      {
+        name: 'auto-update-shared-screen',
+        title: 'Keep a shared screen up to date',
+        description:
+          'Choose how often mine pushes a shared screen’s changes to its link on its own while mine is open, or turn that off. Each update is checked for tokens first. Only the person can turn it on; anyone can turn it off.',
+        examples: ['keep the shared screen up to date every hour', 'update the share every day', 'stop auto updating the shared screen', 'refresh the shared link every 15 minutes'],
+        params: {
+          screen,
+          every: {
+            description: 'How often',
+            required: true,
+            options: [
+              ...(Object.keys(SHARE_EVERY) as ShareEvery[]).map((k) => ({ value: k, description: SHARE_EVERY[k].label })),
+              { value: 'off', description: 'Off: only when the person updates it' },
+            ],
+          },
+        },
+        canUndo: false,
+        run: async ({ screen: id, every }: Record<string, string>, _said: string, from?: RunFrom) => {
+          const off = every === 'off'
+          if (!off && from === 'agent') throw new Error('Only the person can make a shared screen update itself. Suggest it to them instead.')
+          const r = await window.mine.share.auto(id, off ? null : (every as ShareEvery))
+          if (!r.ok) throw new Error(r.error)
+          return { say: off ? `${named(id)} updates only when you update it` : `${named(id)} updates ${SHARE_EVERY[every as ShareEvery].label.toLowerCase()} while mine is open` }
+        },
+      },
     ]
   }
   const updateWaiting = update?.state === 'ready' || (update?.state === 'available' && update.manual)
@@ -607,6 +641,14 @@ export default function App() {
   const dockInputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => remember('mine.chat', chat), [chat])
+  // a new picture on the clipboard: bring the message box up to offer it
+  const offerArrived = useRef<(img: ClipboardImage) => void>(() => {})
+  offerArrived.current = (img) => {
+    setOffer(img)
+    if (chatRef.current === 'button') setChat('panel')
+    else if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
+  }
+  useEffect(() => window.mine.context.onClipboardImage((img) => offerArrived.current(img)), [])
   useEffect(() => {
     remember('mine.stage', stage)
     if (stage?.kind === 'screen' || stage?.kind === 'screen-settings') lastScreen.current = stage.id
@@ -703,6 +745,15 @@ export default function App() {
   const currentScreen = stage?.kind === 'screen' ? screens.find((s) => s.id === stage.id) : undefined
   /** Where a widget goes when no screen is named: the one showing, else the last one used. */
   const targetScreen = () => currentScreen ?? screens.find((s) => s.id === lastScreen.current) ?? screens[0] ?? null
+  // the conversation open belongs to another screen than the one in view (and that screen's still there)
+  const convoElsewhere = currentScreen && convo.screen && convo.screen !== currentScreen.id ? screens.find((s) => s.id === convo.screen) : undefined
+  /** Move the open conversation to the screen in view. Only the person's choice: it changes which tools its agent has. */
+  const moveConvoHere = () => {
+    if (!currentScreen) throw new Error('Open the screen to move it to first.')
+    if (!convo.screen || convo.screen === currentScreen.id) return `This conversation already works on ${currentScreen.name}.`
+    convo.moveTo(currentScreen.id, currentScreen.name)
+    return `This conversation works on ${currentScreen.name} now.`
+  }
   const widgetById = (id: string) => widgets.find((w) => w.id === id) ?? widgets.find((w) => w.name === id && w.source === 'yours')
 
   // the widget the person selected on the screen in view: agents are told it's what "this" means (main/ui-context.ts)
@@ -847,6 +898,19 @@ export default function App() {
       for (const id of on) void window.mine.connections.attach(id, s.id)
     }
     return { s, undo }
+  }
+
+  /** A copy of a screen, with the same connections so its widgets show the same data, opened. */
+  const duplicateScreen = (id: string) => {
+    const copy = screensApi.duplicate(id)
+    if (!copy) throw new Error('There’s no screen like that.')
+    for (const c of allConns?.connections ?? []) if (c.screens.includes(id)) void window.mine.connections.attach(c.id, copy.id)
+    openScreen(copy.id)
+    const undo = () => {
+      screensApi.remove(copy.id)
+      void window.mine.connections.forgetScreen(copy.id)
+    }
+    return { copy, undo }
   }
 
   // ---- a screen's own folder and theme, switched to when it opens --------------------
@@ -1421,6 +1485,58 @@ export default function App() {
       run: () => {
         convo.reset()
         return { say: 'Started a new conversation.', quiet: true }
+      },
+    },
+    {
+      name: 'copy-reply',
+      title: 'Copy a message',
+      description: 'Copy the agent’s latest reply in the conversation on screen, or the person’s own latest message, to paste somewhere else.',
+      examples: ['copy that', 'copy the reply', 'copy the last message', 'copy what I said'],
+      params: {
+        which: {
+          description: 'Whose message (the reply, if not said)',
+          options: [
+            { value: 'reply', description: 'The agent’s latest reply' },
+            { value: 'mine', description: 'What the person last said or typed' },
+          ],
+        },
+      },
+      canUndo: false,
+      run: async ({ which }: Record<string, string>) => {
+        const mine = which === 'mine'
+        const t = [...convo.turns].reverse().find((x) => (mine ? x.kind === 'user' : x.kind === 'agent' && x.state !== 'running') && 'text' in x && !!x.text.trim())
+        if (t?.kind !== 'user' && t?.kind !== 'agent') throw new Error(mine ? 'You haven’t said anything here yet.' : 'There’s no finished reply to copy yet.')
+        await copyText(t.text)
+        return { say: mine ? 'Copied your message.' : 'Copied the reply.', quiet: true }
+      },
+    },
+    {
+      name: 'edit-last-message',
+      title: 'Edit my last message',
+      description: 'Put what the person last said or typed back in the message box, to change it and send it again.',
+      examples: ['edit my last message', 'let me change what I said', 'fix my message', 'put that back in the box'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const t = [...convo.turns].reverse().find((x) => x.kind === 'user')
+        if (t?.kind !== 'user') throw new Error('You haven’t said anything here yet.')
+        editMessage(t.text)
+        return { say: 'It’s back in the message box.', quiet: true }
+      },
+    },
+    {
+      name: 'try-again',
+      title: 'Try again',
+      description: 'Ask the agent again what the person last asked, for a fresh reply. Only once the latest reply has finished.',
+      examples: ['try again', 'ask that again', 'regenerate that', 'have another go'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const last = [...convo.turns].reverse().find((x) => x.kind === 'agent')
+        if (last?.kind !== 'agent') throw new Error('There’s no reply to try again yet.')
+        if (convo.turns.some((x) => x.kind === 'agent' && x.state === 'running')) throw new Error('It’s still working on a reply.')
+        convo.retry(last.id)
+        return { say: 'Asking again.', quiet: true }
       },
     },
     {
@@ -2023,6 +2139,90 @@ export default function App() {
         return { say: on ? 'Listening for your voice' : 'Back to tap to talk', undo: () => void setAndKeep({ handsFree: was }) }
       },
     },
+    {
+      name: 'add-clipboard-picture',
+      title: 'Add the clipboard picture',
+      description:
+        'Add the picture on the clipboard (a snip or a copied image) to the person’s next message, so the agent sees it. It shows above the message box until they send. Only the person can do this.',
+      examples: ['add it', 'yes add the picture', 'add my screenshot to the message', 'attach what I copied'],
+      params: {},
+      canUndo: true,
+      run: async (_p, _said, from) => {
+        if (from === 'agent') throw new Error('Only the person adds what’s on their clipboard to a message.')
+        let path = offer?.path
+        if (!path) {
+          const r = await window.mine.context.takeClipboardImage()
+          if (!r.ok) throw new Error(r.error)
+          path = r.value.path
+        }
+        const added = path
+        addPicture(added)
+        setOffer(null)
+        typeToMine()
+        return { say: 'The picture goes with your next message', undo: () => setPictures((ps) => ps.filter((x) => x !== added)) }
+      },
+    },
+    ...(offer
+      ? [
+          {
+            name: 'dismiss-clipboard-picture',
+            title: 'Not now',
+            description: 'Put away the offer to add the picture just copied to the clipboard. It isn’t offered again.',
+            examples: ['not now', 'no thanks', 'don’t add it', 'dismiss the picture'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              setOffer(null)
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(pictures.length
+      ? [
+          {
+            name: 'remove-message-pictures',
+            title: 'Take the pictures off',
+            description: 'Take the pictures added to the next message off it again, so it goes without them.',
+            examples: ['remove the picture', 'take the screenshot off', 'don’t send the image', 'clear the attachments'],
+            params: {},
+            canUndo: true,
+            run: () => {
+              const was = pictures
+              setPictures([])
+              return { say: was.length === 1 ? 'Took the picture off' : 'Took the pictures off', undo: () => setPictures(was) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'offer-clipboard-pictures',
+      title: 'Offer clipboard pictures',
+      description:
+        'Whether mine offers a picture as soon as it’s copied to the clipboard (a snip, a copied image), asking to add it to the next message. Each picture is offered once. Off means only pasting adds one.',
+      examples: ['stop offering my screenshots', 'turn off clipboard pictures', 'offer pictures I copy', 'ask me when I take a snip'],
+      params: {
+        state: {
+          description: 'On or off',
+          options: [
+            { value: 'on', description: 'Offer new clipboard pictures' },
+            { value: 'off', description: 'Only when pasted' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ state }, _said, from) => {
+        const on = state !== 'off'
+        if (on && from === 'agent') throw new Error('Only the person turns on clipboard pictures. Suggest it to them instead.')
+        const was = settings?.clipboardImages !== false
+        await setAndKeep({ clipboardImages: on })
+        if (!on) setOffer(null)
+        return {
+          say: on ? 'I’ll offer pictures you copy' : 'Pictures you copy stay put. Paste one to add it.',
+          undo: () => void setAndKeep({ clipboardImages: was }),
+        }
+      },
+    },
     ...(cameras.length
       ? [
           {
@@ -2474,6 +2674,39 @@ export default function App() {
               if (theme !== 'none' && !t) throw new Error('There’s no theme like that.')
               await setScreenTheme(s, t?.id ?? null)
               return { say: t ? `${s.name} uses ${t.name}` : `${s.name} keeps the current theme`, undo: () => screensApi.setDefaults(s.id, { theme: s.theme ?? null }) }
+            },
+          } satisfies AppCommand,
+          ...(convoElsewhere
+            ? [
+                {
+                  name: 'move-conversation-here',
+                  where: ['screen'],
+                  title: 'Move this conversation to this screen',
+                  description: `Make the open conversation, which belongs to ${convoElsewhere.name}, work on the screen in view instead: from its next message its agent uses this screen's connections, and what it makes goes here. Only the person can move a conversation.`,
+                  examples: ['move this conversation here', 'use this screen for this conversation', 'make this conversation work on this screen', 'switch the chat to this screen'],
+                  params: {},
+                  canUndo: true,
+                  run: (_p: Record<string, string>, _said: string, from?: RunFrom) => {
+                    if (from === 'agent') throw new Error('Only the person can move a conversation to another screen. Suggest it to them instead.')
+                    const back = convoElsewhere
+                    return { say: moveConvoHere(), undo: () => convo.moveTo(back.id, back.name) }
+                  },
+                } satisfies AppCommand,
+              ]
+            : []),
+          {
+            name: 'duplicate-screen',
+            title: 'Duplicate a screen',
+            description:
+              'Make a copy of a screen beside it in the menu, with the same widgets in the same places, the same connections, folder, theme and icon, and open it. Widgets that keep their own state (a note) start fresh on the copy.',
+            examples: ['duplicate this screen', 'make a copy of the work screen', 'clone this screen', 'copy this screen'],
+            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            canUndo: true,
+            run: ({ screen }: Record<string, string>) => {
+              const s = screens.find((x) => x.id === screen) ?? targetScreen()
+              if (!s) throw new Error('There’s no screen like that.')
+              const { copy, undo } = duplicateScreen(s.id)
+              return { say: `Made ${copy.name}`, undo }
             },
           } satisfies AppCommand,
           {
@@ -3211,9 +3444,9 @@ export default function App() {
           {
             name: 'select-widget',
             where: ['screen'],
-            title: 'Select a widget to ask about',
+            title: 'Select a widget',
             description:
-              'Select one of the widgets on the screen in view, or let go of the selected one. The agent is told which widget is selected, with its data and where that comes from, so the person can ask about "this".',
+              'Select one of the widgets on the screen in view, or let go of the selected one. The agent is told which widget is selected, with its data and where that comes from, so the person can ask about "this" or have it changed.',
             examples: ['select the pull requests widget', 'I want to ask about the calendar', 'focus on this chart', 'deselect the widget'],
             params: {
               widget: { about: 'placed',
@@ -3641,7 +3874,16 @@ export default function App() {
   // decisions model; everything else goes to the agent (or waits its turn).
   const route = async (raw: string, via: 'voice' | 'text') => {
     const text = raw.trim()
-    if (!text) return
+    const pics = picturesRef.current
+    if (!text && !pics.length) return
+    // a message with pictures on it is for the agent, whatever it says
+    if (pics.length && !text.startsWith('/')) {
+      setPictures([])
+      setOffer(null)
+      window.mine.events.emit('message.sent', { via, to: 'agent' })
+      if (convo.running) say('Got it. That’s next.')
+      return void convo.send(text, via, pics)
+    }
     if (convo.running) {
       const intent = stopIntent(text, convo.runningTools)
       if (intent.kind === 'all') {
@@ -3812,10 +4054,38 @@ export default function App() {
   }, [])
 
   const sendDraft = () => {
-    if (!draft.trim()) return
+    if (!draft.trim() && !pictures.length) return
     void route(draft, 'text')
     setDraft('')
   }
+  /** The clipboard's offered picture goes with the next message. */
+  const addOffered = () => {
+    if (!offer) return
+    addPicture(offer.path)
+    setOffer(null)
+    focusTextBox()
+  }
+  /** A picture pasted into the message box. */
+  const pasteTakesPicture = async () => {
+    const r = await window.mine.context.takeClipboardImage()
+    if (!r.ok) return say(r.error)
+    addPicture(r.value.path)
+    setOffer(null)
+  }
+  const pictureTray = (className?: string) => ({
+    any: pictures.length > 0,
+    onPaste: () => void pasteTakesPicture(),
+    tray: (
+      <PictureTray
+        offer={offer}
+        attached={pictures}
+        onAdd={addOffered}
+        onDismiss={() => setOffer(null)}
+        onRemove={(p) => setPictures((ps) => ps.filter((x) => x !== p))}
+        className={className}
+      />
+    ),
+  })
 
   /** The text box in front of the person now: the window's, or the full conversation's. */
   const focusTextBox = () => setTimeout(() => (chatRef.current === 'full' ? inputRef : dockInputRef).current?.focus(), 60)
@@ -3823,6 +4093,12 @@ export default function App() {
   const typeToMine = () => {
     if (chatRef.current === 'button') setChat('panel')
     focusTextBox()
+  }
+  /** Put something the person said back in the message box, to change and send again. */
+  const editMessage = (text: string) => {
+    setDraft(text)
+    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
+    typeToMine()
   }
   const openLatest = async () => {
     const last = recent.find((c) => c.id !== convo.id)
@@ -3972,6 +4248,8 @@ export default function App() {
           setMarketKind('connections')
           showStage({ kind: 'market' })
         }}
+        onShare={() => void shareScreen(editingScreen.id).catch((e: Error) => say(e.message))}
+        onPairShare={() => openSettings('sharing')}
         onDelete={() => void deleteScreen(editingScreen.id).then((r) => r && say(`Deleted ${r.s.name}.`))}
       />
     ) : stage?.kind === 'settings' && settings ? (
@@ -4001,6 +4279,8 @@ export default function App() {
         speech={speech.status}
         handsFree={!!settings.handsFree}
         onHandsFree={(on) => void setAndKeep({ handsFree: on })}
+        clipboardImages={settings.clipboardImages !== false}
+        onClipboardImages={(on) => (void setAndKeep({ clipboardImages: on }), on || setOffer(null))}
         cameras={cameras}
         camera={settings.camera ?? ''}
         onCamera={(camera) => void setAndKeep({ camera })}
@@ -4224,7 +4504,7 @@ export default function App() {
                 onOpen={openScreen}
                 onCreate={() => openScreen(screensApi.create().id)}
                 onScreenSettings={openScreenSettings}
-                onDelete={(id) => void deleteScreen(id).then((r) => r && say(`Deleted ${r.s.name}.`))}
+                onDuplicate={(id) => say(`Made ${duplicateScreen(id).copy.name}.`)}
                 onMarket={() => showStage({ kind: 'market' })}
                 onSettings={() => openSettings()}
                 onMove={screensApi.moveInMenu}
@@ -4384,6 +4664,8 @@ export default function App() {
                     onSetView={convo.setView}
                     onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
                     onSignIn={signInFrom}
+                    onEdit={editMessage}
+                    onRetry={convo.retry}
                   />
                 }
                 composer={
@@ -4397,20 +4679,35 @@ export default function App() {
                       </div>
                     )}
                     {pickedItem && (
-                      <div className="flex shrink-0 items-center gap-1.5 border-t border-rule/70 px-3 pt-2 text-[0.8125rem] text-muted-foreground">
-                        <span className="font-mono text-[10.5px] text-neutral uppercase">Asking about</span>
+                      <div className="flex shrink-0 items-center gap-2 border-t border-rule/70 px-3 py-2 text-[0.8125rem] text-muted-foreground">
+                        <span className="font-mono text-[10.5px] text-neutral uppercase">Selected</span>
                         <span className="flex h-6 min-w-0 items-center gap-1 rounded-full border border-bloom-deep/40 bg-bloom-wash pr-0.5 pl-2.5 text-ink">
                           <span className="truncate">{pickedWidget?.title ?? pickedItem.widget}</span>
                           <button
                             type="button"
                             onClick={unpick}
-                            aria-label={`Stop asking about ${pickedWidget?.title ?? 'that widget'}`}
+                            aria-label={`Let go of ${pickedWidget?.title ?? 'that widget'}`}
                             title="Let go of it"
                             className="grid size-5 shrink-0 place-items-center rounded-full text-neutral hover:bg-surface hover:text-ink"
                           >
                             <X className="size-3" />
                           </button>
                         </span>
+                      </div>
+                    )}
+                    {convoElsewhere && currentScreen && (
+                      <div className="flex shrink-0 flex-col items-start gap-1.5 border-t border-rule/70 px-4 py-2.5 text-[0.8125rem] leading-snug text-muted-foreground">
+                        <p className="min-w-0">
+                          This conversation belongs to <span className="font-medium text-ink">{convoElsewhere.name}</span>, so it works with that screen’s tools.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => say(moveConvoHere())}
+                          title={`Move it to ${currentScreen.name}`}
+                          className="flex h-7 max-w-full min-w-0 items-center rounded-full border border-bloom-deep/40 bg-bloom-wash px-3 text-[0.75rem] font-semibold text-ink hover:border-bloom-deep"
+                        >
+                          <span className="truncate">Move it to {currentScreen.name}</span>
+                        </button>
                       </div>
                     )}
                     <DockComposer
@@ -4427,6 +4724,7 @@ export default function App() {
                     onSend={sendDraft}
                     onStop={convo.stop}
                     onMic={() => void speech.toggle()}
+                    pictures={pictureTray('px-0.5 pb-2')}
                   />
                   </>
                 }
@@ -4500,6 +4798,8 @@ export default function App() {
                 onSetView={convo.setView}
                 onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
                 onSignIn={signInFrom}
+                onEdit={editMessage}
+                onRetry={convo.retry}
               />
             )}
 
@@ -4558,6 +4858,7 @@ export default function App() {
                       onSwitch={() => switchTo('voice')}
                       slash={slashMenu}
                       meter={meter}
+                      pictures={pictureTray('px-3 pt-3')}
                     />
                   </div>
                 </div>

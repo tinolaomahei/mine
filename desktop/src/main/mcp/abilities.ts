@@ -172,7 +172,7 @@ export const ABILITY_TOOLS = [
   {
     name: 'save_file',
     description:
-      'Keep an image, video or audio file on disk for a collection, instead of putting base64 in its documents. Give url (a public https address; mine downloads it, sending no one’s details) or path (a file on this computer). It answers with a src like "/_files/<collection>/<name>.png": put that in a document’s field, and a widget that lists the collection in its data shows it with <img src> (or <video>/<audio>), as is. The same bytes saved twice are one file; files no document mentions are cleared after a day. png, jpg, gif, webp, avif, svg, ico, mp4, webm, mp3, wav and ogg, up to 25 MB.',
+      'Keep an image, video or audio file on disk for a collection, instead of putting base64 in its documents. Give url (a public https address; mine downloads it, sending no one’s details) or path (a file on this computer). It answers with a src like "/_files/<collection>/<name>.png": put that in a document’s field, and a widget that lists the collection in its data shows it with <img src> (or <video>/<audio>), as is. Use the value as given: on a shared screen it arrives with a prefix (/w/…/_files/…), so never check that it starts with /_files/. The same bytes saved twice are one file; files no document mentions are cleared after a day. png, jpg, gif, webp, avif, svg, ico, mp4, webm, mp3, wav and ogg, up to 25 MB.',
     inputSchema: obj(
       {
         collection: str,
@@ -191,7 +191,7 @@ export const ABILITY_TOOLS = [
   {
     name: 'list_connections',
     description:
-      'The tools the person uses every day, joined to mine: mine’s catalogue of services (with the ways each can connect, and whether signing in is open yet), the person’s connections and how far through each checklist they are, the sources syncing data into collections, and the standard collections mine’s own widgets show (work, agenda, messages). Check here first.',
+      'The tools the person uses every day, joined to mine: mine’s catalogue of services (with the ways each can connect, and whether signing in is open yet), the person’s connections and how far through each checklist they are, the sources syncing data into collections, and the standard collections mine’s own widgets show (work, agenda, messages). Its secrets field says where the person’s tokens live (their vault, or this computer) and how mine makes calls with them on your behalf. Check here first.',
     inputSchema: obj({}),
   },
   {
@@ -284,7 +284,7 @@ call is one of:
 - { tool, args } for MCP (a tool that only reads).
 - { path, query?, format? } for a web API.
 - { command, args, cwd?, format? } for a local connection: runs a program on the person's computer, never through a shell, so each argument is its own string. format is json (the default; several JSON values in a row, like a paginated CLI prints, are read as pages, and pick.items applies to each), jsonl or lines. It gets 30 seconds and 8 MB of output. Example: { command: "gh", args: ["api", "search/issues?q=review-requested:@me+is:open+is:pr", "--paginate"] } with pick { items: "items", id: "id", fields: { title: "title", url: "html_url", key: "{{repository_url}}#{{number}}", service: "=GitHub", changed: "updated_at" } }.
-pick turns the answer into documents: { items: "path.to.list", id: "path.to.id", fields: { title: "fields.summary", url: "{{@site}}/browse/{{key}}", service: "=Jira" } }, where a field is a dotted path into each item, a template ({{path}} reads the item, {{@key}} a connection field), or a fixed value after "=". Try the call with connection_call first and check the shape.
+pick turns the answer into documents: { items: "path.to.list", id: "path.to.id", fields: { title: "fields.summary", url: "{{@site}}/browse/{{key}}", service: "=Jira" } }, where a field is a dotted path into each item, a template ({{path}} reads the item, {{@key}} a connection field), or a fixed value after "=". Add files: ["thumb"] to name document fields holding a public https address of a picture, video or sound: mine downloads each and the field becomes its /_files src, so widgets show it offline and shared screens carry it (prefer this to a widget reading a folder). Try the call with connection_call first and check the shape.
 
 The person must approve it in mine before it runs (and again after any change). Tell them it's waiting for their OK.`,
     inputSchema: obj(

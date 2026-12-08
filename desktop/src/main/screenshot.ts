@@ -9,9 +9,10 @@ import type { Answer } from '@shared/ipc'
 // old ones are cleared out after a day.
 
 const dir = join(tmpdir(), 'mine-screenshots')
+export const screenshotDir = () => dir
 const DAY = 24 * 60 * 60 * 1000
 
-function tidy() {
+export function tidyScreenshots() {
   try {
     for (const f of readdirSync(dir)) {
       const p = join(dir, f)
@@ -31,7 +32,7 @@ export async function takeScreenshot(): Promise<string> {
   const source = sources.find((s) => s.display_id === String(display.id)) ?? sources[0]
   if (!source || source.thumbnail.isEmpty()) throw new Error('Couldn’t capture the screen.')
   mkdirSync(dir, { recursive: true })
-  tidy()
+  tidyScreenshots()
   const file = join(dir, `screenshot-${new Date().toISOString().replace(/[:.]/g, '-')}.png`)
   writeFileSync(file, source.thumbnail.toPNG())
   return file

@@ -6,7 +6,7 @@ import type { Theme } from './theme'
 import type { ThemeInfo } from './themes'
 import type { ConnectionsState, GrantsState } from './connections'
 import type { VaultState } from './vault'
-import type { SharedScreen, SharePlan, SharePushed, ShareState } from './share'
+import type { SharedScreen, ShareEvery, SharePlan, SharePushed, ShareState } from './share'
 import type { AppCommandInfo, CommandEffect, CommandResult, CommandsState, FileFound, FileListing, FilePreview, FileSaved } from './commands'
 import type { DiskEntry, MenuNode, Screen, WidgetInfo, WidgetMock } from './widgets'
 import type { PermissionAsk, PermissionChoice, PermissionRule } from './permissions'
@@ -56,7 +56,12 @@ export type Settings = {
   microphone?: string
   /** The job engine: heavy jobs at once, the watchdog's patience, and what happens to running jobs after a restart. */
   jobs?: Partial<JobSettings>
+  /** Offer a picture copied to the clipboard (a snip) for the next message. On unless turned off. */
+  clipboardImages?: boolean
 }
+
+/** A picture from the clipboard, kept as a PNG in the temp folder. */
+export type ClipboardImage = { path: string; width: number; height: number }
 
 /** Where mine is with updating itself from the latest GitHub release. */
 export type UpdateState =
@@ -442,6 +447,8 @@ export interface MineApi {
     stop(screen: string): Promise<Answer>
     relink(screen: string): Promise<Answer<string>>
     copy(screen: string): Promise<Answer<string>>
+    /** Turns a shared screen's own updates on (an interval) or off (null). On is only the person's click. */
+    auto(screen: string, every: ShareEvery | null): Promise<Answer>
     onChange(cb: (s: ShareState) => void): Unsubscribe
   }
   theme: {
@@ -513,6 +520,10 @@ export interface MineApi {
   context: {
     /** The screen the pointer is on, as a PNG in the temp folder. Answers its path. */
     screenshot(): Promise<Answer<string>>
+    /** A new picture on the clipboard, offered once each (main/clipboard-watch.ts). */
+    onClipboardImage(cb: (img: ClipboardImage) => void): Unsubscribe
+    /** Keep the clipboard's picture now, for a paste into the message box. */
+    takeClipboardImage(): Promise<Answer<ClipboardImage>>
   }
   /** The webcam: stills for agents and @camera (main/camera.ts, renderer/src/lib/camera.ts). */
   camera: {

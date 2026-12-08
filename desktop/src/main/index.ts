@@ -16,6 +16,7 @@ import { wireShare } from './share'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
 import { wireScreenshot } from './screenshot'
+import { wireClipboardWatch } from './clipboard-watch'
 import { mediaAllowed, takeStill, wireCamera } from './camera'
 import { wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
@@ -23,7 +24,7 @@ import { wireScreens } from './screens'
 import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, isAsking, wirePermissions } from './permissions'
-import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, screenFor, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
+import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, runScreenOf, screenFor, showingScreen, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
 import { addGrant, addJobWideGrant, wireGrants } from './connections/grants'
 import { wireUpdates } from './updates'
 import { wireCollections } from './collections'
@@ -196,7 +197,7 @@ function launchRun(req: RunRequest, send: (ev: AgentEvent) => void, opts: { work
   // and what's on the screen, with the widget the person selected: Pi reads files where Claude Code has tools
   const seen = (files: boolean) => {
     try {
-      return uiBrief(screen, files ? dataDir(app.getPath('userData')) : undefined)
+      return uiBrief(showingScreen() ?? screen, files ? dataDir(app.getPath('userData')) : undefined, screen)
     } catch {
       return ''
     }
@@ -382,6 +383,7 @@ app.whenReady().then(() => {
   wireData()
   wireFiles()
   wireScreenshot()
+  wireClipboardWatch(() => win)
   wireCamera(() => win)
   wireWidgets(() => win)
   wireScreens(() => win)
@@ -425,8 +427,9 @@ app.whenReady().then(() => {
       show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}, req.run ? String(req.run) : undefined),
       // a widget an agent just made goes on the person's screen, waiting for their OK there
       place: (req) => win?.webContents.send('widgets:place', { name: String(req.name ?? '') }),
-      // what the person sees, for the run's screen: its widgets and the one they selected (ui-context.ts)
-      uiContext: (req) => uiContext(screenFor(req)),
+      // what the person sees right now: the screen in view, its widgets and the one they selected,
+      // and the conversation's own screen when that's another one (ui-context.ts)
+      uiContext: (req) => uiContext(showingScreen() ?? screenFor(req), runScreenOf(req)),
       widgetDetail: (req) => widgetDetail(String(req.name ?? ''), screenFor(req), typeof req.file === 'string' && req.file ? req.file : undefined),
       // an agent asking the person before it does something; only their click answers
       permission: (req) => ask(String(req.tool ?? ''), req.input, req.run ? String(req.run) : undefined),

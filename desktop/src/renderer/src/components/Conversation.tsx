@@ -5,7 +5,7 @@ import { undoOf, type ToolCall, type Turn } from '@/lib/useConversation'
 import { Approval } from './Approval'
 import { CommandView } from './CommandView'
 import { Markdown } from './Markdown'
-import { Zap } from 'lucide-react'
+import { Check, Copy, Pencil, RotateCcw, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { statusOf, ToolChip } from './ToolChip'
 import { ImageThumbs, ToolImages } from './ToolImages'
@@ -50,6 +50,51 @@ function Tools({ tools, onStop }: { tools: ToolCall[]; onStop?: (id: string) => 
   )
 }
 
+/** Put a message's text on the clipboard. */
+export const copyText = (text: string) => navigator.clipboard.writeText(text)
+
+const ACTION = 'flex size-7 items-center justify-center rounded-full text-neutral transition-colors hover:bg-paper-2 hover:text-ink focus-visible:text-ink'
+
+/** The small buttons under a message: copy it, and for the person's own, edit it; for the latest reply, try again. */
+function MessageActions({ text, onEdit, onRetry, end, keep }: { text: string; onEdit?: () => void; onRetry?: () => void; end?: boolean; keep?: boolean }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
+  return (
+    <div
+      className={cn(
+        'mt-1 flex items-center gap-0.5 transition-opacity',
+        end && 'justify-end',
+        // the latest reply keeps its buttons showing; the rest show on hover or focus
+        !keep && 'opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100',
+      )}
+    >
+      <button
+        type="button"
+        title={copied ? 'Copied' : 'Copy'}
+        aria-label={copied ? 'Copied' : 'Copy message'}
+        onClick={() => void copyText(text).then(() => setCopied(true))}
+        className={ACTION}
+      >
+        {copied ? <Check className="size-3.5 text-bloom-deep" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+      </button>
+      {onEdit && (
+        <button type="button" title="Edit" aria-label="Edit and send again" onClick={onEdit} className={ACTION}>
+          <Pencil className="size-3.5" aria-hidden="true" />
+        </button>
+      )}
+      {onRetry && (
+        <button type="button" title="Try again" aria-label="Try again" onClick={onRetry} className={ACTION}>
+          <RotateCcw className="size-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function Conversation({
   turns,
   harness,
@@ -59,8 +104,14 @@ export function Conversation({
   onSetView,
   onAlone,
   onSignIn,
+  onEdit,
+  onRetry,
   compact,
 }: {
+  /** Put something the person said back in the message box, to change and send again. */
+  onEdit?: (text: string) => void
+  /** Ask again what the person said that this reply was to. */
+  onRetry?: (turnId: string) => void
   /** Sign the agent in again, after this reply failed because its login ran out. */
   onSignIn?: (turnId: string) => void
   /** Tighter, for the panel beside a screen. */
@@ -94,6 +145,8 @@ export function Conversation({
 
   // Whatever the person just said always brings the thread to the bottom.
   const lastSaid = [...turns].reverse().find((t) => t.kind === 'user')?.id
+  const lastReply = [...turns].reverse().find((t) => t.kind === 'agent')?.id
+  const busy = turns.some((t) => t.kind === 'agent' && t.state === 'running')
   useLayoutEffect(() => {
     following.current = true
     toBottom()
@@ -185,7 +238,7 @@ export function Conversation({
             )
           if (t.kind === 'user')
             return (
-              <li key={t.id} className="self-end max-w-[85%]">
+              <li key={t.id} className="group/msg self-end max-w-[85%]">
                 <p className="mb-1.5 text-right font-mono text-[10.5px] text-neutral uppercase">
                   you {t.via === 'voice' ? 'said' : 'typed'}
                 </p>
@@ -193,10 +246,11 @@ export function Conversation({
                   <Markdown text={t.text} breaks />
                 </div>
                 {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
+                {t.text.trim() && <MessageActions end text={t.text} onEdit={onEdit && (() => onEdit(t.text))} />}
               </li>
             )
           return (
-            <li key={t.id}>
+            <li key={t.id} className="group/msg">
               <p className="mb-2 flex items-center gap-2 font-mono text-[10.5px] text-neutral uppercase">
                 <span className="size-1.5 rounded-full bg-bloom-deep" aria-hidden="true" />
                 {t.harness}
@@ -278,6 +332,13 @@ export function Conversation({
                   <CommandView view={v} />
                 </div>
               ))}
+              {t.state !== 'running' && t.text.trim() && (
+                <MessageActions
+                  text={t.text}
+                  keep={t.id === lastReply}
+                  onRetry={onRetry && t.id === lastReply && !busy ? () => onRetry(t.id) : undefined}
+                />
+              )}
             </li>
           )
         })}

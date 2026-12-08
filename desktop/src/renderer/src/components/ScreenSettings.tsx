@@ -1,17 +1,150 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowLeft, Check, FolderOpen, Plus, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, Copy, ExternalLink, FolderOpen, Link2, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
 import type { Connection } from '@shared/connections'
 import type { Screen } from '@shared/widgets'
+import { SHARE_EVERY, type ShareEvery } from '@shared/share'
 import { themeOf, type ThemeInfo } from '@shared/themes'
 import { Row } from '@/components/Settings'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { useShare } from '@/lib/useShare'
 import { cn } from '@/lib/utils'
 
 // One screen's own settings: its name, the folder and theme mine switches to
-// whenever the person opens it, and the connections it uses.
+// whenever the person opens it, the connections it uses, and its shared link.
 
 const btn = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[0.8125rem] font-semibold whitespace-nowrap transition-colors disabled:opacity-60'
 const quiet = cn(btn, 'border border-rule hover:bg-paper-2')
+const solid = cn(btn, 'bg-solid text-on-solid hover:bg-solid-hover')
+
+function ago(at: number) {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min ago`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h} hr ago`
+  const d = Math.round(h / 24)
+  return d === 1 ? 'yesterday' : `${d} days ago`
+}
+
+function SharingRow({ screen, onShare, onPair }: { screen: Screen; onShare: () => void; onPair: () => void }) {
+  const share = useShare()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  // keeps "5 min ago" honest while the page stays open
+  const [, setNow] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [])
+  const act = async (fn: () => Promise<{ ok: boolean; error?: string }>) => {
+    setBusy(true)
+    setError(null)
+    const r = await fn()
+    setBusy(false)
+    if (!r.ok) setError(r.error ?? 'That didn’t work.')
+  }
+  const shell = (body: ReactNode, actions?: ReactNode) => (
+    <div className="rounded-xl border border-rule bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-[14rem]">
+          <p className="text-[0.9375rem] font-semibold">Sharing</p>
+          {body}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      </div>
+    </div>
+  )
+  const muted = 'mt-0.5 text-[0.8125rem] leading-snug text-muted-foreground'
+
+  if (!share?.paired)
+    return shell(
+      <p className={muted}>Show this screen to someone at a link, without them installing anything. Pair a share of your own first.</p>,
+      <button type="button" onClick={onPair} className={quiet}>
+        Set up sharing
+      </button>,
+    )
+
+  const s = share.screens.find((x) => x.screen === screen.id && x.on)
+  if (!s)
+    return shell(
+      <p className={muted}>Not shared. Sharing puts a copy of this screen and the data it shows on {share.paired.host}, at a link only you hand out.</p>,
+      <button type="button" onClick={onShare} className={solid}>
+        <Share2 className="size-3.5" />
+        Share
+      </button>,
+    )
+
+  const a = share.auto[screen.id]
+  const pick = (every: ShareEvery | null) => void act(() => window.mine.share.auto(screen.id, every))
+  return (
+    <div className="rounded-xl border border-rule bg-surface px-4 py-3">
+      <p className="text-[0.9375rem] font-semibold">Sharing</p>
+      <p className={muted}>
+        A copy of this screen is at its link. Version {s.version}, updated {ago(s.pushedAt)}.
+      </p>
+      <div className="mt-3 flex min-w-0 items-center gap-2 rounded-lg border border-rule bg-paper py-1 pr-1 pl-3">
+        <Link2 className="size-3.5 shrink-0 text-neutral" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] select-text">{s.url.replace(/^https:\/\//, '')}</span>
+        <a href={s.url} target="_blank" rel="noreferrer" aria-label="Open the shared screen" className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink">
+          <ExternalLink className="size-3.5" />
+        </a>
+        <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.copy(screen.id))} aria-label="Copy the link" className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink">
+          <Copy className="size-3.5" />
+        </button>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} onClick={onShare} className={solid}>
+          <Upload className="size-3.5" />
+          Update now
+        </button>
+        <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.relink(screen.id))} className={quiet}>
+          New link
+        </button>
+        <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.stop(screen.id))} className={cn(quiet, 'text-signal hover:border-signal/50')}>
+          Stop sharing
+        </button>
+      </div>
+
+      <div className="mt-4 border-t border-rule pt-3">
+        <p className="text-[0.875rem] font-semibold">Keep it up to date</p>
+        <p className={muted}>
+          While mine is open, it checks this screen and pushes a new version when its data changes. Each update goes through the same check for tokens; anything it finds stops that update.
+        </p>
+        <div role="radiogroup" aria-label="How often the shared copy updates" className="mt-2.5 flex flex-wrap gap-1.5">
+          {([null, ...(Object.keys(SHARE_EVERY) as ShareEvery[])] as const).map((k) => {
+            const on = (a?.every ?? null) === k
+            return (
+              <button
+                key={k ?? 'off'}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                disabled={busy}
+                onClick={() => pick(k)}
+                className={cn(
+                  'h-8 rounded-full border px-3 text-[0.8125rem] transition-colors',
+                  on ? 'border-ink bg-ink font-semibold text-paper' : 'border-rule hover:bg-paper-2',
+                )}
+              >
+                {k ? SHARE_EVERY[k].label : 'Only when I update it'}
+              </button>
+            )
+          })}
+        </div>
+        {a && (
+          <p className={cn('mt-2 text-[0.8125rem] leading-snug', a.error ? 'text-signal' : 'text-muted-foreground')}>
+            {a.error ??
+              (a.checked
+                ? `Checked ${ago(a.checked)}${a.pushed && a.pushed >= a.checked - 1000 ? ', and pushed the changes' : ', nothing new'}.`
+                : 'Checking it now.')}
+          </p>
+        )}
+      </div>
+      {error && <p className="mt-2 text-[0.8125rem] text-signal">{error}</p>}
+    </div>
+  )
+}
 
 function NameRow({ screen, onRename }: { screen: Screen; onRename: (name: string) => void }) {
   const [name, setName] = useState(screen.name)
@@ -228,6 +361,10 @@ export function ScreenSettings(p: {
   onAddConnection: (c: Connection) => void
   onRemoveConnection: (c: Connection) => void
   onConnect: () => void
+  /** Builds the screen and shows what would go up; only the card's Share button uploads. */
+  onShare: () => void
+  /** Opens Settings, Sharing, to pair a share. */
+  onPairShare: () => void
   onDelete: () => void
 }) {
   return (
@@ -256,6 +393,7 @@ export function ScreenSettings(p: {
             onRemove={p.onRemoveConnection}
             onConnect={p.onConnect}
           />
+          <SharingRow screen={p.screen} onShare={p.onShare} onPair={p.onPairShare} />
           <Row label="Delete this screen" detail="Its widgets come off it. Your data stays.">
             <button type="button" onClick={p.onDelete} className={cn(quiet, 'text-signal hover:border-signal/50')}>
               <Trash2 className="size-3.5" />

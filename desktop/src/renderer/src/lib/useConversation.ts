@@ -34,8 +34,8 @@ export type ToolCall = {
 }
 
 export type Turn =
-  /** images: what its @mentions brought in to show (paths on this computer). */
-  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[] }
+  /** images: what its @mentions brought in, and the pictures added to it, to show (paths on this computer). attached: just the pictures added, for asking again. */
+  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[]; attached?: string[] }
   | {
       id: string
       kind: 'agent'
@@ -157,7 +157,8 @@ function fromStored(turns: unknown[], going?: string): Turn[] {
   )
 }
 
-type Said = { text: string; via: 'voice' | 'text' }
+/** images: pictures the person added to the message (paths on this computer). */
+type Said = { text: string; via: 'voice' | 'text'; images?: string[] }
 type Agent = { id: HarnessId; name: string }
 
 /** One conversation mine has open: on screen, or carrying on in the background. */
@@ -304,14 +305,16 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   // ---- sending ----
   /** Runs still bringing in their @mentions, so stop can stop that too. */
   const gathering = useRef(new Map<string, AbortController>())
-  const sendIn = async (convId: string, text: string, via: 'voice' | 'text') => {
+  const sendIn = async (convId: string, text: string, via: 'voice' | 'text', images?: string[]) => {
     const c = convsRef.current[convId]
     const h = c?.harness ?? agentNow()
-    const said = text.trim()
+    const pics = images?.length ? images : undefined
+    // a picture on its own is still a message
+    const said = text.trim() || (pics ? 'Take a look at this.' : '')
     if (!c || !h || !said) return
     if (c.runId) {
       // one thing at a time in a conversation: the next message waits for this run
-      update(convId, (x) => ({ ...x, queued: { text: said, via } }))
+      update(convId, (x) => ({ ...x, queued: { text: said, via, ...(pics ? { images: pics } : {}) } }))
       return
     }
     const runId = uid()
@@ -335,11 +338,16 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       runHarness: h.id,
       turns: [
         ...x.turns,
-        { id: saidId, kind: 'user', text: said, via },
+        { id: saidId, kind: 'user', text: said, via, ...(pics && !slash ? { images: pics, attached: pics } : {}) },
         { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
     try {
+      // pictures the person added (a snip from the clipboard, a paste), for the agent to open
+      if (pics && !slash) {
+        if (remote) throw new Error('Pictures only reach agents on this computer for now.')
+        prompt += `\n\n${pics.map((p) => `[picture] The person added a picture to this message. It's at ${p}. Read it to see it.`).join('\n\n')}`
+      }
       // what the message @mentions (lib/mentions.ts), brought in before the agent starts
       if (!slash && findMentions(said).length) {
         const ctl = new AbortController()
@@ -351,7 +359,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
           prompt += got.text
           // shown on the message straight away, before the agent opens them
           if (got.images.length)
-            setTurnsOf(convId, (ts) => ts.map((t) => (t.id === saidId && t.kind === 'user' ? { ...t, images: got.images } : t)))
+            setTurnsOf(convId, (ts) => ts.map((t) => (t.id === saidId && t.kind === 'user' ? { ...t, images: [...(t.images ?? []), ...got.images] } : t)))
         } finally {
           gathering.current.delete(runId)
           status('')
@@ -451,7 +459,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
             x.runId === e.runId ? { ...x, runId: null, queued: null, unread: x.unread || x.id !== activeRef.current } : x,
           )
           // send whatever was waiting, now this run's over
-          if (queued) void sendInRef.current(c.id, queued.text, queued.via)
+          if (queued) void sendInRef.current(c.id, queued.text, queued.via, queued.images)
         }
       }),
     [],
@@ -619,7 +627,10 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
 
   // ---- the conversation on screen ----
 
-  const send = useCallback((text: string, via: 'voice' | 'text') => sendInRef.current(activeRef.current, text, via), [])
+  const send = useCallback(
+    (text: string, via: 'voice' | 'text', images?: string[]) => sendInRef.current(activeRef.current, text, via, images),
+    [],
+  )
 
   const stop = useCallback(() => {
     const r = active()?.runId
@@ -746,6 +757,20 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     setTurnsOf(c.id, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, alone: on } : t)))
   }, [])
 
+  /**
+   * Move the conversation on screen to another screen: from its next message its agent works with
+   * that screen's connections, and what it makes goes there. Only ever the person's choice.
+   */
+  const moveTo = useCallback((screen: string, name: string) => {
+    const id = activeRef.current
+    const c = convsRef.current[id]
+    if (!c || c.screen === screen) return
+    update(id, (x) => ({ ...x, screen }))
+    if (c.screen !== undefined)
+      tell(id, `(mine: the person moved this conversation to the screen "${short(name, 80)}". From now on you work with that screen's connections, and what you make goes there.)\n\n`)
+    scheduleSave(id)
+  }, [])
+
   const clearQueued = useCallback(() => update(activeRef.current, (x) => (x.queued ? { ...x, queued: null } : x)), [])
 
   /** Ask again what the person said that this reply was to (after signing back in, say). */
@@ -753,7 +778,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     const ts = active()?.turns ?? []
     const at = ts.findIndex((t) => t.id === turnId)
     const asked = ts.slice(0, at < 0 ? ts.length : at).reverse().find((t) => t.kind === 'user')
-    if (asked?.kind === 'user') void sendInRef.current(activeRef.current, asked.text, 'text')
+    if (asked?.kind === 'user') void sendInRef.current(activeRef.current, asked.text, 'text', asked.attached)
   }, [])
 
   const c = convs[activeId] ?? Object.values(convs)[0]
@@ -813,6 +838,9 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     remote: c?.workdir?.startsWith('ssh://') ?? false,
     /** The folder this conversation works in. */
     workdir: c?.workdir,
+    /** The screen this conversation belongs to, once its first message set it. */
+    screen: c?.screen ?? null,
+    moveTo,
     alone: current?.kind === 'agent' && !!current.alone,
     reset,
     open,

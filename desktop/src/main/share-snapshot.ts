@@ -15,7 +15,7 @@ import { listThemes } from './themes'
 import { widgets } from './widgets'
 
 export type ShareBlob = { bytes: Buffer; type: string }
-export type Snapshot = { blobs: Map<string, ShareBlob>; manifest: string; plan: Omit<SharePlan, 'id' | 'host' | 'link'> }
+export type Snapshot = { blobs: Map<string, ShareBlob>; manifest: string; content: string; plan:Omit<SharePlan, 'id' | 'host' | 'link'> }
 
 type Kept = { blob: string; type: string; bytes: number }
 type SharedWidget = { title: string; files: Record<string, string>; data: Record<string, string>; placeholder?: true }
@@ -232,9 +232,11 @@ export function snapshot(screen: Screen): Snapshot {
   const items = packItems(b)
   const { shared, listed } = packWidgets(b)
   const theme = packTheme(b)
+  const body = { name: screen.name, theme, items, widgets: shared, files: b.files }
   const manifest = Buffer.from(JSON.stringify({ mineShare: 1, name: screen.name, pushedAt: Date.now(), theme, items, widgets: shared, files: b.files }), 'utf8')
   const plan = planOf(b, listed, manifest.length)
   const hex = sha256(manifest)
   b.blobs.set(hex, { bytes: manifest, type: 'application/json' })
-  return { blobs: b.blobs, manifest: hex, plan }
+  // the same screen showing the same data gives the same content, whenever it's built
+  return { blobs: b.blobs, manifest: hex, content: sha256(Buffer.from(JSON.stringify(body), 'utf8')), plan }
 }

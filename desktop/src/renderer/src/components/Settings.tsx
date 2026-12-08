@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefOb
 import { ArrowLeft, Archive, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
 import { VAULT_DEPLOY_URL } from '@shared/vault'
 import { useVault } from '@/lib/useVault'
-import { SHARE_DEPLOY_URL, type SharedScreen } from '@shared/share'
+import { SHARE_DEPLOY_URL, SHARE_EVERY, type ShareAuto, type SharedScreen, type ShareEvery } from '@shared/share'
 import { useShare } from '@/lib/useShare'
 import { grantLabel, type Connection, type ConnectionsState, type GrantsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
@@ -24,6 +24,7 @@ export const SETTINGS_SECTIONS = {
   computers: 'Computers',
   instant: 'Instant commands',
   voice: 'Voice',
+  clipboard: 'Clipboard',
   microphone: 'Microphone',
   camera: 'Camera',
   appearance: 'Appearance',
@@ -1029,7 +1030,7 @@ function SecretsSection() {
 
 // --- sharing ---------------------------------------------------------------------------------
 
-function SharedRow({ s }: { s: SharedScreen }) {
+function SharedRow({ s, every }: { s: SharedScreen; every?: ShareEvery }) {
   const [busy, setBusy] = useState(false)
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true)
@@ -1037,7 +1038,15 @@ function SharedRow({ s }: { s: SharedScreen }) {
     setBusy(false)
   }
   return (
-    <Row label={s.name} detail={<span className="font-mono text-[11px]">{s.url.replace(/^https:\/\//, '')}</span>}>
+    <Row
+      label={s.name}
+      detail={
+        <>
+          <span className="font-mono text-[11px]">{s.url.replace(/^https:\/\//, '')}</span>
+          {every && <span className="block">Updates {SHARE_EVERY[every].label.toLowerCase()}</span>}
+        </>
+      }
+    >
       <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.copy(s.screen))} className={quiet}>
         Copy link
       </button>
@@ -1051,7 +1060,7 @@ function SharedRow({ s }: { s: SharedScreen }) {
   )
 }
 
-function SharePaired({ name, url, host, screens }: { name: string; url: string; host: string; screens: SharedScreen[] }) {
+function SharePaired({ name, url, host, screens, auto }: { name: string; url: string; host: string; screens: SharedScreen[]; auto: Record<string, ShareAuto> }) {
   const [sure, setSure] = useState(false)
   const on = screens.filter((s) => s.on)
   return (
@@ -1082,7 +1091,7 @@ function SharePaired({ name, url, host, screens }: { name: string; url: string; 
           </button>
         )}
       </Row>
-      {on.length ? on.map((s) => <SharedRow key={s.share} s={s} />) : <p className="text-[0.8125rem] text-muted-foreground">No screens are shared. Say “share this screen” on one.</p>}
+      {on.length ? on.map((s) => <SharedRow key={s.share} s={s} every={auto[s.screen]?.every} />) : <p className="text-[0.8125rem] text-muted-foreground">No screens are shared. Say “share this screen” on one.</p>}
     </>
   )
 }
@@ -1139,7 +1148,7 @@ function SharingSection() {
       about="Show someone a screen without them installing anything. A share of your own keeps a frozen copy of the screen, its widgets and the data they show, at a link only you hand out."
     >
       {share?.paired ? (
-        <SharePaired {...share.paired} screens={share.screens} />
+        <SharePaired {...share.paired} screens={share.screens} auto={share.auto ?? {}} />
       ) : share?.pairing ? (
         <Row
           label={`Waiting for you in ${share.pairing.name}`}
@@ -1489,6 +1498,9 @@ export type SettingsPageProps = {
   speech: SpeechStatus | null
   handsFree: boolean
   onHandsFree: (on: boolean) => void
+  /** Offer a picture copied to the clipboard for the next message. */
+  clipboardImages: boolean
+  onClipboardImages: (on: boolean) => void
   /** The webcams there are, by name, and the one chosen ("" for the system default). */
   cameras: string[]
   camera: string
@@ -1583,6 +1595,18 @@ export function SettingsPage(p: SettingsPageProps) {
             />
             <InstantSection provider={p.decisions.provider} model={p.decisions.model} onChange={p.onDecisions} />
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />
+            <Section id="clipboard" title="Clipboard" about="Pictures stay on this computer until you send them.">
+              <Row
+                label="Offer pictures you copy"
+                detail={
+                  p.clipboardImages
+                    ? 'Take a snip or copy an image, and mine asks once whether to add it to your next message.'
+                    : 'Paste a picture into the message box to add it.'
+                }
+              >
+                <Switch on={p.clipboardImages} label="Offer pictures you copy" onChange={p.onClipboardImages} />
+              </Row>
+            </Section>
             <MicrophoneSection microphones={p.microphones} microphone={p.microphone} onMicrophone={p.onMicrophone} />
             <CameraSection cameras={p.cameras} camera={p.camera} onCamera={p.onCamera} />
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />

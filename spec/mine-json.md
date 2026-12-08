@@ -196,7 +196,7 @@ Each connection lists what it keeps in sync, and into which data collection.
 
 `every` is the number of minutes between syncs, from 5 to 1440. `into` names the data collection, in lowercase letters, digits, `-` and `_`.
 
-`pick` turns the answer into documents: `items` is the path to the list, `id` the path to each item's id, and `fields` maps each document field to a path (`fields.status.name`), a template (`{{@site}}/browse/{{key}}`, where `{{@key}}` reads a connection field) or a fixed value (`=Jira`).
+`pick` turns the answer into documents: `items` is the path to the list, `id` the path to each item's id, and `fields` maps each document field to a path (`fields.status.name`), a template (`{{@site}}/browse/{{key}}`, where `{{@key}}` reads a connection field) or a fixed value (`=Jira`). `files`, optional, lists document fields that hold the public https address of a picture, video or sound: the app downloads each one, keeps it with the collection, and the field becomes its `/_files/<collection>/<name>` path.
 
 #### Standard collections
 

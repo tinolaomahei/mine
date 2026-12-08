@@ -381,6 +381,11 @@ function SourceRow({ s, c }: { s: SourceInfo; c: Connection }) {
           finds in {where}. {s.what}
         </p>
         {isCommandCall(s.call) ? <CommandShown call={s.call} /> : <CallShown call={s.call} />}
+        {!!s.pick?.files?.length && (
+          <p className="mt-1.5 text-[0.8125rem] text-muted-foreground">
+            It also downloads the pictures, video or sound its {s.pick.files.join(', ')} {s.pick.files.length === 1 ? 'field points' : 'fields point'} to on the web, and keeps them with {where}.
+          </p>
+        )}
         {s.readOnly === false && <p className="mt-1.5 text-[0.8125rem] font-semibold text-signal">{c.name} says this tool can change things in your account.</p>}
         {s.readOnly === null && !local && <p className="mt-1.5 text-[0.8125rem] text-muted-foreground">{c.name} doesn’t say whether this only reads. Only approve it if you’re happy for it to run on its own.</p>}
         {local && (

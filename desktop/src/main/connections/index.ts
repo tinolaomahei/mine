@@ -44,6 +44,7 @@ import { APP_MIME, siteHosts, sitesWanted, uiResourceOf, visibilityOf, type AppS
 import { widgets, writeWidget } from '../widgets'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { COLLECTION, data } from '../data-store'
+import { downloadFile, filePath } from '../data-files'
 import { loadScreens } from '../screens'
 import { emit } from '../events'
 import { homeOut, isHomePath, looksSecret, queryLooksSecret, tokensIn } from '../leaks'
@@ -204,6 +205,15 @@ const onScreen = (c: Connection, screen: string | null) => !screen || c.screens.
 
 export function setShowing(screen: string | null) {
   showing = screen
+}
+
+/** The screen in view right now, whatever screen a run works on. */
+export const showingScreen = () => showing
+
+/** The screen a run works on (its conversation's), or null when the request isn't from a pinned run. */
+export const runScreenOf = (req?: Record<string, any>): string | null => {
+  const run = req?.run ? String(req.run) : ''
+  return runScreens.get(run) ?? null
 }
 
 /**
@@ -872,6 +882,8 @@ function checkSource(input: Record<string, any>): SourceDef {
   const pick = input.pick && typeof input.pick === 'object' ? input.pick : undefined
   if (pick?.fields && Object.values(pick.fields).some((v) => typeof v !== 'string')) throw new Error('pick.fields maps each field to a path or template string.')
   if (pick && [pick.items, pick.id].some((v) => v !== undefined && typeof v !== 'string')) throw new Error('pick.items and pick.id are paths, like "data.items".')
+  if (pick?.files !== undefined && (!Array.isArray(pick.files) || pick.files.length > 10 || pick.files.some((f: unknown) => typeof f !== 'string' || !/^[A-Za-z_][\w-]{0,47}$/.test(f))))
+    throw new Error('pick.files lists up to 10 document field names whose values are https addresses of pictures, video or sound.')
   const every = Math.min(1440, Math.max(5, Math.round(Number(input.every) || 15)))
   const def: SourceDef = {
     id: input.id && CONNECTION_ID.test(String(input.id)) ? String(input.id) : '',
@@ -931,6 +943,49 @@ export function removeSource(id: string, persist = true) {
 }
 
 const running = new Set<string>()
+const FILES_AT_ONCE = 6
+
+/**
+ * A source's file fields: each https address becomes a file mine keeps for the collection, and the
+ * field its "/_files/…" src. The address is remembered in `_from`, so an unchanged one reuses the
+ * file it already has. A download that fails leaves the field out rather than linking the web.
+ * Public https only, with no one's details (downloadFile), so it never goes through send().
+ */
+async function keepFiles(s: SourceDef, docs: { id: string; doc: Record<string, unknown> }[]) {
+  const fields = s.pick?.files ?? []
+  const jobs: (() => Promise<void>)[] = []
+  for (const { id, doc } of docs) {
+    const prev = data.get(userDir(), s.into, `${s.id}.${id}`.slice(0, 120))
+    const prevFrom = (prev?._from ?? {}) as Record<string, string>
+    const from: Record<string, string> = {}
+    for (const f of fields) {
+      const url = doc[f]
+      if (typeof url !== 'string' || !url.startsWith('https://')) {
+        if (typeof url === 'string' && !url.startsWith('/_files/')) delete doc[f]
+        continue
+      }
+      from[f] = url
+      const had = prev?.[f]
+      const name = typeof had === 'string' ? had.split('/').pop() ?? '' : ''
+      if (prevFrom[f] === url && typeof had === 'string' && filePath(userDir(), s.into, name)) {
+        doc[f] = had
+        continue
+      }
+      delete doc[f]
+      jobs.push(async () => {
+        try {
+          doc[f] = (await downloadFile(userDir(), s.into, url)).src
+        } catch {
+          // left out: the widget shows its own stand-in
+        }
+      })
+    }
+    if (Object.keys(from).length) doc._from = from
+  }
+  await Promise.all(Array.from({ length: Math.min(FILES_AT_ONCE, jobs.length) }, async () => {
+    for (let job = jobs.shift(); job; job = jobs.shift()) await job()
+  }))
+}
 
 export async function runSource(id: string) {
   const s = store.sources.find((x) => x.id === id)
@@ -944,6 +999,7 @@ export async function runSource(id: string) {
     const answer = await callService(c, s.call)
     const docs = pickDocs(answer, s.pick, c.fields)
     if (s.into in STANDARD_COLLECTIONS) for (const d of docs) d.doc.service ??= c.name
+    if (s.pick?.files?.length) await keepFiles(s, docs)
     const count = data.sync(userDir(), s.into, s.id, docs)
     store.runs[id] = { lastRun: Date.now(), count }
   } catch (err) {
@@ -1208,6 +1264,14 @@ function reachedBy(w: Way) {
   return `web API at ${w.base.includes('{{') ? '(the person’s address)' : w.base}${writes.length ? `; can change things with ${writes.join(', ')} (the person OKs each)` : ''}`
 }
 
+/** How calls with the person's details are made, and where those details live, in words an agent can repeat. */
+export function secretsBrief(): string {
+  const v = vaultState().paired
+  return v
+    ? `The person keeps their tokens and keys in their vault, "${v.name}" at ${v.host}, not on this computer. mine makes every call for you (connection_call, sources, MCP connections): it sends the request to the vault with the connection named instead of its details, and the vault adds the token, checks the host is one the connection allows, forwards it to the service and passes the answer back. Nothing on this computer, you included, can read those tokens. Only connections that run programs on this computer (kind local) skip the vault. Pairing with or forgetting the vault is only the person's click in Settings, Secrets.`
+    : `The person's tokens and keys are kept encrypted by mine on this computer (no vault is paired; one can be in Settings, Secrets). mine makes every call for you (connection_call, sources, MCP connections) and adds the details itself, sending them only to that connection's own hosts. You never see them.`
+}
+
 /** What an agent sees: no secrets, no tokens, just what's there and what's left to do. */
 export function agentView(at: string | null = showing) {
   const all = connectionsState()
@@ -1215,6 +1279,7 @@ export function agentView(at: string | null = showing) {
   const st = { ...all, connections, sources: all.sources.filter((s) => connections.some((c) => c.id === s.connection)) }
   const screen = at ? loadScreens().find((s) => s.id === at) : undefined
   return {
+    secrets: { vault: all.vault, how: secretsBrief() },
     ...(screen ? { screen: `${screen.name}. These are its connections. Other screens have their own, which you can’t see or use from here.` } : {}),
     services: st.services.map((s) => ({ id: s.id, name: s.name, what: s.what, group: s.group, ways: s.ways.map((w) => ({ index: w.index, label: w.label, kind: w.kind, ready: w.ready, ...(w.why ? { why: w.why } : {}) })), readyMadeSources: Object.values(s.sources ?? {}).flat().map((x) => x.title) })),
     connections: st.connections.map((c) => ({
@@ -1243,8 +1308,10 @@ export function dataBrief(at: string | null = showing): string {
       const syncing = srcs.map((s) => `${s.title} into "${s.into}"${s.count != null ? ` (${s.count} items` : ' ('}${s.lastRun ? `, last synced ${new Date(s.lastRun).toISOString()}` : ', not synced yet'})`)
       return `- ${c.name}${c.account ? ` (${c.account})` : ''}: ${syncing.length ? `syncing ${syncing.join('; ')}` : 'connected, nothing syncing; ask it live with connection_call'}`
     })
-  if (!lines.length) return ''
-  return `What the person's own data holds right now${v.screen ? ` (screen ${v.screen.split('.')[0]})` : ''}:\n${lines.join('\n')}`
+  // where the secrets are is told on every screen, connected or not, so no agent goes looking for it
+  const how = `How mine reaches the person's services: ${v.secrets.how}`
+  if (!lines.length) return how
+  return `What the person's own data holds right now${v.screen ? ` (screen ${v.screen.split('.')[0]})` : ''}:\n${lines.join('\n')}\n\n${how}`
 }
 
 /**

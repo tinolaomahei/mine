@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { clipboard, ipcMain, shell, type BrowserWindow } from 'electron'
-import type { SharedScreen, SharePlan, SharePushed, ShareState } from '@shared/share'
+import { join } from 'node:path'
+import { app, clipboard, ipcMain, shell, type BrowserWindow } from 'electron'
+import { isShareEvery, SHARE_EVERY, type ShareAuto, type ShareEvery, type SharedScreen, type SharePlan, type SharePushed, type ShareState } from '@shared/share'
 import { deleteSecrets, getSecret, setSecret } from './secrets'
 import { loadScreens } from './screens'
 import { snapshot, type Snapshot } from './share-snapshot'
@@ -9,6 +11,8 @@ import { snapshot, type Snapshot } from './share-snapshot'
 type Paired = { url: string; name: string; device: string; token: string }
 type Pairing = { url: string; name: string; code: string; stop: boolean }
 type Prepared = { snap: Snapshot; at: number; busy: boolean }
+/** What mine keeps about a self-updating screen: the public part, plus what it last pushed. */
+type AutoEntry = ShareAuto & { content?: string }
 
 const KEY = 'share'
 const PAIR_MS = 10 * 60_000
@@ -22,6 +26,50 @@ let lastError: string | undefined
 let screens: SharedScreen[] = []
 let getWin: () => BrowserWindow | undefined = () => undefined
 const prepared = new Map<string, Prepared>()
+
+// --- screens that update themselves ----------------------------------------------------------
+// Kept here in the main process, in its own file, so only the window's click turns one on: no
+// screen edit, command or agent tool can. Only a screen that's already shared updates, and every
+// update goes through the same leak check as a click; anything it stops is skipped and noted.
+
+const AUTO_TICK_MS = 60_000
+const autoFile = () => join(app.getPath('userData'), 'share-auto.json')
+const SCREEN_ID = /^[A-Za-z0-9_-]{1,64}$/
+let auto: Record<string, AutoEntry> = {}
+let ticking = false
+
+function loadAuto() {
+  auto = {}
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(autoFile(), 'utf8'))
+  } catch {
+    return
+  }
+  if (!raw || typeof raw !== 'object') return
+  for (const [id, v] of Object.entries(raw as Record<string, Record<string, unknown>>)) {
+    if (!SCREEN_ID.test(id) || !v || !isShareEvery(v.every)) continue
+    auto[id] = {
+      every: v.every,
+      ...(typeof v.checked === 'number' ? { checked: v.checked } : {}),
+      ...(typeof v.pushed === 'number' ? { pushed: v.pushed } : {}),
+      ...(typeof v.error === 'string' ? { error: v.error.slice(0, 300) } : {}),
+      ...(typeof v.content === 'string' && /^[0-9a-f]{64}$/.test(v.content) ? { content: v.content } : {}),
+    }
+  }
+}
+
+function saveAuto() {
+  const tmp = `${autoFile()}.tmp`
+  writeFileSync(tmp, JSON.stringify(auto, null, 2))
+  renameSync(tmp, autoFile())
+}
+
+function publicAuto(): Record<string, ShareAuto> {
+  const out: Record<string, ShareAuto> = {}
+  for (const [id, { content: _content, ...a }] of Object.entries(auto)) out[id] = a
+  return out
+}
 
 function paired(): Paired | null {
   const s = getSecret(KEY)
@@ -39,6 +87,7 @@ export function shareState(): ShareState {
     paired: p ? { name: p.name, url: p.url, host: new URL(p.url).host } : null,
     pairing: pairing ? { name: pairing.name, url: pairing.url, code: pairing.code.slice(0, 6) } : null,
     screens: p ? screens : [],
+    auto: p ? publicAuto() : {},
     ...(lastError ? { error: lastError } : {}),
   }
 }
@@ -127,6 +176,8 @@ function forgetShare() {
   lastError = undefined
   screens = []
   prepared.clear()
+  auto = {}
+  saveAuto()
   deleteSecrets(KEY)
   broadcast()
 }
@@ -155,11 +206,16 @@ const postJson = (path: string, method: string, body?: unknown) =>
 
 const screenPath = (id: string) => `/screens/${encodeURIComponent(id)}`
 
+async function fetchScreens() {
+  const j = await answer<{ screens?: SharedScreen[] }>(await shareFetch('/screens'))
+  screens = Array.isArray(j.screens) ? j.screens : []
+  return screens
+}
+
 export async function refreshScreens() {
   if (!paired()) return []
   try {
-    const j = await answer<{ screens?: SharedScreen[] }>(await shareFetch('/screens'))
-    screens = Array.isArray(j.screens) ? j.screens : []
+    await fetchScreens()
   } catch (err) {
     lastError = (err as Error).message
   }
@@ -220,6 +276,22 @@ async function publish(snap: Snapshot) {
   return answer<{ share: string; url: string; version: number }>(await postJson(screenPath(snap.plan.screen), 'PUT', body))
 }
 
+/** Uploads what the share hasn't got, then points the screen's link at the new version. */
+async function pushSnap(snap: Snapshot): Promise<SharePushed> {
+  const all = [...snap.blobs.keys()].filter((h) => h !== snap.manifest)
+  const missing = await askMissing([...all, snap.manifest])
+  const files = await upload(snap, missing.filter((h) => h !== snap.manifest))
+  const uploadedBytes = files + (missing.includes(snap.manifest) ? await upload(snap, [snap.manifest]) : 0)
+  const done = await publish(snap)
+  const a = auto[snap.plan.screen]
+  if (a) {
+    Object.assign(a, { content: snap.content, pushed: Date.now(), checked: Date.now() })
+    delete a.error
+    saveAuto()
+  }
+  return { url: done.url, version: done.version, uploaded: missing.length, uploadedBytes, files: snap.blobs.size }
+}
+
 async function pushShare(planId: string): Promise<SharePushed> {
   const p = prepared.get(planId)
   if (!p || Date.now() - p.at > PLAN_MS) throw new Error('That check is out of date. Share the screen again to see what’s going up.')
@@ -227,16 +299,75 @@ async function pushShare(planId: string): Promise<SharePushed> {
   if (p.busy) throw new Error('That screen is already going up.')
   p.busy = true
   try {
-    const all = [...p.snap.blobs.keys()].filter((h) => h !== p.snap.manifest)
-    const missing = await askMissing([...all, p.snap.manifest])
-    const files = await upload(p.snap, missing.filter((h) => h !== p.snap.manifest))
-    const uploadedBytes = files + (missing.includes(p.snap.manifest) ? await upload(p.snap, [p.snap.manifest]) : 0)
-    const done = await publish(p.snap)
+    const done = await pushSnap(p.snap)
     prepared.delete(planId)
     void refreshScreens()
-    return { url: done.url, version: done.version, uploaded: missing.length, uploadedBytes, files: p.snap.blobs.size }
+    return done
   } finally {
     p.busy = false
+  }
+}
+
+/** Turns a shared screen's own updates on or off. On is only ever the window's click. */
+function setAuto(screenId: string, every: ShareEvery | null) {
+  if (every === null) {
+    if (!auto[screenId]) return
+    delete auto[screenId]
+  } else {
+    if (!isShareEvery(every)) throw new Error('mine doesn’t know that interval.')
+    sharedFor(screenId)
+    // a new interval looks again on the next tick; the last push is kept, so nothing goes up twice
+    const was = auto[screenId]
+    auto[screenId] = { every, ...(was?.content ? { content: was.content } : {}), ...(was?.pushed ? { pushed: was.pushed } : {}) }
+  }
+  saveAuto()
+  broadcast()
+  if (every) void autoTick()
+}
+
+/** One self-updating screen: build it, and push it only when it changed and the check passes. */
+async function autoOne(id: string, a: AutoEntry) {
+  const screen = loadScreens().find((s) => s.id === id)
+  if (!screen) {
+    delete auto[id]
+    return
+  }
+  a.checked = Date.now()
+  delete a.error
+  if (!screen.items.length) {
+    a.error = `${screen.name} has no widgets on it, so it wasn’t updated.`
+    return
+  }
+  try {
+    const snap = snapshot(screen)
+    if (snap.plan.stop.length) a.error = `Not updated: ${snap.plan.stop[0]}`
+    else if (snap.content !== a.content) await pushSnap(snap)
+  } catch (err) {
+    a.error = `Not updated: ${(err as Error).message}`
+  }
+}
+
+async function autoTick() {
+  if (ticking || !paired()) return
+  const due = Object.entries(auto).filter(([, a]) => !a.checked || Date.now() - a.checked >= SHARE_EVERY[a.every].ms)
+  if (!due.length) return
+  ticking = true
+  try {
+    try {
+      await fetchScreens()
+    } catch (err) {
+      for (const [, a] of due) a.error = `Not updated: ${(err as Error).message}`
+      return
+    }
+    for (const [id, a] of due) {
+      // the link was turned off, here or on the share's own page: nothing left to update
+      if (!screens.some((s) => s.screen === id && s.on)) delete auto[id]
+      else await autoOne(id, a)
+    }
+  } finally {
+    ticking = false
+    saveAuto()
+    broadcast()
   }
 }
 
@@ -249,6 +380,10 @@ function sharedFor(screenId: string) {
 async function stopSharing(screenId: string) {
   sharedFor(screenId)
   await answer(await shareFetch(screenPath(screenId), { method: 'DELETE' }))
+  if (auto[screenId]) {
+    delete auto[screenId]
+    saveAuto()
+  }
   await refreshScreens()
 }
 
@@ -304,5 +439,8 @@ export function wireShare(win: () => BrowserWindow | undefined) {
   ipcMain.handle('share:stop', (_e, screen: string) => wrap(() => stopSharing(String(screen))))
   ipcMain.handle('share:relink', (_e, screen: string) => wrap(() => newLink(String(screen))))
   ipcMain.handle('share:copy', (_e, screen: string) => wrap(() => copyLink(String(screen))))
+  ipcMain.handle('share:auto', (_e, screen: string, every: unknown) => wrap(() => setAuto(String(screen), every === null ? null : (every as ShareEvery))))
+  loadAuto()
   void refreshScreens()
+  setInterval(() => void autoTick(), AUTO_TICK_MS)
 }

@@ -14,7 +14,7 @@ This document is the protocol, so you can run any share service you like. mine s
 2. **Read only.** Someone viewing a share can look but can't change anything. Every widget runs against its frozen data, and writing to that data goes nowhere.
 3. **Widgets stay sandboxed.** Each widget runs in its own sandboxed iframe on an origin apart from the share's own pages (an opaque one the browser makes, or a second host if the share has one), with a content security policy that lets it load only its own files and the share's files.
 4. **A link is the key.** A share's id is random and long enough that it can't be guessed. The owner can turn a link off at any time, and it stops working straight away. They can also give a screen a new link, and the old one dies.
-5. **Pushing is the person's click.** Only a paired computer can push, and in mine only the person's click starts a push. An agent may stop sharing a screen but never start it.
+5. **Pushing is the person's click.** Only a paired computer can push, and in mine only the person's click starts a push, or turns on a shared screen's own updates. An agent may stop sharing a screen, or stop its updates, but never start either.
 
 ## How it's stored
 
@@ -108,7 +108,8 @@ Errors are JSON, `{ "error": "…" }`, with a `share-error: 1` header. A compute
 mine's side lives in `desktop/src/main/share.ts` (pairing, pushing, links) and `desktop/src/main/share-snapshot.ts` (building and checking a screen). The paired share's device token stays in mine's main process, encrypted like every other secret; the window and agents only ever see the share's name and address and the list from `GET /screens`.
 
 - **Pairing and forgetting** a share are only the person's click in Settings, Sharing. Never a command, an MCP tool or the pipe.
-- **Sharing a screen** is the dock's Share button or the `share-screen` command. Either one builds the screen and shows the card; only the Share button on the card uploads. `share-screen` refuses agents, and nothing ever pushes on its own.
+- **Sharing a screen** is the dock's Share button, the Sharing card in the screen's own settings, or the `share-screen` command. Each one builds the screen and shows the card; only the Share button on the card uploads. `share-screen` refuses agents.
+- **Keeping a shared screen up to date** is the person's choice in the screen's settings (every 15 minutes, hour, 6 hours or day), or `auto-update-shared-screen`, which refuses agents unless it's turning updates off. While mine is open it builds the screen when it's due and pushes only if something changed, to the link the screen already has; it never makes a link. Each update runs the same leak check, and anything that would stop a push skips that update and shows why in the screen's settings. Turning the link off, from mine or the share's own page, ends it.
 - **`stop-sharing-screen`**, **`new-share-link`** and **`copy-share-link`** work for agents too, because each only takes something away or copies a link that already exists. A new link is copied straight away.
 - A widget that isn't approved, or that mine can't read, is a placeholder too, like an MCP App widget or one that plays from folders.
 
@@ -151,7 +152,7 @@ Anything addressed by hash gets `Cache-Control: public, max-age=31536000, immuta
 - **Connections, sources, commands, conversations and jobs.** A share is pictures of data, not the machinery behind them.
 - **Collections a widget doesn't declare.** Only the collections a widget on the screen declares go up.
 - **MCP App widgets** (which reach the sites their page declares) and **widgets that play from folders on disk** show a placeholder in version 1, so a share never reaches outside itself and never carries a folder's contents by surprise.
-- **Live updates.** A share changes when the person pushes. Pushing on a schedule could come later, but only as something the person turns on with a click, like sharing usage events.
+- **Live updates.** A share changes when mine pushes: when the person clicks, or on the schedule they turned on for that screen. The share itself never fetches anything, and nothing updates while mine is closed.
 
 ## Not covered
 
