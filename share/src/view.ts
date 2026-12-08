@@ -11,6 +11,10 @@ import { type Env, esc, HEX, viewOrigin } from './util'
 
 const YEAR = 'public, max-age=31536000, immutable'
 
+// Where the page points people who want a screen of their own. The page sends no
+// referrer, so the campaign tags are how mine.computer knows they came from a share.
+const SITE = 'https://mine.computer/?utm_source=share&amp;utm_medium=screen'
+
 const viewCsp = (frames: string) =>
   `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src ${frames}; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`
 
@@ -41,9 +45,10 @@ function pageHtml(id: string, name: string, pushedAt: number, m: Manifest, info:
 <script id="share" type="application/json">${asData(info)}</script>
 <script src="/assets/view.js" defer></script>
 <body class="screen">
-<header class="bar"><span class="wordmark" aria-hidden="true">m</span><h1>${esc(name)}</h1><span class="when">A copy from mine, as it was on <time datetime="${new Date(pushedAt).toISOString()}">${new Date(pushedAt).toISOString().slice(0, 10)}</time></span></header>
+<header class="bar"><a class="wordmark" href="${SITE}&amp;utm_content=wordmark" target="_blank" rel="noopener" aria-label="mine">m</a><h1>${esc(name)}</h1><span class="when">A copy from <a href="${SITE}&amp;utm_content=header" target="_blank" rel="noopener">mine</a>, as it was on <time datetime="${new Date(pushedAt).toISOString()}">${new Date(pushedAt).toISOString().slice(0, 10)}</time></span></header>
 <main id="grid" class="grid" data-rows="${rows}"></main>
 <noscript><p class="note">This screen needs JavaScript to show its widgets.</p></noscript>
+<footer class="made"><p><b>Made in mine.</b> Someone built this screen in mine, a desktop app that starts as a single button and learns how you work. Yours can look like this too.</p><a class="get" href="${SITE}&amp;utm_content=footer" target="_blank" rel="noopener">Get mine at mine.computer</a></footer>
 </body>
 </html>`
 }
