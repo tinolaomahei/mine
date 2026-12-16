@@ -8,24 +8,26 @@ import { WaySwitch } from './WaySwitch'
 
 const mb = (n: number) => `${Math.round(n / 1e6)} MB`
 
-function handsFreeLabel(ears: Ears) {
+const withModel = (status: SpeechStatus | null) => `On this computer, with ${status?.model ?? 'your speech model'}`
+
+function handsFreeLabel(ears: Ears, status: SpeechStatus | null) {
   if (ears === 'hearing') return { main: 'Hearing you', sub: 'Pause when you’re done and it goes' }
-  if (ears === 'writing') return { main: 'Writing down what you said', sub: 'On this computer, with Parakeet' }
+  if (ears === 'writing') return { main: 'Writing down what you said', sub: withModel(status) }
   if (ears === 'paused') return { main: 'Paused', sub: 'Space or the mic to listen again' }
   return { main: 'Listening for your voice', sub: 'Just talk. Space or the mic pauses it.' }
 }
 
 function label(status: SpeechStatus | null, mic: MicLook, running: boolean, harness: string, ears: Ears) {
-  if (ears !== 'off' && mic !== 'blocked') return handsFreeLabel(ears)
+  if (ears !== 'off' && mic !== 'blocked') return handsFreeLabel(ears, status)
   if (mic === 'listening') return { main: 'Listening', sub: 'Tap to send · Esc to cancel' }
-  if (mic === 'thinking') return { main: 'Writing down what you said', sub: 'On this computer, with Parakeet' }
+  if (mic === 'thinking') return { main: 'Writing down what you said', sub: withModel(status) }
   if (running) return { main: `${harness} is working`, sub: 'Tap to talk. Say “stop”, or say what’s next.' }
   if (!status) return { main: ' ', sub: ' ' }
   if (status.state === 'missing')
-    return { main: 'Tap to set up your voice', sub: `Downloads Parakeet once (${mb(status.bytes)}). It runs on this computer.` }
+    return { main: 'Tap to set up your voice', sub: `Downloads ${status.model} once (${mb(status.bytes)}). It runs on this computer.` }
   if (status.state === 'downloading')
     return {
-      main: `Getting Parakeet · ${Math.floor((status.received / status.bytes) * 100)}%`,
+      main: `Getting ${status.model} · ${Math.floor((status.received / status.bytes) * 100)}%`,
       sub: `${mb(status.received)} of ${mb(status.bytes)}. Nothing you say leaves this computer.`,
     }
   if (status.state === 'error') return { main: 'Tap to try the download again', sub: status.message }

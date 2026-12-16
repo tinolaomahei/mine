@@ -869,6 +869,125 @@ html[data-platform='darwin'] .titlebar {
   }
 }
 
+/* a spoken message as it lands: what tidying changed, shown happening.
+   Waiting: the words about to change are lit. Applied: a filler or misheard word
+   is struck through, then folds away; the person's word rises out of a blur in
+   its place and glows for a moment. */
+.spoken-edits {
+  white-space: normal;
+}
+.edit-out,
+.edit-in {
+  display: inline-grid;
+  vertical-align: bottom;
+}
+.edit-out > span,
+.edit-in > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  position: relative;
+}
+.edit-out {
+  grid-template-columns: 1fr;
+  transition:
+    grid-template-columns 360ms var(--ease-out) 280ms,
+    opacity 260ms linear 300ms,
+    filter 260ms linear 300ms;
+}
+.edit-out > span {
+  border-radius: 0.3em;
+  transition: background-color 200ms linear;
+}
+.edit-out[data-state='waiting'] > span {
+  background: color-mix(in oklch, var(--bloom) 32%, transparent);
+  animation: edit-lit 900ms ease-in-out infinite alternate;
+}
+.edit-out[data-kind='drop'][data-state='waiting'] > span {
+  background: color-mix(in oklch, currentColor 16%, transparent);
+}
+/* the strike: a line drawn across, left to right */
+.edit-out > span::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0.25em;
+  top: 55%;
+  height: 0.09em;
+  border-radius: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 240ms var(--ease-out);
+}
+.edit-out[data-state='applied'] {
+  grid-template-columns: 0fr;
+  opacity: 0;
+  filter: blur(3px);
+}
+.edit-out[data-state='applied'] > span::after {
+  transform: scaleX(1);
+}
+.edit-in {
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns 380ms var(--ease-out) 300ms,
+    opacity 200ms linear 380ms;
+}
+.edit-in[data-state='applied'] {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+.edit-new {
+  display: inline-block;
+  border-radius: 0.3em;
+  box-decoration-break: clone;
+}
+.edit-in[data-state='applied'] .edit-new {
+  animation:
+    edit-rise 560ms var(--ease-out) 340ms both,
+    edit-glow 1400ms ease-out 340ms both;
+}
+@keyframes edit-lit {
+  to {
+    background-color: color-mix(in oklch, var(--bloom) 14%, transparent);
+  }
+}
+@keyframes edit-rise {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(0.45em);
+  }
+  60% {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@keyframes edit-glow {
+  from,
+  35% {
+    background-color: color-mix(in oklch, var(--bloom) 55%, transparent);
+    box-shadow: 0 0 0 0.12em color-mix(in oklch, var(--bloom) 55%, transparent);
+  }
+  to {
+    background-color: transparent;
+    box-shadow: 0 0 0 0.12em transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .edit-out,
+  .edit-in,
+  .edit-out > span::after {
+    transition-duration: 1ms;
+    transition-delay: 0ms;
+  }
+  .edit-out[data-state='waiting'] > span {
+    animation: none;
+  }
+}
+
 /* always listening: on, and waiting for the person to speak */
 .voice[data-state='ambient'] .rings path {
   stroke: var(--bloom-deep);

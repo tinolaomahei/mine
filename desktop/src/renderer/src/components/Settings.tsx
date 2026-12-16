@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { ArrowLeft, Archive, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, Zap } from 'lucide-react'
+import { ArrowLeft, Archive, Check, Download, ExternalLink, FolderOpen, Laptop, Loader2, Mic, Monitor, Moon, Plus, RefreshCw, RotateCw, Server, ShieldCheck, Sun, Trash2, X, Zap } from 'lucide-react'
 import { VAULT_DEPLOY_URL } from '@shared/vault'
 import { useVault } from '@/lib/useVault'
 import { SHARE_DEPLOY_URL, SHARE_EVERY, type ShareAuto, type SharedScreen, type ShareEvery } from '@shared/share'
 import { useShare } from '@/lib/useShare'
 import { grantLabel, type Connection, type ConnectionsState, type GrantsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
-import type { HarnessId, HarnessInfo, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
+import type { HarnessId, HarnessInfo, SpeechModel, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { computerOf, type ComputerInfo, type ComputersState } from '@shared/computers'
 import type { Kit, KitMode } from '@shared/kits'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
@@ -14,7 +14,9 @@ import { ConnectionCard } from '@/components/Connections'
 import { entryText, SHORTCUT_GROUPS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { openCamera, openMicrophone } from '@/lib/camera'
-import { levelOf } from '@/lib/recorder'
+import { levelOf, Recorder, seconds } from '@/lib/recorder'
+import { languageName, useSpeechModels } from '@/lib/useSpeechModels'
+import { attempt, heardKey, type SpeechWord } from '@shared/speech-tidy'
 
 // Every setting in one place: which agent, where it works, instant commands,
 // voice, the look, connected tools, what agents may do without asking.
@@ -555,34 +557,295 @@ function InstantSection({ provider, model, onChange }: { provider: string | null
   )
 }
 
+const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`)
+
 function speechDetail(s: SpeechStatus | null) {
   if (!s) return 'Checking…'
-  if (s.state === 'ready') return `${s.model}, on this computer.`
-  if (s.state === 'downloading') return `Downloading ${s.model}: ${Math.round((s.received / Math.max(1, s.bytes)) * 100)}%`
+  if (s.state === 'ready') return s.streaming ? 'Your words show as you say them.' : 'Your words are written down when you stop talking.'
+  if (s.state === 'downloading') return `Downloading: ${Math.round((s.received / Math.max(1, s.bytes)) * 100)}%, ${mb(s.received)} of ${mb(s.bytes)}`
   if (s.state === 'error') return s.message
-  return `${s.model} isn’t downloaded yet (${Math.round(s.bytes / 1e6)} MB). Your voice never leaves this computer.`
+  return `It isn’t downloaded yet (${mb(s.bytes)}). Your voice never leaves this computer.`
 }
 
-function VoiceSection({ status, handsFree, onHandsFree }: { status: SpeechStatus | null; handsFree: boolean; onHandsFree: (on: boolean) => void }) {
-  const [busy, setBusy] = useState(false)
-  const download = async () => {
-    setBusy(true)
-    await window.mine.speech.prepare()
-    setBusy(false)
+function ModelChoice({ m, status, onPick, onRemove }: { m: SpeechModel; status: SpeechStatus | null; onPick: () => void; onRemove: () => void }) {
+  const getting = m.chosen && status?.state === 'downloading'
+  return (
+    <div
+      className={cn(
+        'flex items-start gap-x-3 rounded-xl border-[1.5px] bg-surface px-4 py-3 transition-[border-color,box-shadow]',
+        m.chosen ? 'border-ink shadow-[0_0_0_3px_var(--bloom-wash)]' : 'border-rule hover:border-neutral',
+      )}
+    >
+      <button type="button" role="radio" aria-checked={m.chosen} onClick={onPick} className="flex min-w-0 flex-1 items-start gap-x-3 rounded-lg text-left">
+        <span className={cn('mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border-[1.5px]', m.chosen ? 'border-ink bg-ink text-paper' : 'border-neutral')} aria-hidden="true">
+          {m.chosen && <Check className="size-3" strokeWidth={3} />}
+        </span>
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-semibold">{m.label}</span>
+            {m.streaming && <span className="rounded-full bg-bloom-wash px-1.5 text-[10.5px] font-semibold text-bloom-deep">Live words</span>}
+          </span>
+          <span className="mt-0.5 block text-[0.8125rem] leading-snug text-muted-foreground">{m.about}</span>
+          <span className="mt-1 block truncate font-mono text-[10.5px] text-neutral">
+            {m.community ? 'A community conversion · ' : ''}
+            {m.source}
+          </span>
+        </span>
+      </button>
+      <span className="flex items-center gap-2 font-mono text-[10.5px] text-neutral">
+        {getting && status?.state === 'downloading'
+          ? `${Math.round((status.received / Math.max(1, status.bytes)) * 100)}%`
+          : m.downloaded
+            ? 'Downloaded'
+            : mb(m.bytes)}
+        {m.downloaded && !m.chosen && (
+          <button type="button" onClick={onRemove} aria-label={`Delete ${m.label}`} title={`Delete ${m.label} (${mb(m.bytes)})`} className="grid size-7 place-items-center rounded-full hover:bg-paper-2 hover:text-ink">
+            <Trash2 className="size-3.5" />
+          </button>
+        )}
+      </span>
+    </div>
+  )
+}
+
+const wordField = 'h-8 min-w-0 flex-1 rounded-lg border border-rule bg-paper px-2.5 text-[0.8125rem] outline-none focus-visible:border-ink'
+
+/** One go at saying a word ends by itself after this long, in case the person forgets to tap. */
+const ATTEMPT_MS = 6000
+
+/**
+ * Filler words out, and the person's own words: each one they mean, with the ways the
+ * speech model wrote it when they said it here, in their own voice, as many times as they like.
+ */
+function VoiceWords({
+  dropFillers,
+  onDropFillers,
+  words,
+  onWords,
+  handsFree,
+  ready,
+}: {
+  dropFillers: boolean
+  onDropFillers: (on: boolean) => void
+  words: SpeechWord[]
+  onWords: (w: SpeechWord[]) => void
+  handsFree: boolean
+  ready: boolean
+}) {
+  const [draft, setDraft] = useState('')
+  /** The word being said right now, and the stage it's at. */
+  const [saying, setSaying] = useState<{ meant: string; stage: 'listening' | 'writing' } | null>(null)
+  /** What the last go was heard as, by word. */
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const recorder = useRef<Recorder | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // a go finishes after the list may have changed; always build on the latest
+  const latest = useRef(words)
+  latest.current = words
+
+  const note = (meant: string, text: string) => setNotes((n) => ({ ...n, [meant]: text }))
+  const change = (meant: string, fn: (w: SpeechWord) => SpeechWord) => onWords(latest.current.map((w) => (w.meant === meant ? fn(w) : w)))
+
+  const add = (e: FormEvent) => {
+    e.preventDefault()
+    const meant = draft.trim()
+    if (!meant) return
+    if (!latest.current.some((w) => w.meant.toLowerCase() === meant.toLowerCase())) onWords([...latest.current, { meant, heard: [] }])
+    setDraft('')
+  }
+
+  const finish = async (meant: string) => {
+    clearTimeout(timer.current)
+    const r = recorder.current
+    if (!r) return
+    recorder.current = null
+    setSaying({ meant, stage: 'writing' })
+    try {
+      const samples = await r.stop()
+      if (seconds(samples) < 0.35) return note(meant, 'That was too short. Tap, say it, then tap again.')
+      const heard = attempt(await window.mine.speech.transcribe(samples))
+      if (!heard) return note(meant, 'No words came through. Try a little closer to the mic.')
+      const right = heardKey(heard) === heardKey(meant)
+      note(meant, right ? `Heard it right: “${heard}”` : `Heard “${heard}”`)
+      if (!right) change(meant, (w) => (w.heard.some((h) => heardKey(h) === heardKey(heard)) ? w : { ...w, heard: [...w.heard, heard] }))
+    } catch (err) {
+      note(meant, err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err))
+    } finally {
+      setSaying(null)
+      // always listening picks up again once the go is written down
+      if (handsFree) void window.mine.speech.listen(true).catch(() => {})
+    }
+  }
+
+  const say = async (meant: string) => {
+    if (saying) return saying.meant === meant && saying.stage === 'listening' ? finish(meant) : undefined
+    note(meant, '')
+    // always listening would hear the word too, and send it: it waits while this go is said
+    if (handsFree) await window.mine.speech.listen(false)
+    const r = new Recorder(
+      () => {},
+      () => void finish(meant),
+    )
+    try {
+      await r.start()
+      recorder.current = r
+      setSaying({ meant, stage: 'listening' })
+      timer.current = setTimeout(() => void finish(meant), ATTEMPT_MS)
+    } catch (err) {
+      await r.cancel()
+      if (handsFree) void window.mine.speech.listen(true).catch(() => {})
+      note(meant, err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current)
+      void recorder.current?.cancel()
+    },
+    [],
+  )
+
+  return (
+    <>
+      <Row label="Take out filler words" detail={dropFillers ? 'Um, uh, erm and hmm are taken out before your words are sent.' : 'Your words are sent just as they were heard.'}>
+        <Switch on={dropFillers} label="Take out filler words" onChange={onDropFillers} />
+      </Row>
+      <div className="rounded-xl border border-rule bg-surface px-4 py-3">
+        <p className="text-[0.9375rem] font-semibold">Your words</p>
+        <p className="mt-0.5 text-[0.8125rem] leading-snug text-muted-foreground">
+          Add a name or phrase you use, then press Say it and say it the way you normally would, as many times as you like. Each way the speech model writes it down is kept, and when one turns up in
+          what you say, mine puts your word back.
+        </p>
+        <form onSubmit={add} className="mt-3 flex flex-wrap items-center gap-2">
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="A name or phrase, like Inugo" aria-label="A word you mean" spellCheck={false} className={wordField} />
+          <button type="submit" disabled={!draft.trim()} className={quiet}>
+            <Plus className="size-3.5" /> Add
+          </button>
+        </form>
+        {words.length > 0 && (
+          <ul className="mt-3 flex flex-col gap-2">
+            {words.map((w) => {
+              const mine = saying?.meant === w.meant
+              const listening = mine && saying?.stage === 'listening'
+              return (
+                <li key={w.meant} className="rounded-lg border border-rule/70 bg-paper px-3 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[0.875rem] font-semibold">{w.meant}</span>
+                    <button
+                      type="button"
+                      onClick={() => void say(w.meant)}
+                      disabled={!ready || (!!saying && !listening)}
+                      aria-pressed={listening}
+                      title={ready ? undefined : 'Download a speech model first'}
+                      className={cn(quiet, listening && 'border-bloom-deep bg-bloom-wash text-bloom-deep')}
+                    >
+                      {mine && saying?.stage === 'writing' ? <Loader2 className="size-3.5 animate-spin" /> : <Mic className="size-3.5" />}
+                      {listening ? 'Listening… tap when done' : mine ? 'Writing it down…' : 'Say it'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onWords(latest.current.filter((x) => x.meant !== w.meant))}
+                      aria-label={`Forget ${w.meant}`}
+                      title={`Forget ${w.meant}`}
+                      className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                  {w.heard.length > 0 ? (
+                    <ul aria-label={`Ways ${w.meant} was heard`} className="mt-2 flex flex-wrap gap-1.5">
+                      {w.heard.map((h) => (
+                        <li key={h} className="inline-flex items-center gap-1 rounded-full bg-paper-2 py-0.5 pr-1 pl-2.5 text-[0.75rem]">
+                          {h}
+                          <button
+                            type="button"
+                            onClick={() => change(w.meant, (x) => ({ ...x, heard: x.heard.filter((y) => y !== h) }))}
+                            aria-label={`Remove “${h}”`}
+                            className="grid size-4 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[0.75rem] text-neutral">No goes yet. Press Say it and say it a few times.</p>
+                  )}
+                  {notes[w.meant] && (
+                    <p aria-live="polite" className="mt-1.5 text-[0.75rem] text-muted-foreground">
+                      {notes[w.meant]}
+                    </p>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    </>
+  )
+}
+
+function VoiceSection({ status, handsFree, onHandsFree, children }: { status: SpeechStatus | null; handsFree: boolean; onHandsFree: (on: boolean) => void; children?: ReactNode }) {
+  const { models, language, refresh } = useSpeechModels()
+  const [problem, setProblem] = useState<string | null>(null)
+  const chosen = models.find((m) => m.chosen)
+  const act = async (fn: () => Promise<unknown>) => {
+    setProblem(null)
+    try {
+      await fn()
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err))
+    }
+    await refresh()
   }
   const canDownload = status?.state === 'missing' || status?.state === 'error'
+  const languages = chosen ? [...chosen.languages].sort((a, b) => languageName(a).localeCompare(languageName(b))) : []
   return (
-    <Section id="voice" title="Voice" about="Speech is turned into text on this computer.">
+    <Section id="voice" title="Voice" about="Speech is turned into text on this computer, by the model you choose here. Models come from Hugging Face.">
       <Row label="Always listening" detail={handsFree ? 'The mic stays on and picks you up when you talk. Space pauses it.' : 'Tap the mic or press Space to talk.'}>
         <Switch on={handsFree} label="Always listening" onChange={onHandsFree} />
       </Row>
-      <Row label="Speech model" detail={speechDetail(status)}>
+      <Row label={chosen?.label ?? status?.model ?? 'Speech model'} detail={problem ?? speechDetail(status)}>
         {canDownload && (
-          <button type="button" onClick={download} disabled={busy} className={quiet}>
+          <button type="button" onClick={() => void act(() => window.mine.speech.prepare())} className={quiet}>
             {status?.state === 'error' ? 'Try again' : 'Download'}
           </button>
         )}
       </Row>
+      {chosen && (
+        <Row
+          label="Language"
+          detail={chosen.detects ? 'It can tell which language you’re speaking, or you can set one.' : `${chosen.label} needs to be told which language you speak.`}
+        >
+          <select
+            value={chosen.languages.includes(language) ? language : ''}
+            onChange={(e) => void act(() => window.mine.speech.setLanguage(e.target.value))}
+            aria-label="Language"
+            className="h-8 max-w-64 min-w-40 rounded-lg border border-rule bg-paper px-2.5 text-[0.8125rem] outline-none focus-visible:border-ink"
+          >
+            <option value="">{chosen.detects ? 'Work it out' : `${languageName(chosen.languages.includes('en') ? 'en' : chosen.languages[0])} (default)`}</option>
+            {languages.map((l) => (
+              <option key={l} value={l}>
+                {languageName(l)}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+      {children}
+      <div role="radiogroup" aria-label="Speech model" className="flex flex-col gap-2">
+        {models.map((m) => (
+          <ModelChoice
+            key={m.id}
+            m={m}
+            status={status}
+            onPick={() => void act(() => window.mine.speech.use(m.id))}
+            onRemove={() => void act(() => window.mine.speech.remove(m.id))}
+          />
+        ))}
+      </div>
     </Section>
   )
 }
@@ -1498,6 +1761,12 @@ export type SettingsPageProps = {
   speech: SpeechStatus | null
   handsFree: boolean
   onHandsFree: (on: boolean) => void
+  /** Take um, uh and the like out of what's said. */
+  dropFillers: boolean
+  onDropFillers: (on: boolean) => void
+  /** Words the speech model gets wrong, and what the person meant. */
+  speechWords: SpeechWord[]
+  onSpeechWords: (words: SpeechWord[]) => void
   /** Offer a picture copied to the clipboard for the next message. */
   clipboardImages: boolean
   onClipboardImages: (on: boolean) => void
@@ -1594,7 +1863,9 @@ export function SettingsPage(p: SettingsPageProps) {
               onRemove={p.onRemoveComputer}
             />
             <InstantSection provider={p.decisions.provider} model={p.decisions.model} onChange={p.onDecisions} />
-            <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree} />
+            <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree}>
+              <VoiceWords dropFillers={p.dropFillers} onDropFillers={p.onDropFillers} words={p.speechWords} onWords={p.onSpeechWords} handsFree={p.handsFree} ready={p.speech?.state === 'ready'} />
+            </VoiceSection>
             <Section id="clipboard" title="Clipboard" about="Pictures stay on this computer until you send them.">
               <Row
                 label="Offer pictures you copy"

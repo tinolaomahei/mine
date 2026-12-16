@@ -5,7 +5,7 @@ import { parseColor, toHex } from '@shared/color'
 import { resolveTheme, type Theme } from '@shared/theme'
 import type { ThemeState } from '@shared/ipc'
 import { history, loadPatch, resetPatch, themeFile, undoPatch } from './theme-store'
-import { reloadSettings } from './settings'
+import { getSettings, reloadSettings } from './settings'
 import { claudeSettings } from './harness/guard'
 import { COMMAND_GUIDE } from '@shared/commands'
 import { WIDGET_GUIDE } from '@shared/widgets'
@@ -79,7 +79,13 @@ export function agentContext(pipe?: { path: string; token: string }) {
   }
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { mine: { type: 'stdio', ...mcp } } }, null, 2))
 
-  const common = `You are running inside mine, a desktop app. The person talks to you by voice (transcribed, so expect the odd misheard word) or by typing, and reads your replies in a chat view that renders Markdown. Keep replies short and plain.
+  // mine already swaps these before a message is sent; told here, the agent can spot a near miss too
+  const words = (getSettings().speechWords ?? []).filter((w) => w.meant.trim() && w.heard.length)
+  const misheard = words.length
+    ? ` The person taught mine these words by saying them, and the speech model wrote them as shown, so read anything that sounds like one as what they mean: ${words.map((w) => `"${w.meant.trim()}" (heard as ${w.heard.map((h) => `"${h}"`).join(', ')})`).join('; ')}.`
+    : ''
+
+  const common = `You are running inside mine, a desktop app. The person talks to you by voice (transcribed, so expect the odd misheard word) or by typing, and reads your replies in a chat view that renders Markdown. Keep replies short and plain.${misheard}
 
 mine's own look is live and yours to change. Colours (separate light and dark palettes), fonts and corner radius are a theme that applies instantly, with no rebuild.
 

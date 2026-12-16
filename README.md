@@ -8,7 +8,7 @@ I'm building it for myself first. It's early and I've only run it on Windows so 
 
 ## What it does
 
-- **Speech stays on your computer.** Parakeet runs locally, so your voice never leaves the machine.
+- **Speech stays on your computer.** Speech models run locally (Nemotron, Parakeet, Cohere Transcribe: your pick), so your voice never leaves the machine.
 - **You bring the agent.** mine runs Claude Code or Pi headless, in whatever folder you point it at, using your existing subscription.
 - **Simple requests skip the agent.** A fast model picks the right command from what you said and mine runs it straight away. Things like "new conversation", "show me this folder" or "open the explorer" don't need the agent at all.
 - **Your agent can add to it while you talk.** It can write new commands, widgets (small HTML cards that sit in the conversation) and data collections. Nothing it writes runs until you approve it, and any change needs approving again.

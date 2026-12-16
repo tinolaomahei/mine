@@ -23,7 +23,7 @@ const fs = require('fs')
 const path = require('path')
 const app = process.argv[1]
 const speech = require(path.join(app, 'node_modules', 'sherpa-onnx-node'))
-if (typeof speech.OfflineRecognizer !== 'function' || typeof speech.Vad !== 'function') throw new Error('speech recognition did not load')
+if (typeof speech.OfflineRecognizer !== 'function' || typeof speech.OnlineRecognizer !== 'function' || typeof speech.Vad !== 'function') throw new Error('speech recognition did not load')
 for (const p of ['out/main/index.js', 'out/main/speech.js', 'out/main/commands.js', 'out/main/theme-mcp.js', 'out/renderer/index.html', 'resources/services', 'resources/widgets', 'resources/themes', 'resources/icon.png']) {
   if (!fs.existsSync(path.join(app, p))) throw new Error('missing from the package: ' + p)
 }

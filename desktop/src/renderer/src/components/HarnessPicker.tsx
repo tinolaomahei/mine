@@ -113,7 +113,7 @@ export function HarnessPicker({
         </div>
         {chosen && voiceBytes !== undefined && (
           <p className="mt-3 font-mono text-[10.5px] leading-5 text-neutral">
-            This also gets your voice ready: mine downloads Parakeet ({Math.round(voiceBytes / 1e6)} MB) in the background. It
+            This also gets your voice ready: mine downloads a speech model ({Math.round(voiceBytes / 1e6)} MB) in the background. It
             runs on this computer.
           </p>
         )}

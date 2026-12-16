@@ -16,6 +16,7 @@ import type { EventName, EventsState } from './events'
 import type { ComputersState, ComputerStatus } from './computers'
 import type { KitItem, KitMode, KitsState } from './kits'
 import type { JobAction, JobSettings, JobView } from './jobs'
+import type { SpeechWord } from './speech-tidy'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -48,6 +49,14 @@ export type Settings = {
   decisions?: DecisionsSettings | null
   /** Always listening: the mic stays on and whatever the person says is picked up when they speak. */
   handsFree?: boolean
+  /** The speech model in use (an id from Settings, Voice). Unset: Parakeet if it's here, otherwise Nemotron. */
+  speechModel?: string
+  /** The language to listen for, like 'en'. Unset: the model works it out, or English if it can't. */
+  speechLanguage?: string
+  /** The person's own words, each with the ways the speech model has written it, put back before anything is sent. */
+  speechWords?: SpeechWord[]
+  /** Take um, uh and the like out of what's said. On unless turned off. */
+  dropFillers?: boolean
   /** Check GitHub for new versions and install them on restart. On unless turned off. */
   autoUpdate?: boolean
   /** The camera's name (as the system labels it) that widgets and stills use. Unset is the system's default. */
@@ -78,11 +87,34 @@ export type UpdateState =
 export type VoiceState = 'speaking' | 'decoding' | 'quiet'
 export type HeardSpeech = { text: string; seconds: number }
 
+/** Where the speech model in use stands. bytes is what's still to download. */
 export type SpeechStatus =
   | { state: 'missing'; model: string; bytes: number }
   | { state: 'downloading'; model: string; bytes: number; received: number }
-  | { state: 'ready'; model: string }
+  /** streaming: it writes the words as they're said, rather than once the person stops. */
+  | { state: 'ready'; model: string; streaming: boolean }
   | { state: 'error'; model: string; message: string }
+
+/** A speech model mine can use (from Hugging Face), and where it stands on this computer. */
+export type SpeechModel = {
+  id: string
+  label: string
+  /** A line on what it's like. */
+  about: string
+  /** It writes the words as they're said, rather than once the person stops. */
+  streaming: boolean
+  bytes: number
+  /** The languages it understands, as codes like 'en'. */
+  languages: string[]
+  /** It can tell which language it's hearing; otherwise it's told. */
+  detects: boolean
+  /** Converted for sherpa-onnx by someone other than its makers or sherpa-onnx's. */
+  community: boolean
+  /** Where its files come from, e.g. huggingface.co/<repo>. */
+  source: string
+  downloaded: boolean
+  chosen: boolean
+}
 
 export type RunRequest = {
   runId: string
@@ -462,13 +494,25 @@ export interface MineApi {
     prepare(): Promise<SpeechStatus>
     transcribe(samples: Float32Array): Promise<string>
     onStatus(cb: (s: SpeechStatus) => void): Unsubscribe
+    /** Every speech model mine can use, and which is in use. */
+    models(): Promise<SpeechModel[]>
+    /** Use this model from now on, downloading it if it isn't here yet. */
+    use(id: string): Promise<SpeechStatus>
+    /** Delete a downloaded model (not the one in use). */
+    remove(id: string): Promise<SpeechModel[]>
+    /** The language to listen for: a code like 'en', or '' to let the model work it out. */
+    language(): Promise<string>
+    setLanguage(code: string): Promise<void>
+    /** Tap to talk with a streaming model: start a stream (feed it the mic), and end it for the final words. */
+    begin(): Promise<void>
+    end(): Promise<string>
     /** Hands-free: start or stop listening for speech in the audio fed in. */
     listen(on: boolean): Promise<void>
-    /** Hands-free: the next stretch of microphone audio, 16 kHz mono. */
+    /** Hands-free, or tap to talk with a streaming model: the next stretch of microphone audio, 16 kHz mono. */
     feed(samples: Float32Array): void
     onVoice(cb: (s: VoiceState) => void): Unsubscribe
     onHeard(cb: (h: HeardSpeech) => void): Unsubscribe
-    /** Hands-free: the words so far while the person is still talking, a preview of what onHeard will bring. */
+    /** A streaming model's words so far while the person is still talking (hands-free or tap to talk). */
     onHearing(cb: (text: string) => void): Unsubscribe
   }
   updates: {

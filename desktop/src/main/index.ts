@@ -2,13 +2,31 @@ import { isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type MenuItemConstructorOptions } from 'electron'
 import type { AgentEvent, Answer, DetachedInfo, HarnessId, RunRequest, Settings } from '@shared/ipc'
 import { JOBS_GUIDE, WORKER_GUIDE, type JobAction } from '@shared/jobs'
+import { heardKey } from '@shared/speech-tidy'
 import { detectHarnesses } from './harness/detect'
 import { agentPid, attachThere, cancelAgent, cancelAll, runAgent, stopTool } from './harness/run'
 import { checkpoint, controlJob, isWorker, jobAlive, jobsBrief, jobsReport, reportItem, startJob, stopJobsForQuit, wireJobs, workerJob, workerLog } from './jobs'
 import { cancelSignIn, onSignIn, signIn, signInCode, signInState } from './harness/login'
 import { detachedRun, detachedRuns, retryAway, setAlone } from './remote/detached'
 import { getSettings, setSettings } from './settings'
-import { feedSpeech, onHandsFree, onSpeechStatus, prepareSpeech, speechStatus, startListening, stopListening, stopSpeech, transcribe } from './speech/service'
+import {
+  endDictation,
+  feedSpeech,
+  onHandsFree,
+  onSpeechStatus,
+  prepareSpeech,
+  removeSpeechModel,
+  setSpeechLanguage,
+  speechLanguage,
+  speechModels,
+  speechStatus,
+  startDictation,
+  startListening,
+  stopListening,
+  stopSpeech,
+  transcribe,
+  useSpeechModel,
+} from './speech/service'
 import { agentContext, frameColors, watchTheme } from './theme'
 import { forgetDecisionKeys, wireDecisions } from './decisions'
 import { wireVault } from './vault'
@@ -22,6 +40,7 @@ import { wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
 import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
+import { namesBrief } from './voice-names'
 import { listThemes, wireThemes } from './themes'
 import { askPermission, dropPermissions, isAsking, wirePermissions } from './permissions'
 import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, runScreenOf, screenFor, showingScreen, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
@@ -209,8 +228,15 @@ function launchRun(req: RunRequest, send: (ev: AgentEvent) => void, opts: { work
   } catch {
     /* as above */
   }
-  const toldClaude = [brief, seen(false), jobs].filter(Boolean).join('\n\n')
-  const toldPi = [brief, seen(true)].filter(Boolean).join('\n\n')
+  // the names in their world, so a misheard one can be read from context
+  let names = ''
+  try {
+    names = namesBrief(workdir)
+  } catch {
+    /* as above */
+  }
+  const toldClaude = [brief, seen(false), names, jobs].filter(Boolean).join('\n\n')
+  const toldPi = [brief, seen(true), names].filter(Boolean).join('\n\n')
   const run = toldClaude
     ? { claude: { ...ctx.claude, systemPrompt: `${ctx.claude.systemPrompt}\n\n${toldClaude}` }, pi: { systemPrompt: `${ctx.pi.systemPrompt}\n\n${toldPi}` } }
     : ctx
@@ -299,6 +325,13 @@ function wireIpc() {
   ipcMain.handle('speech:prepare', () => prepareSpeech())
   ipcMain.handle('speech:transcribe', (_e, samples: Float32Array) => transcribe(samples))
   onSpeechStatus((s) => win?.webContents.send('speech:status', s))
+  ipcMain.handle('speech:models', () => speechModels())
+  ipcMain.handle('speech:use', (_e, id: string) => useSpeechModel(String(id)))
+  ipcMain.handle('speech:remove', (_e, id: string) => removeSpeechModel(String(id)))
+  ipcMain.handle('speech:language', () => speechLanguage())
+  ipcMain.handle('speech:set-language', (_e, code: string) => setSpeechLanguage(typeof code === 'string' ? code : ''))
+  ipcMain.handle('speech:begin', () => startDictation())
+  ipcMain.handle('speech:end', () => endDictation())
   ipcMain.handle('speech:listen', (_e, on: boolean) => (on ? startListening() : stopListening()))
   ipcMain.on('speech:feed', (_e, samples: Float32Array) => feedSpeech(samples))
   onHandsFree({
@@ -442,6 +475,26 @@ app.whenReady().then(() => {
         const ok = await ask('camera_still', collection ? { collection } : {}, runId, 'camera')
         if (!ok.allow) throw new Error(ok.message ?? 'The person said no to the camera.')
         return takeStill(collection)
+      },
+      // an agent's add_voice_words: more ways the speech model wrote one of the person's words.
+      // Swaps rewrite what they say, so it's always their click, never "allow all"
+      addVoiceWords: async (req) => {
+        const meant = String(req.meant ?? '').trim().slice(0, 60)
+        const was = getSettings().speechWords ?? []
+        const word = was.find((w) => w.meant.trim().toLowerCase() === meant.toLowerCase())
+        const have = new Set([...(word?.heard ?? []), word?.meant ?? meant].map(heardKey))
+        const heard = [...new Set((Array.isArray(req.heard) ? req.heard : []).map((h) => String(h).trim().slice(0, 60)).filter((h) => heardKey(h)))]
+          .filter((h) => !have.has(heardKey(h)))
+          .slice(0, 20)
+        if (!meant) throw new Error('Say which word they meant.')
+        if (!heard.length) return { meant, added: [], new: !word }
+        const ok = await ask('add_voice_words', { word: meant, heard }, req.run ? String(req.run) : undefined, undefined, undefined, { once: true })
+        if (!ok.allow) throw new Error(ok.message ?? 'The person said no.')
+        const now = getSettings().speechWords ?? []
+        const i = now.findIndex((w) => w.meant.trim().toLowerCase() === meant.toLowerCase())
+        const next = i < 0 ? [...now, { meant, heard }] : now.map((w, j) => (j === i ? { ...w, heard: [...w.heard, ...heard] } : w))
+        win?.webContents.send('settings:changed', setSettings({ speechWords: next }))
+        return { meant: i < 0 ? meant : now[i].meant, added: heard, new: i < 0 }
       },
       // the tools the person uses every day (see main/connections)
       ...connectionsPipe(ask, jobOfRun),

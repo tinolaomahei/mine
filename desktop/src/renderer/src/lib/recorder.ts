@@ -1,9 +1,10 @@
-// Records the microphone (the one chosen in Settings) as 16kHz mono Float32, which is what Parakeet expects.
+// Records the microphone (the one chosen in Settings) as 16kHz mono Float32, which is what the speech models expect.
 
 import { openMicrophone } from './camera'
 
 const RATE = 16000
-const MAX_SECONDS = 120
+// a safety stop for a mic left on, not a limit on talking: ten minutes is about 38MB of audio
+const MAX_SECONDS = 600
 
 type Frame = (samples: Float32Array, rms: number) => void
 
@@ -40,10 +41,13 @@ export class Recorder {
   constructor(
     private onLevel: (level: number) => void,
     private onLimit: () => void,
+    /** Each stretch of audio as it comes, for a streaming model to write the words as they're said. */
+    private onChunk?: (samples: Float32Array) => void,
   ) {}
 
   async start() {
     this.close = await openMic((samples, rms) => {
+      this.onChunk?.(samples)
       this.chunks.push(samples)
       this.length += samples.length
       this.onLevel(levelOf(rms))

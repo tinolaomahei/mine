@@ -47,7 +47,7 @@ src/
     conversations.ts    saved conversations, one file each
     harness/            bring-your-own-harness: detect, spawn headless (here or over ssh), parse each stream format
     remote/             other computers: the computer list, ssh sessions and host keys, files and agent runs over ssh
-    speech/             Parakeet TDT 0.6B v3 in a utility process
+    speech/             speech models from Hugging Face (sherpa-onnx), in a utility process
     decisions/          the fast layer: one provider-agnostic call to a System One model
     commands/           the command registry: worker (runs command files), starters, local pipe
     widgets.ts          widget folders (mine's own in resources/widgets, and yours), served sandboxed over mine-widget://
@@ -154,4 +154,4 @@ Approval: nothing an agent writes runs until the person approves it in mine. App
 
 `MINE_USER_DATA` points mine at another data folder, so tests never touch the real one.
 
-Speech runs on this computer. Tap the mic (or Space) to talk, or turn on Always listening (`hands-free`): the mic stays on, Silero VAD finds where the person starts and stops talking, and each stretch goes to Parakeet and then through the same routing as anything typed. Space or the mic pauses it. Prompts go to whichever harness you picked, running in the working folder. The working folder sits in the middle of the title bar, like an address bar. Click it to choose another, browse its files or copy its path (`copy-folder`). Both are in Settings (`open-settings`, Ctrl+,), along with instant commands, voice, the look, connected tools and what agents can do without asking.
+Speech runs on this computer. Tap the mic (or Space) to talk, or turn on Always listening (`hands-free`): the mic stays on, Silero VAD finds where the person starts and stops talking, and each stretch goes to the speech model and then through the same routing as anything typed. Settings, Voice chooses the model (`choose-speech-model`), each a pinned sherpa-onnx export on Hugging Face (`src/main/speech/model.ts`): streaming ones (Nemotron 3.5, Kroko) write the words as they're said, the others (Parakeet, Cohere Transcribe) once the person stops. Space or the mic pauses it. Prompts go to whichever harness you picked, running in the working folder. The working folder sits in the middle of the title bar, like an address bar. Click it to choose another, browse its files or copy its path (`copy-folder`). Both are in Settings (`open-settings`, Ctrl+,), along with instant commands, voice, the look, connected tools and what agents can do without asking.

@@ -189,6 +189,18 @@ export const ABILITY_TOOLS = [
     inputSchema: obj({ collection: { type: 'string', description: 'Optional: a collection to keep the still for, so widgets can show it.' } }),
   },
   {
+    name: 'add_voice_words',
+    description:
+      'Teach mine more ways the speech model writes one of the person’s words, so it’s put back as they meant it before the message is sent (the same list as Settings, Voice; "econect" or "here we connect" for IwiConnect). Use it when they ask, or offer it when a name of theirs came through wrong. mine asks the person first, every time. An existing word gets the new forms added; a new one is made. Never add ordinary words or phrases they’d also say meaning something else: every match is swapped.',
+    inputSchema: obj(
+      {
+        meant: { type: 'string', description: 'The word or name as they mean it, e.g. "IwiConnect".' },
+        heard: { type: 'array', items: { type: 'string' }, description: 'How the speech model wrote it, e.g. ["econect", "here we connect"].' },
+      },
+      ['meant', 'heard'],
+    ),
+  },
+  {
     name: 'list_connections',
     description:
       'The tools the person uses every day, joined to mine: mine’s catalogue of services (with the ways each can connect, and whether signing in is open yet), the person’s connections and how far through each checklist they are, the sources syncing data into collections, and the standard collections mine’s own widgets show (work, agenda, messages). Its secrets field says where the person’s tokens live (their vault, or this computer) and how mine makes calls with them on your behalf. Check here first.',
@@ -591,6 +603,16 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
         }
       } catch (err) {
         return { text: `No still: ${(err as Error).message}`, isError: true }
+      }
+    }
+    case 'add_voice_words': {
+      try {
+        // it may wait for the person to say yes
+        const r = await app<{ meant: string; added: string[]; new: boolean }>('addVoiceWords', { meant: input.meant, heard: input.heard, run: process.env.MINE_RUN_ID ?? '' }, 25 * 60_000)
+        if (!r.added.length) return { text: `Nothing new: mine already puts back “${r.meant}” for all of those.` }
+        return { text: `${r.new ? 'Taught mine' : 'Added to'} “${r.meant}”: ${r.added.map((h) => `“${h}”`).join(', ')} now come out as “${r.meant}”.` }
+      } catch (err) {
+        return { text: `Not added: ${(err as Error).message}`, isError: true }
       }
     }
     case 'list_connections':

@@ -143,7 +143,7 @@ export function useScreens() {
   )
 
   /**
-   * A copy of a screen, just below it in the menu: its widgets where they were, its folder, theme
+   * A copy of a screen, at the end of the group it's in: its widgets where they were, its folder, theme
    * and icon. Each widget is a new placement with its own instance, so per-placement state (a note)
    * starts fresh rather than changing on both screens at once.
    */
@@ -162,11 +162,13 @@ export function useScreens() {
       })
       const copy: Screen = { ...s, id: uid(), name, items, createdAt: now, updatedAt: now }
       change((all) => [...all, copy])
+      // into the original's group, then to the end of it
       moveInMenu(copy.id, { target: s.id, where: 'after' })
+      shiftInMenu(copy.id, 'bottom')
       window.mine.events.emit('screen.created')
       return copy
     },
-    [change, moveInMenu],
+    [change, moveInMenu, shiftInMenu],
   )
 
   const rename = useCallback(

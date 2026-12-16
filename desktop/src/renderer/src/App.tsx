@@ -4,8 +4,10 @@ import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-rea
 import { arrangeMenu, canDrop, groupsOf } from '@shared/menu'
 import type { CommandListItem, CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
+import { speechEdits, tidySpeech } from '@shared/speech-tidy'
+import { rememberEdits } from '@/lib/spokenEdits'
 import { useVault } from './lib/useVault'
-import { canSignIn, type ClipboardImage, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type ThemePref } from '@shared/ipc'
+import { canSignIn, type ClipboardImage, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type SpeechModel, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
 import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
@@ -64,6 +66,7 @@ import { AbilitiesContext, CommandShelfContext, hushed, useAppCommands, type Abi
 import { stopIntent } from '@/lib/intent'
 import { useConversation } from '@/lib/useConversation'
 import { useSpeech } from '@/lib/useSpeech'
+import { languageName, useSpeechModels } from '@/lib/useSpeechModels'
 import { useUpdates } from '@/lib/useUpdates'
 import { useUsageEvents } from '@/lib/useUsageEvents'
 
@@ -223,6 +226,7 @@ export default function App() {
   const setAndKeep = async (patch: Partial<Settings>) => setSettings(await window.mine.settings.set(patch))
   const [cameras, setCameras] = useState<string[]>([])
   const [microphones, setMicrophones] = useState<string[]>([])
+  const speechModels = useSpeechModels()
 
   // ---- what the person and agents have added: commands, widgets ---------------
 
@@ -2140,6 +2144,54 @@ export default function App() {
       },
     },
     {
+      name: 'drop-filler-words',
+      title: 'Filler words',
+      description: 'Whether mine takes um, uh, erm and hmm out of what the person says before it’s sent. On unless turned off.',
+      examples: ['take the ums out', 'remove filler words', 'keep my ums in', 'stop removing filler words'],
+      params: {
+        state: {
+          description: 'On or off',
+          options: [
+            { value: 'on', description: 'Take filler words out' },
+            { value: 'off', description: 'Leave what was said as it is' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ state }) => {
+        const on = state !== 'off'
+        const was = settings?.dropFillers !== false
+        await setAndKeep({ dropFillers: on })
+        return { say: on ? 'I’ll take the ums out' : 'Your words go as they’re said', undo: () => void setAndKeep({ dropFillers: was }) }
+      },
+    },
+    ...(settings?.speechWords?.length
+      ? [
+          {
+            name: 'remove-voice-word',
+            title: 'Forget a voice word',
+            description:
+              'Forget one of the person’s voice words (a word or name they taught mine by saying it, with the ways the speech model wrote it), so it’s no longer put back. Words are taught in Settings, Voice.',
+            examples: ['forget the word Inugo', 'remove that voice word', 'stop correcting that name'],
+            params: {
+              word: {
+                description: 'Which word',
+                options: settings.speechWords.map((w, i) => ({ value: String(i), description: `“${w.meant}” (${w.heard.length} ways it was heard)` })),
+              },
+            },
+            canUndo: true,
+            run: async ({ word }: Record<string, string>) => {
+              const was = settings?.speechWords ?? []
+              const gone = was[Number(word)]
+              if (!gone) throw new Error('There’s no voice word like that.')
+              await setAndKeep({ speechWords: was.filter((_, i) => i !== Number(word)) })
+              return { say: `Forgot “${gone.meant}”`, undo: () => void setAndKeep({ speechWords: was }) }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...speechModelCommands(speechModels.models, speechModels.language),
+    {
       name: 'add-clipboard-picture',
       title: 'Add the clipboard picture',
       description:
@@ -3942,7 +3994,14 @@ export default function App() {
     window.mine.events.emit('message.sent', { via: 'text', to: 'agent' })
     void convo.send(text, 'text')
   }
-  const speech = useSpeech(voiceRef, (text) => void route(text, 'voice'), !!settings?.handsFree, settings?.microphone ?? '')
+  const onSpoken = (text: string) => {
+    // the person's fixes for misheard words, and the ums out, before anything sees it
+    const tidy = tidySpeech(text, { words: settings?.speechWords, dropFillers: settings?.dropFillers })
+    // the message shows these edits happening as it lands
+    rememberEdits(tidy, tidy ? speechEdits(text, tidy) : null)
+    if (tidy) void route(tidy, 'voice')
+  }
+  const speech = useSpeech(voiceRef, onSpoken, !!settings?.handsFree, settings?.microphone ?? '')
   speechRef.current = speech
 
   // typing "/" lists the agent's slash commands, and mine's own few
@@ -4279,6 +4338,10 @@ export default function App() {
         speech={speech.status}
         handsFree={!!settings.handsFree}
         onHandsFree={(on) => void setAndKeep({ handsFree: on })}
+        dropFillers={settings.dropFillers !== false}
+        onDropFillers={(on) => void setAndKeep({ dropFillers: on })}
+        speechWords={settings.speechWords ?? []}
+        onSpeechWords={(speechWords) => void setAndKeep({ speechWords })}
         clipboardImages={settings.clipboardImages !== false}
         onClipboardImages={(on) => (void setAndKeep({ clipboardImages: on }), on || setOffer(null))}
         cameras={cameras}
@@ -4504,7 +4567,7 @@ export default function App() {
                 onOpen={openScreen}
                 onCreate={() => openScreen(screensApi.create().id)}
                 onScreenSettings={openScreenSettings}
-                onDuplicate={(id) => say(`Made ${duplicateScreen(id).copy.name}.`)}
+                onDuplicate={(id) => duplicateScreen(id).copy.id}
                 onMarket={() => showStage({ kind: 'market' })}
                 onSettings={() => openSettings()}
                 onMove={screensApi.moveInMenu}
@@ -4874,4 +4937,79 @@ export default function App() {
       </CommandShelfContext.Provider>
     </AbilitiesContext.Provider>
   )
+}
+
+/** Choosing the speech model and its language, and deleting ones not in use. */
+function speechModelCommands(models: SpeechModel[], language: string): AppCommand[] {
+  if (!models.length) return []
+  const chosen = models.find((m) => m.chosen)
+  const spare = models.filter((m) => m.downloaded && !m.chosen)
+  const cmds: AppCommand[] = [
+    {
+      name: 'choose-speech-model',
+      title: 'Choose the speech model',
+      description:
+        'Pick which model turns the person’s voice into text, on this computer. Streaming ones show the words as they’re said; the others write it down when the person stops. One that isn’t downloaded yet downloads from Hugging Face.',
+      examples: ['use Nemotron for my voice', 'switch the speech model to Cohere', 'use the streaming speech model', 'go back to Parakeet'],
+      params: {
+        model: {
+          description: 'Which speech model',
+          options: models.map((m) => ({ value: m.id, description: `${m.label}: ${m.about}${m.downloaded ? '' : ' (downloads first)'}` })),
+        },
+      },
+      canUndo: true,
+      run: async ({ model }: Record<string, string>) => {
+        const m = models.find((x) => x.id === model)
+        if (!m) throw new Error('There’s no speech model like that.')
+        const was = chosen?.id
+        const s = await window.mine.speech.use(m.id)
+        return {
+          say: s.state === 'downloading' ? `Downloading ${m.label}` : `Using ${m.label}`,
+          undo: was ? () => void window.mine.speech.use(was) : undefined,
+        }
+      },
+    },
+  ]
+  if (chosen)
+    cmds.push({
+      name: 'choose-speech-language',
+      title: 'Choose the language to listen for',
+      description: `Tell the speech model (${chosen.label}) which language the person speaks${chosen.detects ? ', or let it work it out' : ''}.`,
+      examples: ['I’m speaking German', 'listen for French', 'set the voice language to English', 'work out the language yourself'],
+      params: {
+        language: {
+          description: 'Which language',
+          options: [
+            ...(chosen.detects ? [{ value: 'auto', description: 'Work it out from what it hears' }] : []),
+            ...chosen.languages.map((l) => ({ value: l, description: languageName(l) })),
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ language: code }: Record<string, string>) => {
+        const next = code === 'auto' ? '' : code
+        if (next && !chosen.languages.includes(next)) throw new Error(`${chosen.label} doesn’t know that language.`)
+        const was = language
+        await window.mine.speech.setLanguage(next)
+        return { say: next ? `Listening for ${languageName(next)}` : 'Working out the language', undo: () => void window.mine.speech.setLanguage(was) }
+      },
+    })
+  if (spare.length)
+    cmds.push({
+      name: 'delete-speech-model',
+      title: 'Delete a speech model',
+      description: 'Delete a downloaded speech model that isn’t in use, to free the space. It can be downloaded again.',
+      examples: ['delete the Parakeet model', 'remove the speech models I’m not using', 'free up space from Cohere', 'delete Kroko'],
+      params: {
+        model: { description: 'Which downloaded model', options: spare.map((m) => ({ value: m.id, description: m.label })) },
+      },
+      canUndo: false,
+      run: async ({ model }: Record<string, string>) => {
+        const m = spare.find((x) => x.id === model)
+        if (!m) throw new Error('That one isn’t downloaded, or it’s in use.')
+        await window.mine.speech.remove(m.id)
+        return { say: `Deleted ${m.label}` }
+      },
+    })
+  return cmds
 }

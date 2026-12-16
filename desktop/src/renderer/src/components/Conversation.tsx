@@ -9,6 +9,24 @@ import { Check, Copy, Pencil, RotateCcw, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { statusOf, ToolChip } from './ToolChip'
 import { ImageThumbs, ToolImages } from './ToolImages'
+import { SpokenEdits } from './SpokenEdits'
+import { editsDone, editsFor } from '@/lib/spokenEdits'
+
+/** What the person said or typed. Something just said shows its tidying happen first, once. */
+function SaidText({ id, text, voice }: { id: string; text: string; voice: boolean }) {
+  const [edits, setEdits] = useState(() => (voice ? editsFor(id, text) : null))
+  if (edits)
+    return (
+      <SpokenEdits
+        edits={edits}
+        onDone={() => {
+          editsDone(id)
+          setEdits(null)
+        }}
+      />
+    )
+  return <Markdown text={text} breaks />
+}
 
 // The harness loading its own tool definitions: not the person's concern.
 const HIDDEN = new Set(['ToolSearch'])
@@ -243,7 +261,7 @@ export function Conversation({
                   you {t.via === 'voice' ? 'said' : 'typed'}
                 </p>
                 <div className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
-                  <Markdown text={t.text} breaks />
+                  <SaidText id={t.id} text={t.text} voice={t.via === 'voice'} />
                 </div>
                 {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
                 {t.text.trim() && <MessageActions end text={t.text} onEdit={onEdit && (() => onEdit(t.text))} />}

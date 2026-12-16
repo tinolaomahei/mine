@@ -51,6 +51,14 @@ function describe(a: PermissionAsk): { verb: string; detail?: string; code?: str
         note: 'It sees whatever is in front of your camera right now. “Allow all” doesn’t cover the camera.',
       }
     }
+    case 'add_voice_words': {
+      const heard = (i as { heard?: unknown })?.heard
+      return {
+        verb: `put back “${field(i, 'word') ?? ''}” when the speech model writes`,
+        code: Array.isArray(heard) ? heard.map((h) => `“${String(h)}”`).join('\n') : undefined,
+        note: 'Every time you say one of these, it’s swapped before your message goes. You can forget the word in Settings, Voice.',
+      }
+    }
     case 'connection_approvals': {
       // a job asking up front for the kinds of change its workers will make
       const rules = (i as { rules?: unknown })?.rules

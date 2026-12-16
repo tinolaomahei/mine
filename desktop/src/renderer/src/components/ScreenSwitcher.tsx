@@ -54,8 +54,8 @@ export function ScreenSwitcher({
   onOpen: (id: string) => void
   onCreate: () => void
   onScreenSettings: (id: string) => void
-  /** Copy a screen beside itself and open the copy. Deleting lives in the screen's settings, out of easy reach. */
-  onDuplicate: (id: string) => void
+  /** Copy a screen to the end of its group and open the copy, returning its id so it can be named. Deleting lives in the screen's settings, out of easy reach. */
+  onDuplicate: (id: string) => string | null
   onMarket: () => void
   onSettings: () => void
   /** Move a row. Returns the id of the group it made, when it was dropped on a screen. */
@@ -232,7 +232,7 @@ export function ScreenSwitcher({
                   <button type="button" onClick={() => go(() => onScreenSettings(s.id))} aria-label={`Settings for ${s.name}`} className={iconBtn}>
                     <SlidersHorizontal className="size-3.5" />
                   </button>
-                  <button type="button" onClick={() => go(() => onDuplicate(s.id))} aria-label={`Duplicate ${s.name}`} title="Duplicate" className={iconBtn}>
+                  <button type="button" onClick={() => setNaming(onDuplicate(s.id))} aria-label={`Duplicate ${s.name}`} title="Duplicate" className={iconBtn}>
                     <CopyPlus className="size-3.5" />
                   </button>
                 </span>

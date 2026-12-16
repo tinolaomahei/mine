@@ -12,8 +12,10 @@ const plain = (err: unknown) => (err instanceof Error ? err.message.replace(/^Er
 
 /**
  * Tap to talk, tap to send. Or, hands-free, the mic stays on and each thing
- * the person says is picked up when they stop talking. Audio is decoded by
- * Parakeet on this computer, and the text goes to `onText`.
+ * the person says is picked up when they stop talking. Audio is decoded on this
+ * computer by the speech model chosen in Settings, and the text goes to `onText`.
+ * A streaming model shows the words as they're said; the others write it down
+ * once the person stops.
  */
 export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text: string) => void, handsFree = false, microphone = '') {
   const [status, setStatus] = useState<SpeechStatus | null>(null)
@@ -25,6 +27,8 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
   /** What the person has said so far, while they're still saying it. */
   const [words, setWords] = useState('')
   const recorder = useRef<Recorder | null>(null)
+  /** Tap to talk is going to a streaming model, which has the words as they come. */
+  const streamed = useRef(false)
   const onTextRef = useRef(onText)
   onTextRef.current = onText
   const voiceNow = useRef<VoiceState>('quiet')
@@ -108,27 +112,10 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
     // a different microphone chosen: listen again through that one
   }, [wantEars, setLevel, microphone])
 
-  // tap to talk: decode what's been said so far about once a second, for the preview
+  // tap to talk with a streaming model: its words so far, as they come
   useEffect(() => {
-    if (mic !== 'listening') return
-    let live = true
-    let busy = false
-    const tick = setInterval(() => {
-      const r = recorder.current
-      if (busy || !r) return
-      const samples = r.snapshot()
-      if (seconds(samples) < 0.5) return
-      busy = true
-      window.mine.speech
-        .transcribe(samples)
-        .then((text) => live && recorder.current === r && setWords(text))
-        .catch(() => {})
-        .finally(() => (busy = false))
-    }, 1000)
-    return () => {
-      live = false
-      clearInterval(tick)
-    }
+    if (mic !== 'listening' || !streamed.current) return
+    return window.mine.speech.onHearing((text) => recorder.current && setWords(text))
   }, [mic])
 
   const stop = useCallback(async () => {
@@ -137,14 +124,18 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
     recorder.current = null
     setWords('')
     const samples = await r.stop()
+    const stream = streamed.current
+    streamed.current = false
     if (seconds(samples) < 0.35) {
+      if (stream) void window.mine.speech.end().catch(() => {})
       setMic('idle')
       setNote('That was too short. Tap, talk, then tap again.')
       return
     }
     setMic('thinking')
     try {
-      const text = await window.mine.speech.transcribe(samples)
+      // a streaming model has had it all already, and only has the last words to let out
+      const text = stream ? await window.mine.speech.end() : await window.mine.speech.transcribe(samples)
       setMic('idle')
       if (!text) setNote('I didn’t catch any words. Try again a little closer to the mic.')
       else onTextRef.current(text)
@@ -156,24 +147,31 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
 
   const start = useCallback(async () => {
     setNote(null)
-    const r = new Recorder(setLevel, () => void stop())
+    const stream = status?.state === 'ready' && status.streaming
+    const r = new Recorder(setLevel, () => void stop(), stream ? (chunk) => window.mine.speech.feed(chunk) : undefined)
     try {
+      if (stream) await window.mine.speech.begin()
+      streamed.current = stream
       await r.start()
       recorder.current = r
       setMic('listening')
     } catch (err) {
       await r.cancel()
+      if (streamed.current) void window.mine.speech.end().catch(() => {})
+      streamed.current = false
       setMic('blocked')
       // openMicrophone already says which it was (not allowed, in use, none)
       setNote(plain(err))
     }
-  }, [setLevel, stop])
+  }, [setLevel, stop, status])
 
   const cancel = useCallback(async () => {
     const r = recorder.current
     recorder.current = null
     setWords('')
     await r?.cancel()
+    if (streamed.current) void window.mine.speech.end().catch(() => {})
+    streamed.current = false
     setMic('idle')
   }, [])
 
