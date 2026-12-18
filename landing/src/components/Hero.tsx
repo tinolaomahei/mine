@@ -82,7 +82,8 @@ export function Hero() {
         </h1>
         <p className="hero-lede">
           mine is a desktop AI harness that begins as one button. Tell it what you do and which tools you use. It
-          learns the rest a task at a time, and grows into a workspace that only fits you.
+          connects them, builds widgets on your live data, and grows a task at a time into a workspace that only fits
+          you.
         </p>
         <div className="hero-actions">
           <DownloadButton />

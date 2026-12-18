@@ -44,8 +44,13 @@ export function Connect() {
             are no keys to hunt for and no setup screens to click through.
           </p>
           <p className="body">
-            You get a single link. Work down the page, sign in to each, and come back to the same page whenever a
-            token runs out.
+            You get a single checklist. Work down it, sign in to each, and come back to it whenever a token runs out.
+            There are more than twenty services built in, from Jira and Linear to Google Calendar and PostHog, and your
+            agent can wire up any web API or MCP server that isn’t.
+          </p>
+          <p className="body">
+            Connections belong to screens, so two clients on Jira can be two accounts that never see each other. Your
+            tokens stay encrypted on your computer or in a vault of your own, and your agent never holds one.
           </p>
         </div>
 
@@ -90,7 +95,7 @@ export function Connect() {
             ))}
           </ul>
           <p className="checklist-foot">
-            {done === services.length ? 'All connected. mine can start working.' : 'Sign-ins happen in your browser. mine never sees your password.'}
+            {done === services.length ? 'All connected. mine can start working.' : 'Sign-ins happen in your browser. mine never sees your password, and your agent never sees a token.'}
           </p>
         </div>
       </div>

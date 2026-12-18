@@ -1,5 +1,7 @@
 import { Hero } from './components/Hero'
 import { Connect } from './components/Connect'
+import { Widgets } from './components/Widgets'
+import { Abilities } from './components/Abilities'
 import { Intent } from './components/Intent'
 import { Workflows } from './components/Workflows'
 import { Growth } from './components/Growth'
@@ -22,7 +24,9 @@ export default function App() {
           mine
         </a>
         <div className="edge-links">
+          <a href="#widgets">Widgets</a>
           <a href="#learns">How it learns</a>
+          <a href="#inside">What’s in it</a>
           <a href="#engine">Under the hood</a>
           <a href="#contribute">Contribute</a>
           <a href={DISCORD} className="edge-icon" aria-label="Join mine on Discord">
@@ -42,11 +46,13 @@ export default function App() {
       <main>
         <Hero />
         <Connect />
+        <Widgets />
         <Intent />
         <Workflows />
         <Arrange />
         <Growth />
         <Team />
+        <Abilities />
         <Engine />
         <Download />
         <Contribute />
