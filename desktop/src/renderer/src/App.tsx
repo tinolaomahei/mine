@@ -69,6 +69,7 @@ import { useSpeech } from '@/lib/useSpeech'
 import { languageName, useSpeechModels } from '@/lib/useSpeechModels'
 import { useUpdates } from '@/lib/useUpdates'
 import { useUsageEvents } from '@/lib/useUsageEvents'
+import { setAllSaid } from '@/lib/saidOpen'
 
 type Mode = 'voice' | 'type'
 
@@ -2118,6 +2119,28 @@ export default function App() {
       run: ({ way }) => {
         switchTo(way === 'type' ? 'type' : 'voice')
         return { quiet: true }
+      },
+    },
+    {
+      name: 'show-spoken-words',
+      title: 'Show what I said',
+      description:
+        'Show or hide the words of everything the person said in the conversation. Spoken messages sit behind a waveform until opened; clicking one opens just that one.',
+      examples: ['show what I said', 'show the words of my messages', 'hide my spoken messages', 'collapse what I said'],
+      where: ['conversation'],
+      params: {
+        state: {
+          description: 'Show or hide',
+          options: [
+            { value: 'show', description: 'Show the words of every spoken message' },
+            { value: 'hide', description: 'Put every spoken message back behind its waveform' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: ({ state }) => {
+        const was = setAllSaid(state !== 'hide')
+        return { quiet: true, undo: () => void setAllSaid(was) }
       },
     },
     {

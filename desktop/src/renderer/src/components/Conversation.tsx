@@ -11,9 +11,65 @@ import { statusOf, ToolChip } from './ToolChip'
 import { ImageThumbs, ToolImages } from './ToolImages'
 import { SpokenEdits } from './SpokenEdits'
 import { editsDone, editsFor } from '@/lib/spokenEdits'
+import { useSaidOpen } from '@/lib/saidOpen'
 
-/** What the person said or typed. Something just said shows its tidying happen first, once. */
+const BARS = 36
+
+/** A waveform for something said: made up, but always the same for the same message. */
+function barsOf(id: string, text: string) {
+  let h = 2166136261
+  for (const c of id + text.length) h = Math.imul(h ^ c.charCodeAt(0), 16777619)
+  const next = () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909)
+    return ((h >>> 0) % 1000) / 1000
+  }
+  // speech comes in phrases: a slow swell under quick variation, tapering at the ends
+  const phase = next() * Math.PI * 2
+  return Array.from({ length: BARS }, (_, i) => {
+    const swell = 0.55 + 0.45 * Math.sin(phase + i * 0.45)
+    const taper = Math.min(1, (i + 1) / 4, (BARS - i) / 4)
+    return Math.max(0.14, Math.min(1, (0.25 + next() * 0.75) * swell * taper))
+  })
+}
+
+/** About how long it took to say, at an easy speaking pace. */
+const spokenFor = (text: string) => {
+  const s = Math.max(1, Math.round((text.trim().split(/\s+/).length / 150) * 60))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** What the person said or typed. Something said sits behind a waveform until it's opened. */
 function SaidText({ id, text, voice }: { id: string; text: string; voice: boolean }) {
+  const [shown, toggle] = useSaidOpen(id)
+  if (!voice) return <Words id={id} text={text} voice={false} />
+  return (
+    <>
+      <button
+        type="button"
+        className="said-wave"
+        aria-expanded={shown}
+        aria-label={shown ? 'Hide what you said' : 'Show what you said'}
+        title={shown ? 'Hide the words' : 'Show the words'}
+        onClick={toggle}
+      >
+        <span className="said-wave-bars" aria-hidden="true">
+          {barsOf(id, text).map((v, i) => (
+            <span key={i} style={{ ['--h' as string]: v, ['--i' as string]: i }} />
+          ))}
+        </span>
+        <span className="said-wave-time">{spokenFor(text)}</span>
+      </button>
+      {shown && (
+        <div className="said-words">
+          <Words id={id} text={text} voice />
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The words themselves. Something just said shows its tidying happen first, once. */
+function Words({ id, text, voice }: { id: string; text: string; voice: boolean }) {
   const [edits, setEdits] = useState(() => (voice ? editsFor(id, text) : null))
   if (edits)
     return (
