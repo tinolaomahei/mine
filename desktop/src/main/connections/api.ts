@@ -76,12 +76,14 @@ export async function apiWrite(opts: {
   /** A multipart body (connections/multipart.ts) and its content type, boundary and all. */
   form?: { blob: Blob; type: string }
   headers?: Record<string, string>
+  /** A big body (files, or a JSON body read from a file) takes longer than a small change. */
+  long?: boolean
 }): Promise<unknown> {
   const body = opts.form?.blob ?? (opts.body === undefined ? undefined : typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body))
   const type = opts.form ? opts.form.type : body !== undefined ? 'application/json' : undefined
   const headers: Record<string, string> = { ...opts.headers, accept: 'application/json', ...(type ? { 'content-type': type } : {}) }
   // a few big files take longer than a JSON change
-  const timeout = opts.form ? 5 * 60_000 : TIMEOUT
+  const timeout = opts.form || opts.long ? 5 * 60_000 : TIMEOUT
   const { res: r, url } = await opts.send({ method: opts.method, path: opts.path, query: opts.query, headers, body, redirect: 'error', timeout })
   const text = await r.text()
   if (r.status === 401) throw Object.assign(new Error(`${url.host} said no (401). The token may be wrong or expired.`), { unauthorized: true, status: 401 })

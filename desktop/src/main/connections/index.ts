@@ -1366,7 +1366,7 @@ async function agentCall(req: Record<string, any>, ask: Ask, jobOf: JobOf) {
   // the verb, not method: the pipe's envelope uses method for its own name
   const method = String(req.verb || 'GET').toUpperCase()
   if (method === 'GET') {
-    if (req.body !== undefined || req.files !== undefined) throw new Error('A GET has no body or files.')
+    if (req.body !== undefined || req.files !== undefined || req.bodyFile !== undefined) throw new Error('A GET has no body or files.')
     if (req.headers !== undefined) throw new Error('Extra headers go with changes only.')
     return callService(c, { path: String(req.path ?? ''), query: req.query, format: req.format })
   }
@@ -1391,6 +1391,9 @@ async function agentWrite(c: Connection, method: string, req: Record<string, any
   const fields = req.fields === undefined ? undefined : checkFormFields(req.fields)
   if (files && req.body !== undefined) throw new Error('Send body or files, not both. Extra text parts go in fields.')
   if (fields && !files) throw new Error('fields are the text parts that go with files. Without files, send a JSON body.')
+  if (req.bodyFile !== undefined && (files || req.body !== undefined)) throw new Error('Send one of body, bodyFile or files.')
+  // read once, before anyone is asked: what the person OKs is exactly what's sent
+  const fromFile = req.bodyFile === undefined ? undefined : readBodyFile(req.bodyFile)
   if (files && vaultOn()) await vaultTakesUploads()
 
   const run = req.run ? String(req.run) : undefined
@@ -1401,13 +1404,22 @@ async function agentWrite(c: Connection, method: string, req: Record<string, any
   if (!standing) {
     const shown = files
       ? { files: files.map((f) => ({ field: f.field, name: f.name, size: sizeText(f.size) })), ...(fields ? { fields } : {}), ...(headers ? { headers } : {}) }
-      : { ...(headers ? { headers } : {}), ...(req.body !== undefined ? { body: req.body } : {}) }
+      : fromFile
+        ? { bodyFile: fromFile.path, size: sizeText(fromFile.size), starts: fromFile.starts, ...(headers ? { headers } : {}) }
+        : { ...(headers ? { headers } : {}), ...(req.body !== undefined ? { body: req.body } : {}) }
     const r = await ask(`${c.name}: ${method} ${path}`, shown, run, c.name, undefined, { once: true, grant: offerFor(c, method, path, job) })
     if (!r.allow) throw new Error(r.message ?? 'The person said no.')
     used = r.grant
   }
   const once = async (fresh: boolean) =>
-    apiWrite({ send: sender(c, fresh), method: method as WriteVerb, path, query, headers, ...(files ? { form: await formOf(files, fields) } : { body: req.body }) })
+    apiWrite({
+      send: sender(c, fresh),
+      method: method as WriteVerb,
+      path,
+      query,
+      headers,
+      ...(files ? { form: await formOf(files, fields) } : fromFile ? { body: fromFile.text, long: true } : { body: req.body }),
+    })
   let result: unknown
   try {
     result = await once(false)
@@ -1418,7 +1430,7 @@ async function agentWrite(c: Connection, method: string, req: Record<string, any
   }
   if (used) {
     const g = grantFor(c.id, method, path, job?.id)
-    if (g) logUse(g, { method, path, files: names, job: job?.id })
+    if (g) logUse(g, { method, path, files: fromFile ? [basename(fromFile.path)] : names, job: job?.id })
   }
   return result
 }
@@ -1561,6 +1573,41 @@ function checkFiles(c: Connection, raw: unknown): FilePart[] {
   return parts
 }
 
+/** The biggest bodyFile: well inside what a vault's /call holds in memory. */
+const BODY_FILE_MB = 20
+
+/**
+ * A change's JSON body, read by mine from a .json file on disk (bodyFile), so a big one
+ * (a whole agent session for a trajectory model) never passes through the agent. Same
+ * rules as uploads: a full path, never inside mine's own folder. It must parse as JSON;
+ * it's sent as written, and nothing in it is filled.
+ */
+function readBodyFile(raw: unknown): { path: string; text: string; size: number; starts: string } {
+  const given = typeof raw === 'string' ? raw : ''
+  if (!given || !isAbsolute(given)) throw new Error(`bodyFile is the full path of a .json file${given ? `, not ${given}` : ''}.`)
+  let real: string
+  let size: number
+  try {
+    real = realpathSync(given)
+    const st = statSync(real)
+    if (!st.isFile()) throw new Error(`${given} isn’t a file.`)
+    size = st.size
+  } catch (err) {
+    throw new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? `${given} isn’t there.` : (err as Error).message)
+  }
+  if (inMine(real)) throw new Error(`${given} is in mine’s own folder, which is never uploaded.`)
+  if (extname(real).toLowerCase() !== '.json') throw new Error(`bodyFile is a .json file, not ${basename(real)}.`)
+  if (size > mb(BODY_FILE_MB)) throw new Error(`${basename(real)} is ${sizeText(size)}; a bodyFile can be up to ${BODY_FILE_MB} MB.`)
+  const text = readFileSync(real, 'utf8').replace(/^﻿/, '')
+  try {
+    JSON.parse(text)
+  } catch {
+    throw new Error(`${basename(real)} isn’t valid JSON.`)
+  }
+  const starts = text.length > 300 ? `${text.slice(0, 300)}…` : text
+  return { path: real, text, size, starts }
+}
+
 function checkFormFields(raw: unknown): Record<string, string> {
   const o = record(raw)
   const entries = Object.entries(o)
@@ -1603,7 +1650,7 @@ async function agentTools(req: Record<string, any>) {
   const up = uploadsOf(c)
   return {
     kind: writes.length ? `web API: reads with GET; changes with ${writes.join(', ')}, each one after the person says yes, or under a standing approval they gave` : 'web API (GET only)',
-    ...(writes.length ? { change: `connection_call { connection, method: "${writes[0]}", path, body } makes one change, after the person OKs it. Sources only read.` } : {}),
+    ...(writes.length ? { change: `connection_call { connection, method: "${writes[0]}", path, body } makes one change, after the person OKs it. A body too big to write out goes as bodyFile: the full path of a .json file, up to ${BODY_FILE_MB} MB, that mine reads and sends as is. Sources only read.` } : {}),
     ...(up
       ? {
           uploads: up.files
