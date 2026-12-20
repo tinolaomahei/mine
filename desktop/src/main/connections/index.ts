@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { basename, extname, isAbsolute, join, relative } from 'node:path'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import {
   CONNECTION_ID,
@@ -1608,6 +1608,34 @@ function readBodyFile(raw: unknown): { path: string; text: string; size: number;
   return { path: real, text, size, starts }
 }
 
+/**
+ * Where to write a call's answer instead of handing it back (responseFile), so a long one
+ * never passes through the agent: a .json file in a folder that's already there, never
+ * inside mine's own folder. It's written whole, replacing what was there.
+ */
+function checkResponseFile(raw: unknown): string {
+  const given = typeof raw === 'string' ? raw : ''
+  if (!given || !isAbsolute(given)) throw new Error(`responseFile is the full path of a .json file to write${given ? `, not ${given}` : ''}.`)
+  if (extname(given).toLowerCase() !== '.json') throw new Error(`responseFile is a .json file, not ${basename(given)}.`)
+  let folder: string
+  try {
+    folder = realpathSync(dirname(given))
+    if (!statSync(folder).isDirectory()) throw new Error(`${dirname(given)} isn’t a folder.`)
+  } catch (err) {
+    throw new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? `${dirname(given)} isn’t there.` : (err as Error).message)
+  }
+  const target = join(folder, basename(given))
+  if (inMine(target)) throw new Error(`${given} is in mine’s own folder, which agents never write to.`)
+  try {
+    // a link could lead the write anywhere, so only a plain file (or none yet)
+    const st = lstatSync(target)
+    if (!st.isFile()) throw new Error(`${given} isn’t a plain file.`)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+  return target
+}
+
 function checkFormFields(raw: unknown): Record<string, string> {
   const o = record(raw)
   const entries = Object.entries(o)
@@ -1775,8 +1803,14 @@ export function connectionsPipe(ask: Ask, jobOf: JobOf) {
     },
     connectionTools: (req: Record<string, any>) => agentTools(req),
     connectionCall: async (req: Record<string, any>) => {
+      // checked before the call, so a bad path never costs one
+      const out = req.responseFile === undefined ? undefined : checkResponseFile(req.responseFile)
       const v = await agentCall(req, ask, jobOf)
       const text = typeof v === 'string' ? v : JSON.stringify(v)
+      if (out) {
+        writeFileSync(out, text)
+        return `Saved the answer (${sizeText(Buffer.byteLength(text))}) to ${out}.`
+      }
       return text.length > 20_000 ? `${text.slice(0, 20_000)}\n… (cut at 20,000 characters; ask for less)` : text
     },
     saveSource: (req: Record<string, any>) => (seen(String(req.connection ?? ''), screenFor(req)), saveSource(req, 'agent')),
