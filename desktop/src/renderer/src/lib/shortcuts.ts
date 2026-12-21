@@ -6,7 +6,7 @@
 export const MAC = typeof window !== 'undefined' && window.mine?.platform === 'darwin'
 
 /** A key with modifiers. mod is Ctrl, or ⌘ on a Mac. */
-export type Combo = { key: string; mod?: boolean; shift?: boolean; alt?: boolean }
+export type Combo = { key: string; mod?: boolean; shift?: boolean; alt?: boolean; /** Ctrl itself, on a Mac where mod is ⌘. */ ctrl?: boolean }
 
 export type ShortcutId =
   | 'new-conversation'
@@ -23,6 +23,8 @@ export type ShortcutId =
   | 'shortcuts'
   | 'choose-folder'
   | 'explorer'
+  | 'terminal'
+  | 'new-terminal'
 
 type Entry = {
   label: string
@@ -64,6 +66,8 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
     items: [
       { id: 'choose-folder', label: 'Choose the working folder', combo: { key: 'o', mod: true } },
       { id: 'explorer', label: 'File explorer', combo: { key: 'e', mod: true, shift: true } },
+      { id: 'terminal', label: 'Show or hide the terminal', combo: { win: { key: '`', mod: true }, mac: { key: '`', ctrl: true } } },
+      { id: 'new-terminal', label: 'New terminal tab', combo: { win: { key: '~', mod: true, shift: true }, mac: { key: '~', shift: true, ctrl: true } } },
       { label: 'Save a file in the explorer', shown: { win: 'Ctrl+S', mac: '⌘S' } },
       { label: 'Close a file in the explorer', shown: { win: 'Ctrl+W', mac: '⌘W' } },
       { label: 'Next file in the explorer', shown: { win: 'Ctrl+Tab', mac: 'Ctrl+Tab' } },
@@ -87,7 +91,7 @@ const NAMES: Record<string, [string, string]> = {
 /** A combo as the person would read it: "Ctrl+Shift+T" here, "⌘⇧T" on a Mac. */
 export function comboText(c: Combo) {
   const key = NAMES[c.key]?.[MAC ? 1 : 0] ?? (c.key.length === 1 ? c.key.toUpperCase() : c.key)
-  if (MAC) return `${c.mod ? '⌘' : ''}${c.alt ? '⌥' : ''}${c.shift ? '⇧' : ''}${key}`
+  if (MAC) return `${c.ctrl ? '⌃' : ''}${c.mod ? '⌘' : ''}${c.alt ? '⌥' : ''}${c.shift ? '⇧' : ''}${key}`
   return [c.mod && 'Ctrl', c.alt && 'Alt', c.shift && 'Shift', key].filter(Boolean).join('+')
 }
 
@@ -107,7 +111,7 @@ export function keysFor(id: ShortcutId) {
 function matches(e: KeyboardEvent, c: Combo) {
   const mod = MAC ? e.metaKey : e.ctrlKey
   const other = MAC ? e.ctrlKey : e.metaKey
-  return !!c.mod === mod && !other && !!c.shift === e.shiftKey && !!c.alt === e.altKey && e.key.toLowerCase() === c.key.toLowerCase()
+  return !!c.mod === mod && (MAC ? !!c.ctrl === other : !other) && !!c.shift === e.shiftKey && !!c.alt === e.altKey && e.key.toLowerCase() === c.key.toLowerCase()
 }
 
 /** Which shortcut a key press is, if any. Screens 1 to 9 come back as their number. */

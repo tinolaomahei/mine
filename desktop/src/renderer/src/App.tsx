@@ -44,6 +44,7 @@ import { useScreens } from '@/lib/useScreens'
 import { cn } from '@/lib/utils'
 import { DecisionsSetup } from '@/components/DecisionsSetup'
 import { Explorer, type ExplorerHandle } from '@/components/Explorer'
+import { TerminalDrawer, type TerminalHandle } from '@/components/Terminal'
 import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { ApprovalsTray, type AskGroup } from '@/components/ApprovalsTray'
@@ -486,6 +487,8 @@ export default function App() {
     setSettings(await window.mine.settings.pickWorkdir())
   }
   const explorerRef = useRef<ExplorerHandle>(null)
+  const terminalRef = useRef<TerminalHandle>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
   /** The explorer once it's on the page (it may have only just been opened), or null if it doesn't come. */
   const explorerReady = async () => {
     for (let i = 0; i < 60 && !explorerRef.current; i++) await new Promise((r) => requestAnimationFrame(r))
@@ -504,6 +507,8 @@ export default function App() {
     () =>
       window.mine.onShortcut((name) => {
         if (name !== 'close-tab') return
+        // in a shell, Ctrl+W is the shell's (delete a word)
+        if (terminalRef.current?.ctrlW()) return
         // with the explorer open, never the window, even from the chat over it
         if (explorerOpen.current) explorerRef.current?.closeTab()
         else window.close()
@@ -2558,6 +2563,21 @@ export default function App() {
       },
     },
     {
+      name: 'terminal-here',
+      where: ['explorer'],
+      title: 'Open a terminal here',
+      description: 'Open a terminal tab in the folder showing in the file explorer.',
+      examples: ['open a terminal here', 'terminal in this folder', 'open powershell here'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const folder = explorerRef.current?.folder() ?? explorer?.root
+        if (!folder) throw new Error('The file explorer isn’t open.')
+        terminalRef.current?.open(undefined, folder)
+        return { quiet: true }
+      },
+    },
+    {
       name: 'close-explorer',
       where: ['explorer'],
       title: 'Close the file explorer',
@@ -4213,6 +4233,8 @@ export default function App() {
       shortcuts: () => openSettingsRef.current('shortcuts'),
       'choose-folder': () => void window.mine.settings.pickWorkdir().then(setSettings),
       explorer: () => settings && setExplorer({ root: settings.workdir }),
+      terminal: () => terminalRef.current?.toggle(),
+      'new-terminal': () => terminalRef.current?.newTab(),
     }
     if (!inAppRef.current && hit !== 'settings' && hit !== 'shortcuts') return
     acts[hit]()
@@ -4225,6 +4247,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       // a question about deleting something has the keys to itself
       if (confirmShowing()) return
+      // a shell has the keys to itself: Esc, Space, Ctrl+K and the rest are its own
+      if ((e.target as HTMLElement | null)?.closest?.('[data-terminal-pane]')) return
       // a menu or popover closing on Esc has already used it
       if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
         if (speech.mic === 'listening') {
@@ -4631,6 +4655,8 @@ export default function App() {
             ) : undefined
           }
           onMinimise={inApp && chat === 'full' ? () => setChat(docked.current) : undefined}
+          onTerminal={inApp ? () => (chat === 'full' ? (setChat(docked.current), terminalRef.current?.open()) : terminalRef.current?.toggle()) : undefined}
+          terminalOpen={terminalOpen && !full}
           onStopAllowAll={allowingAll ? () => void stopAllowingAll() : undefined}
           history={
             harness && settings ? (
@@ -4716,6 +4742,7 @@ export default function App() {
                 hidden={full}
                 searching={searching}
                 style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
+                onTerminal={(folder) => terminalRef.current?.open(undefined, folder)}
                 onWorkHere={async (folder) => {
                   const r = await window.mine.settings.useWorkdir(folder)
                   if (!r.ok) return say(r.error)
@@ -4723,6 +4750,20 @@ export default function App() {
                   setExplorer(null)
                   say(`Now working in ${where(folder)}`)
                 }}
+              />
+            )}
+            {inApp && (
+              <TerminalDrawer
+                ref={terminalRef}
+                workdir={settings?.workdir}
+                covered={full}
+                style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
+                onOpenChange={(o) => {
+                  setTerminalOpen(o)
+                  // opened from a command over a full-screen conversation: show the screen it's on
+                  if (o && chatRef.current === 'full') setChat(docked.current)
+                }}
+                say={say}
               />
             )}
             {!full && (

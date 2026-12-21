@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Minimize2, Monitor, Moon, Settings as Cog, ShieldCheck, SquarePen, Sun } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Minimize2, Monitor, Moon, Settings as Cog, ShieldCheck, SquarePen, SquareTerminal, Sun } from 'lucide-react'
 import type { ThemePref } from '@shared/ipc'
 import { keysFor } from '@/lib/shortcuts'
 import { Button } from '@/components/ui/button'
@@ -77,6 +77,8 @@ export function TitleBar({
   onStopAllowAll,
   folder,
   nav,
+  onTerminal,
+  terminalOpen,
 }: {
   canReset: boolean
   theme: ThemePref
@@ -103,6 +105,9 @@ export function TitleBar({
   folder?: ReactNode
   /** Back and forward through where the person's been. */
   nav?: { canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void }
+  /** Shows or hides the terminal drawer. */
+  onTerminal?: () => void
+  terminalOpen?: boolean
 }) {
   const t = THEMES[theme]
   const bar = useRef<HTMLElement>(null)
@@ -151,6 +156,24 @@ export function TitleBar({
       )}
 
       <div ref={right} className="flex shrink-0 items-center gap-3">
+        {onTerminal && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={onTerminal}
+                aria-label={terminalOpen ? 'Hide the terminal' : 'Open a terminal'}
+                aria-pressed={terminalOpen}
+                className={terminalOpen ? 'rounded-full bg-paper-2 text-bloom-deep' : 'rounded-full'}
+              >
+                <SquareTerminal />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{`${terminalOpen ? 'Hide the terminal' : 'Terminal'} (${keysFor('terminal')})`}</TooltipContent>
+          </Tooltip>
+        )}
+
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
