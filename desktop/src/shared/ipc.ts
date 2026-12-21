@@ -17,6 +17,7 @@ import type { ComputersState, ComputerStatus } from './computers'
 import type { KitItem, KitMode, KitsState } from './kits'
 import type { JobAction, JobSettings, JobView } from './jobs'
 import type { SpeechWord } from './speech-tidy'
+import type { TerminalExit, TerminalsInfo, TerminalStarted } from './terminal'
 
 /** What a call that can fail answers. */
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: string }
@@ -67,6 +68,8 @@ export type Settings = {
   jobs?: Partial<JobSettings>
   /** Offer a picture copied to the clipboard (a snip) for the next message. On unless turned off. */
   clipboardImages?: boolean
+  /** The shell a new terminal tab opens with (a ShellInfo id). Unset: the best one here. */
+  terminalShell?: string
 }
 
 /** A picture from the clipboard, kept as a PNG in the temp folder. */
@@ -428,6 +431,27 @@ export interface MineApi {
     /** Claude Code's own sign-in for that computer (from `claude setup-token`), or null to take it away. */
     agent(computer: string, token: string | null): Promise<Answer<void>>
     onChange(cb: (s: KitsState) => void): Unsubscribe
+  }
+  /**
+   * The terminal drawer's shells. Only the window writes to one, from the
+   * person's keystrokes; no command, MCP tool or pipe does.
+   */
+  terminal: {
+    /** The shells here (and on the person's other computers), terminals of their own, and the one to open with. */
+    info(fresh?: boolean): Promise<TerminalsInfo>
+    start(shell: string, cwd: string | undefined, cols: number, rows: number): Promise<Answer<TerminalStarted>>
+    write(id: string, data: string): void
+    resize(id: string, cols: number, rows: number): void
+    kill(id: string): Promise<void>
+    /** Open new tabs with this shell from now on. */
+    prefer(shell: string): Promise<void>
+    /** Open a folder in a terminal app of its own (Rio, Windows Terminal). */
+    outside(id: string, cwd: string | undefined): Promise<Answer>
+    /** The clipboard's text, for a paste into a shell, and copying what's selected in one. */
+    clipRead(): Promise<string>
+    clipWrite(text: string): Promise<void>
+    onData(cb: (d: { id: string; data: string }) => void): Unsubscribe
+    onExit(cb: (e: TerminalExit) => void): Unsubscribe
   }
   files: {
     /** One folder's contents, folders first. Paths may be locations on another computer. */

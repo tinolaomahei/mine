@@ -18,6 +18,7 @@ import {
   Folder,
   FolderOpen,
   Minimize2,
+  SquareTerminal,
   RotateCw,
   X,
 } from 'lucide-react'
@@ -54,6 +55,8 @@ export type ExplorerHandle = {
   setMarkdownMode: (mode: 'preview' | 'edit') => boolean
   /** Open each folder down to a file in turn, so the person sees the way to it, then open it. False if it isn't under the root. */
   reveal: (path: string) => Promise<boolean>
+  /** The folder showing. */
+  folder: () => string
 }
 
 const MARKDOWN = /\.(md|markdown|mdx)$/i
@@ -108,9 +111,11 @@ export const Explorer = forwardRef<
     style?: React.CSSProperties
     /** A search for a file is under way (find-file): what's being looked for. */
     searching?: string
+    /** Open a terminal in the folder showing. */
+    onTerminal?: (folder: string) => void
   }
 >(function Explorer(
-  { root, file, onClose, computer, onWorkHere, workdir, hidden, style, searching },
+  { root, file, onClose, computer, onWorkHere, workdir, hidden, style, searching, onTerminal },
   ref,
 ) {
   const [history, setHistory] = useState({ stack: [root], at: 0 })
@@ -241,6 +246,7 @@ export const Explorer = forwardRef<
       return true
     },
     reveal,
+    folder: () => cwd,
   }))
 
   // unsaved edits: the window asks before closing (main shows the dialog)
@@ -522,6 +528,11 @@ export const Explorer = forwardRef<
             {onWorkHere && cwd !== workdir && (
               <button type="button" onClick={() => onWorkHere(cwd)} className="mr-1 flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-solid px-3 text-sm font-medium text-on-solid hover:bg-solid-hover" title="Make this the working folder">
                 Work here
+              </button>
+            )}
+            {onTerminal && (
+              <button type="button" onClick={() => onTerminal(cwd)} aria-label="Open a terminal here" title="Open a terminal here" className={iconButton}>
+                <SquareTerminal className="size-3.5" />
               </button>
             )}
             {!isRemote(cwd) && (

@@ -33,6 +33,7 @@ import { wireVault } from './vault'
 import { wireShare } from './share'
 import { wireConversations } from './conversations'
 import { wireFiles } from './files'
+import { stopTerminals, wireTerminal } from './terminal'
 import { wireScreenshot } from './screenshot'
 import { wireClipboardWatch } from './clipboard-watch'
 import { mediaAllowed, takeStill, wireCamera } from './camera'
@@ -415,6 +416,7 @@ app.whenReady().then(() => {
   watchTheme(() => win)
   wireData()
   wireFiles()
+  wireTerminal(() => win)
   wireScreenshot()
   wireClipboardWatch(() => win)
   wireCamera(() => win)
@@ -571,6 +573,7 @@ app.on('before-quit', () => {
   cancelAll()
   cancelSignIn()
   closeAllSessions()
+  stopTerminals()
   stopBridge()
   stopSpeech()
   void stopEvents()

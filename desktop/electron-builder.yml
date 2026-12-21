@@ -14,11 +14,13 @@ files:
   - resources/**
   - package.json
 
-# Speech recognition is a native module with its own libraries; they have to sit outside the asar.
+# Speech recognition and the terminal's pseudo-terminals are native modules with their own
+# libraries and helper programs (winpty-agent, conpty); they have to sit outside the asar.
 asarUnpack:
   - node_modules/sherpa-onnx-*/**
+  - node_modules/node-pty/**
 
-# sherpa-onnx ships prebuilt Node-API binaries, so nothing needs compiling against Electron.
+# sherpa-onnx and node-pty ship prebuilt Node-API binaries, so nothing needs compiling against Electron.
 npmRebuild: false
 
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
