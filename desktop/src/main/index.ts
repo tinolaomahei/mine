@@ -47,6 +47,7 @@ import { askPermission, dropPermissions, isAsking, wirePermissions } from './per
 import { addGrantsForJob, checkJobGrants, connectionsPipe, dataBrief, hiddenSources, pinRun, runScreenOf, screenFor, showingScreen, stopUsingVault, unpinRun, useVaultForSecrets, wireAppCalls, wireConnections, type GrantOffer } from './connections'
 import { addGrant, addJobWideGrant, wireGrants } from './connections/grants'
 import { wireUpdates } from './updates'
+import { fixDevShortcut } from './dev-shortcut'
 import { wireCollections } from './collections'
 import { wireBackup } from './backup'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
@@ -65,7 +66,8 @@ import { stopBridge } from './mcp/bridge'
 app.setName('mine')
 // Windows groups taskbar buttons by app ID; without one a dev run is filed under
 // electron.exe and wears Electron's icon. The packaged ID matches electron-builder's appId.
-if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'computer.mine.desktop' : 'computer.mine.desktop.dev')
+const APP_ID = app.isPackaged ? 'computer.mine.desktop' : 'computer.mine.desktop.dev'
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
 app.setPath('userData', process.env.MINE_USER_DATA || join(app.getPath('appData'), 'mine'))
 registerWidgetScheme()
 
@@ -406,6 +408,7 @@ function wireData() {
 }
 
 app.whenReady().then(() => {
+  fixDevShortcut(APP_ID)
   // The microphone and camera are the only permissions, and only the window gets them; widgets get the camera's frames from it (camera.ts).
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
     cb(mediaAllowed(permission, details as { requestingUrl?: string }))
