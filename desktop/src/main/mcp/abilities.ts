@@ -9,7 +9,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { compileFunction } from 'node:vm'
 import { COMMAND_GUIDE, COMMAND_NAME, type CommandsState } from '@shared/commands'
 import { WIDGET_GUIDE, WIDGET_NAME, type WidgetInfo } from '@shared/widgets'
-import { COLLECTION, dataCall } from '../data-store'
+import { COLLECTION, dataCall, type Doc } from '../data-store'
 import { downloadFile, saveLocalFile } from '../data-files'
 import { saveTheme } from '../theme-store'
 import type { ThemePatch } from '@shared/theme'
@@ -160,12 +160,12 @@ export const ABILITY_TOOLS = [
   {
     name: 'data_put',
     description:
-      'Add or replace a document (a JSON object) in a collection, creating the collection if needed. Without an id, one is made. Widgets watching the collection update straight away.',
+      'Add or replace a document (a JSON object) in a collection, creating the collection if needed. Without an id, one is made. Widgets watching the collection update straight away. Answers with the id, not the document.',
     inputSchema: obj({ collection: str, doc: { type: 'object' } }, ['collection', 'doc']),
   },
   {
     name: 'data_patch',
-    description: 'Change some fields of a document.',
+    description: 'Change some fields of a document. Each field given is replaced whole; the rest stay. Answers with a short confirmation, not the document.',
     inputSchema: obj({ collection: str, id: str, fields: { type: 'object' } }, ['collection', 'id', 'fields']),
   },
   { name: 'data_remove', description: 'Delete a document.', inputSchema: obj({ collection: str, id: str }, ['collection', 'id']) },
@@ -695,10 +695,15 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
         : { text: json(dataCall(DIR, 'collections', [])) }
     case 'data_get':
       return { text: json(dataCall(DIR, 'get', [input.collection, input.id], await hidden())) }
-    case 'data_put':
-      return { text: json(dataCall(DIR, 'put', [input.collection, input.doc])) }
-    case 'data_patch':
-      return { text: json(dataCall(DIR, 'patch', [input.collection, input.id, input.fields], await hidden())) }
+    // a write answers with a line, not the document: the agent has what it sent, and a big one costs it thousands of tokens
+    case 'data_put': {
+      const d = dataCall(DIR, 'put', [input.collection, input.doc]) as Doc
+      return { text: `Saved ${d.id} in ${input.collection}.` }
+    }
+    case 'data_patch': {
+      const d = dataCall(DIR, 'patch', [input.collection, input.id, input.fields], await hidden()) as Doc
+      return { text: `Changed ${Object.keys(input.fields as object).join(', ') || 'nothing'} on ${d.id} in ${input.collection}.` }
+    }
     case 'data_remove':
       return { text: dataCall(DIR, 'remove', [input.collection, input.id], await hidden()) ? 'Removed.' : 'There was no such document.' }
     case 'save_file': {
