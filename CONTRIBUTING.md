@@ -21,7 +21,7 @@ pnpm install
 pnpm run dev
 ```
 
-The landing page lives in `landing/` and runs the same way, but with npm. [`desktop/README.md`](desktop/README.md) explains how the app fits together, and it's worth a read before you change anything in the main process.
+The landing page lives in `landing/` and runs the same way. [`desktop/README.md`](desktop/README.md) explains how the app fits together, and it's worth a read before you change anything in the main process.
 
 ## Making a change
 
@@ -38,7 +38,7 @@ The landing page lives in `landing/` and runs the same way, but with npm. [`desk
    pnpm run smoke
    ```
 
-   And for the landing page, `npm run lint` and `npm run build` from `landing/`.
+   And for the landing page, `pnpm run lint` and `pnpm run build` from `landing/`.
 
 ### Commit messages
 

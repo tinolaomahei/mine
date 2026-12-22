@@ -43,7 +43,7 @@ Drag files straight into this box to upload them. Trim anything private out firs
 ## Checklist
 
 - [ ] I've read [CONTRIBUTING.md](../CONTRIBUTING.md)
-- [ ] `pnpm run typecheck` passes in `desktop/` (and `npm run lint` in `landing/` if I touched it)
+- [ ] `pnpm run typecheck` passes in `desktop/` (and `pnpm run lint` in `landing/` if I touched it)
 - [ ] New features are registered as commands in `appCommands`
 - [ ] I haven't reformatted files I didn't otherwise change
 - [ ] The evidence above shows the problem and the fix

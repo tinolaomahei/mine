@@ -39,7 +39,7 @@ pnpm install
 pnpm run dev
 ```
 
-The landing page works the same way from `landing/`, but with npm.
+The landing page works the same way from `landing/`.
 
 ## Contributing
 
