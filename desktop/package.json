@@ -3,6 +3,7 @@
   "productName": "mine",
   "version": "1.6.0",
   "private": true,
+  "packageManager": "pnpm@12.30.1",
   "license": "MIT",
   "description": "mine: a desktop AI harness that starts with nothing and learns how you work.",
   "homepage": "https://mine.computer",

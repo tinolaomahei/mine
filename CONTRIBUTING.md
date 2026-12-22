@@ -12,16 +12,16 @@ By taking part you're agreeing to the [code of conduct](CODE_OF_CONDUCT.md). If 
 
 ## Setting up
 
-You'll need a recent Node (I'm on 24), and Claude Code or Pi installed and signed in if you want the agent side working.
+You'll need a recent Node (I'm on 24) and [pnpm](https://pnpm.io/installation), and Claude Code or Pi installed and signed in if you want the agent side working.
 
 ```
 git clone https://github.com/tinolaomahei/mine.git
 cd mine/desktop
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
-The landing page lives in `landing/` and runs the same way. [`desktop/README.md`](desktop/README.md) explains how the app fits together, and it's worth a read before you change anything in the main process.
+The landing page lives in `landing/` and runs the same way, but with npm. [`desktop/README.md`](desktop/README.md) explains how the app fits together, and it's worth a read before you change anything in the main process.
 
 ## Making a change
 
@@ -33,9 +33,9 @@ The landing page lives in `landing/` and runs the same way. [`desktop/README.md`
 
    ```
    cd desktop
-   npm run typecheck
-   npm run dist:dir
-   npm run smoke
+   pnpm run typecheck
+   pnpm run dist:dir
+   pnpm run smoke
    ```
 
    And for the landing page, `npm run lint` and `npm run build` from `landing/`.

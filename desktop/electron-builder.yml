@@ -1,5 +1,5 @@
 # Packages mine into installers for Windows, macOS and Linux.
-# Run locally with `npm run dist`, or let .github/workflows/release.yml build every platform.
+# Run locally with `pnpm run dist`, or let .github/workflows/release.yml build every platform.
 appId: computer.mine.desktop
 productName: mine
 executableName: mine

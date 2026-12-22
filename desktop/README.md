@@ -3,13 +3,13 @@
 Electron + React + TypeScript (electron-vite), shadcn/ui on Tailwind v4, themed with the Bloom palette from `../landing`.
 
 ```
-npm install
-npm run dev        # app with hot reload
-npm run build      # production bundle in out/
-npm run typecheck
-npm run dist       # installer for this computer in dist/
-npm run dist:dir   # unpacked app only, quicker
-npm run smoke      # checks the packaged app can load speech and its resources
+pnpm install
+pnpm run dev        # app with hot reload
+pnpm run build      # production bundle in out/
+pnpm run typecheck
+pnpm run dist       # installer for this computer in dist/
+pnpm run dist:dir   # unpacked app only, quicker
+pnpm run smoke      # checks the packaged app can load speech and its resources
 ```
 
 ## Releasing

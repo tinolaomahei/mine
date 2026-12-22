@@ -31,15 +31,15 @@ Installers for Windows, macOS and Linux are on the [releases page](https://githu
 
 ## Running it
 
-You'll need a recent Node (I'm on 24). Claude Code or Pi needs to be installed and signed in for the agent side to work.
+You'll need a recent Node (I'm on 24) and [pnpm](https://pnpm.io/installation). Claude Code or Pi needs to be installed and signed in for the agent side to work.
 
 ```
 cd desktop
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
-The landing page works the same way from `landing/`.
+The landing page works the same way from `landing/`, but with npm.
 
 ## Contributing
 

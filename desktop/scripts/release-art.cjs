@@ -1,6 +1,6 @@
 // Draws a release's graphic: its version, its tree's name, and the trunk so far. Each major
 // version is a pink ring and each minor release a fine growth line inside it.
-// Run with Electron: npx electron scripts/release-art.cjs 0.1.0
+// Run with Electron: pnpm exec electron scripts/release-art.cjs 0.1.0
 const { app, BrowserWindow } = require('electron')
 const { readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')

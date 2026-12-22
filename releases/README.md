@@ -15,7 +15,7 @@ Every release gets a graphic. The tree's name is on it, with the trunk drawn as 
 3. Draw the graphic from `desktop/`:
 
    ```
-   npx electron scripts/release-art.cjs 1.0.0
+   pnpm exec electron scripts/release-art.cjs 1.0.0
    ```
 
    It writes `<version>.png` here, 2560×1280, which is also the size GitHub uses for social previews.
@@ -23,5 +23,5 @@ Every release gets a graphic. The tree's name is on it, with the trunk drawn as 
 Animations for the notes live in `media/`. Each one is an HTML page with a `frameAt(seconds)` timeline, so you can open it in a browser to watch it, and render it to a GIF and an MP4 with ffmpeg on your PATH:
 
 ```
-npx electron scripts/release-media.cjs widgets
+pnpm exec electron scripts/release-media.cjs widgets
 ```

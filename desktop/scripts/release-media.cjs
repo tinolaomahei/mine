@@ -1,6 +1,6 @@
 // Turns an animation in releases/media (an HTML page with window.frameAt(seconds))
 // into a looping GIF and an MP4 next to it, frame by frame, so it's the same every time.
-// Run with Electron: npx electron scripts/release-media.cjs widgets
+// Run with Electron: pnpm exec electron scripts/release-media.cjs widgets
 const { app, BrowserWindow } = require('electron')
 const { execFileSync } = require('node:child_process')
 const { mkdirSync, rmSync, writeFileSync } = require('node:fs')
