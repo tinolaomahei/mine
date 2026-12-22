@@ -38,7 +38,7 @@ import { wireScreenshot } from './screenshot'
 import { wireClipboardWatch } from './clipboard-watch'
 import { mediaAllowed, takeStill, wireCamera } from './camera'
 import { wireCommands } from './commands'
-import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
+import { reloadWidgets, registerWidgetScheme, removeWidget, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
 import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { namesBrief } from './voice-names'
@@ -465,6 +465,12 @@ app.whenReady().then(() => {
       show: (req) => showWidget(String(req.name ?? ''), req.props ?? {}, req.run ? String(req.run) : undefined),
       // a widget an agent just made goes on the person's screen, waiting for their OK there
       place: (req) => win?.webContents.send('widgets:place', { name: String(req.name ?? '') }),
+      // a widget an agent deleted comes off every screen too, the same as when the person deletes it
+      removeWidget: (req) => {
+        const name = String(req.name ?? '')
+        removeWidget(name)
+        win?.webContents.send('widgets:unplace', { name })
+      },
       // what the person sees right now: the screen in view, its widgets and the one they selected,
       // and the conversation's own screen when that's another one (ui-context.ts)
       uiContext: (req) => uiContext(showingScreen() ?? screenFor(req), runScreenOf(req)),

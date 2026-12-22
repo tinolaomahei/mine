@@ -249,7 +249,7 @@ export interface MineApi {
     /** Tell main which of mine's own features exist, so the router and agents can use them. */
     registerApp(infos: AppCommandInfo[]): Promise<void>
     /** Main (for an agent) asking this window to run one of mine's own features. */
-    onInvoke(cb: (req: { id: number; name: string; params: Record<string, string>; said: string; nested?: boolean }) => void): Unsubscribe
+    onInvoke(cb: (req: { id: number; name: string; params: Record<string, string>; said: string; nested?: boolean; direct?: boolean }) => void): Unsubscribe
     invokeDone(id: number, result: CommandResult): Promise<void>
     onChange(cb: (s: CommandsState) => void): Unsubscribe
     onEffect(cb: (e: CommandEffect) => void): Unsubscribe
@@ -268,6 +268,8 @@ export interface MineApi {
     onShow(cb: (req: { name: string; props: Record<string, unknown>; run?: string }) => void): Unsubscribe
     /** An agent's new widget, to put on the person's screen (it waits for their OK there). */
     onPlace(cb: (req: { name: string }) => void): Unsubscribe
+    /** an agent deleted a widget: it comes off every screen it was on */
+    onUnplace(cb: (req: { name: string }) => void): Unsubscribe
   }
   /** Long agent work mine keeps going on its own (main/jobs.ts). */
   jobs: {
