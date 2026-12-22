@@ -55,6 +55,7 @@ const api: MineApi = {
     onChange: (cb) => listen('widgets:changed', cb),
     onShow: (cb) => listen('widgets:show', cb),
     onPlace: (cb) => listen('widgets:place', cb),
+    onUnplace: (cb) => listen('widgets:unplace', cb),
   },
   jobs: {
     list: () => ipcRenderer.invoke('jobs:list'),

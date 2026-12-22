@@ -144,7 +144,7 @@ export const ABILITY_TOOLS = [
       ['name', 'theme'],
     ),
   },
-  { name: 'remove_widget', description: 'Delete one of the person’s widgets.', inputSchema: obj({ name: str }, ['name']) },
+  { name: 'remove_widget', description: 'Delete one of the person’s widgets, and take it off every screen it’s on. The data it kept stays. It can’t be undone.', inputSchema: obj({ name: str }, ['name']) },
   {
     name: 'show_widget',
     description: 'Show a widget in the conversation, under your reply. props reach it as mine.props.',
@@ -560,9 +560,8 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
     case 'remove_widget': {
       const n = String(input.name ?? '')
       if (!WIDGET_NAME.test(n)) return { text: 'Not a widget name.', isError: true }
-      rmSync(join(DIR, 'widgets', n), { recursive: true, force: true })
-      await app('reloadWidgets').catch(() => null)
-      return { text: `Removed widget ${n}.` }
+      await app('removeWidget', { name: n })
+      return { text: `Removed widget ${n}, and took it off any screen it was on. The data it kept stays.` }
     }
     case 'permission_prompt': {
       // the person answers in mine's window; a long wait is fine (they might be away)

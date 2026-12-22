@@ -18,7 +18,8 @@ export type AppOutcome = {
 /** agent: an agent (or a widget) ran it, and its call gives up after a few seconds. */
 export type RunFrom = 'person' | 'agent'
 
-export type AppCommand = AppCommandInfo & { run: (params: Record<string, string>, said: string, from?: RunFrom) => AppOutcome | Promise<AppOutcome> }
+/** direct: an agent itself ran it, never a widget. */
+export type AppCommand = AppCommandInfo & { run: (params: Record<string, string>, said: string, from?: RunFrom, direct?: boolean) => AppOutcome | Promise<AppOutcome> }
 
 let hush = 0
 
@@ -84,12 +85,12 @@ export function useAppCommands(cmds: AppCommand[]) {
 
   useEffect(
     () =>
-      window.mine.commands.onInvoke(async ({ id, name, params, said, nested }) => {
+      window.mine.commands.onInvoke(async ({ id, name, params, said, nested, direct }) => {
         const t0 = performance.now()
         try {
           const c = ref.current.find((x) => x.name === name)
           if (!c) throw new Error(`mine has no ${name} right now.`)
-          const out = await quietly(!!nested, async () => c.run(params ?? {}, said, 'agent'))
+          const out = await quietly(!!nested, async () => c.run(params ?? {}, said, 'agent', direct))
           await window.mine.commands.invokeDone(id, { ok: true, say: out.say, view: out.view, canUndo: false, ms: Math.round(performance.now() - t0) })
         } catch (err) {
           await window.mine.commands.invokeDone(id, { ok: false, error: (err as Error).message })

@@ -273,14 +273,15 @@ function invokeApp(name: string, params: Record<string, string>, said: string, f
       resolve({ ok: false, error: 'mine’s window didn’t respond.' })
     }, timeLeft(frame))
     invoking.set(id, (r) => (clearTimeout(timer), resolve(r)))
-    w.webContents.send('commands:invoke', { id, name, params, said, nested })
+    w.webContents.send('commands:invoke', { id, name, params, said, nested, direct: !!frame.direct })
   })
 }
 
 /** Every command, mine's own first. */
 export const allCommands = () => [...state.app, ...state.commands]
 
-type Frame = { chain: string[]; deadline: number }
+/** direct: an agent asked for this very command, not a widget and not another command on the way. */
+type Frame = { chain: string[]; deadline: number; direct?: boolean }
 
 const MAX_DEPTH = 3
 const timeLeft = (f: Frame) => Math.max(0, f.deadline - Date.now())
@@ -341,7 +342,7 @@ async function paramOptions(name: string, param: string) {
 
 export async function runCommand(name: string, params: Record<string, string>, said = '', by: 'person' | 'agent' = 'person'): Promise<CommandResult> {
   const t0 = Date.now()
-  const r = await execute(name, params, said, outerFrame(name))
+  const r = await execute(name, params, said, { ...outerFrame(name), direct: by === 'agent' })
   const own = allCommands().find((c) => c.name === name)?.source !== 'app'
   emit('command.run', { command: own ? 'own' : name, by, ok: r.ok, ms: Date.now() - t0 })
   return r

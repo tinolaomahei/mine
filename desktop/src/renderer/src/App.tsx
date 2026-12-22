@@ -159,6 +159,8 @@ function backupParts(c: BackupCounts): string[] {
 }
 
 const sure = (q: ConfirmAsk, from?: RunFrom) => confirmFirst({ ...q, timeout: from === 'agent' ? AGENT_WAIT : undefined })
+/** For screens and widgets: an agent the person asked goes ahead. Their own clicks and words, and any widget, still ask first. */
+const sureUnlessAgent = async (q: ConfirmAsk, from?: RunFrom, direct?: boolean) => !!direct || (await sure(q, from))
 
 /** The person kept it: a command says so, and an agent hears that nothing was deleted. */
 function kept(what: string, from?: RunFrom): AppOutcome {
@@ -872,15 +874,15 @@ export default function App() {
     return { gone, title, undo }
   }
 
-  // ---- deleting things: the person says so first ---------------------------------
+  // ---- deleting things: the person says so first (an agent isn't held up for screens and widgets) ---------------------------------
 
   /** Take a widget off a screen, once the person says so. null if they kept it. */
-  const takeOff = async (screenId: string, itemId: string, from?: RunFrom) => {
+  const takeOff = async (screenId: string, itemId: string, from?: RunFrom, direct?: boolean) => {
     const s = screens.find((x) => x.id === screenId)
     const it = s?.items.find((i) => i.id === itemId)
     if (!s || !it) return null
     const title = widgetById(it.widget)?.title ?? 'that widget'
-    const yes = await sure({ title: `Take ${title} off ${s.name}?`, body: 'Its data stays, and you can add it back from the marketplace.', yes: 'Take it off' }, from)
+    const yes = await sureUnlessAgent({ title: `Take ${title} off ${s.name}?`, body: 'Its data stays, and you can add it back from the marketplace.', yes: 'Take it off' }, from, direct)
     return yes ? removeFromScreen(screenId, itemId) : null
   }
 
@@ -895,10 +897,10 @@ export default function App() {
   })
 
   /** Delete a screen, once the person says so. null if they kept it. */
-  const deleteScreen = async (id: string, from?: RunFrom) => {
+  const deleteScreen = async (id: string, from?: RunFrom, direct?: boolean) => {
     const s = screens.find((x) => x.id === id)
     if (!s) throw new Error('There’s no screen like that.')
-    if (!(await sure(screenAsk(s), from))) return null
+    if (!(await sureUnlessAgent(screenAsk(s), from, direct))) return null
     const on = (allConns?.connections ?? []).filter((c) => c.screens.includes(s.id)).map((c) => c.id)
     const back = screensApi.remove(s.id)
     void window.mine.connections.forgetScreen(s.id)
@@ -1034,10 +1036,10 @@ export default function App() {
   }
 
   /** Delete one of the person's widgets, and take it off every screen it's on. */
-  const deleteWidget = async (w: WidgetInfo, from?: RunFrom) => {
+  const deleteWidget = async (w: WidgetInfo, from?: RunFrom, direct?: boolean) => {
     if (w.source !== 'yours') return false
     const on = screens.filter((s) => s.items.some((i) => i.widget === w.id))
-    const yes = await sure(
+    const yes = await sureUnlessAgent(
       {
         title: `Delete ${w.title}?`,
         body: on.length
@@ -1046,6 +1048,7 @@ export default function App() {
         yes: 'Delete',
       },
       from,
+      direct,
     )
     if (!yes) return false
     for (const s of on) screensApi.setItems(s.id, s.items.filter((i) => i.widget !== w.id))
@@ -2807,12 +2810,12 @@ export default function App() {
           {
             name: 'delete-screen',
             title: 'Delete a screen',
-            description: 'Delete one of the person’s screens and the widgets placed on it, after they say yes to it. Their data stays.',
+            description: 'Delete one of the person’s screens and the widgets placed on it. Their data stays. mine checks with the person first, unless an agent runs it.',
             examples: ['delete this screen', 'get rid of the work screen', 'remove that screen'],
             params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: true,
-            run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
-              const r = await deleteScreen(screen, from)
+            run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom, direct?: boolean) => {
+              const r = await deleteScreen(screen, from, direct)
               if (!r) return kept(screens.find((x) => x.id === screen)?.name ?? 'the screen', from)
               return { say: `Deleted ${r.s.name}`, undo: r.undo }
             },
@@ -3125,14 +3128,14 @@ export default function App() {
           {
             name: 'remove-widget',
             title: 'Delete one of my widgets',
-            description: 'Delete one of the person’s own widgets, after they say yes to it. It comes off every screen it’s on; the data it kept stays.',
+            description: 'Delete one of the person’s own widgets. It comes off every screen it’s on; the data it kept stays. mine checks with the person first, unless an agent runs it.',
             examples: ['delete that widget', 'remove my reading widget', 'get rid of that widget', 'uninstall a widget'],
             params: { widget: { about: 'widget', description: 'Which of their widgets', options: yourWidgets.map((w) => ({ value: w.id, description: w.title })) } },
             canUndo: false,
-            run: async ({ widget }: Record<string, string>, _said: string, from?: RunFrom) => {
+            run: async ({ widget }: Record<string, string>, _said: string, from?: RunFrom, direct?: boolean) => {
               const w = yourWidgets.find((x) => x.id === widget)
               if (!w) throw new Error('That isn’t one of your widgets.')
-              if (!(await deleteWidget(w, from))) return kept(w.title, from)
+              if (!(await deleteWidget(w, from, direct))) return kept(w.title, from)
               return { say: `Deleted ${w.title}` }
             },
           } satisfies AppCommand,
@@ -3627,14 +3630,14 @@ export default function App() {
               name: 'remove-from-screen',
               where: ['screen'],
               title: 'Take a widget off the screen',
-              description: `Take a widget off the ${s.name} screen, after the person says yes to it. Its data stays.`,
+              description: `Take a widget off the ${s.name} screen. Its data stays. mine checks with the person first, unless an agent runs it.`,
               examples: ['take the clock off', 'remove the notes from this screen', 'get rid of that widget'],
               params: { item: { about: 'placed', description: 'Which widget on the screen', options: items } } as AppCommand['params'],
               canUndo: true,
-              run: async ({ item }: Record<string, string>, _said: string, from?: RunFrom) => {
+              run: async ({ item }: Record<string, string>, _said: string, from?: RunFrom, direct?: boolean) => {
                 const it = s.items.find((i) => i.id === item)
                 if (!it) throw new Error('That widget isn’t on this screen.')
-                const r = await takeOff(s.id, item, from)
+                const r = await takeOff(s.id, item, from, direct)
                 if (!r) return kept(widgetById(it.widget)?.title ?? 'the widget', from)
                 return { say: `Took ${r.title} off ${s.name}`, undo: r.undo }
               },
@@ -4095,6 +4098,17 @@ export default function App() {
     [],
   )
   useEffect(() => placeRef.current(), [widgets])
+
+  // an agent deleted a widget: take it off every screen, so no empty box stays behind
+  const unplaceRef = useRef((_name: string) => {})
+  unplaceRef.current = (name) => {
+    toPlace.current = toPlace.current.filter((n) => n !== name)
+    for (const s of screensApi.latest.current) {
+      if (s.items.some((i) => i.widget === name)) screensApi.setItems(s.id, s.items.filter((i) => i.widget !== name))
+    }
+    forgetIn('widget', name)
+  }
+  useEffect(() => window.mine.widgets.onUnplace(({ name }) => unplaceRef.current(name)), [])
 
   // from a widget in the conversation: pin it, then show where it went
   const addRef = useRef((_w: string, _p?: Record<string, unknown>) => {})
