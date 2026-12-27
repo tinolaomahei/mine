@@ -1,6 +1,6 @@
 import { openSync, readSync, closeSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { ipcMain, shell } from 'electron'
 import type { FileEntry, FileFound, FileListing, FilePreview, FileSaved } from '@shared/commands'
 import { isRemote } from '@shared/computers'
@@ -174,10 +174,15 @@ export async function findFiles(root: string, query: string): Promise<FileFound>
 
 /**
  * Save text to a file. Refuses if the file changed on disk since `expected`
- * (its modified time when opened), unless forced.
+ * (its modified time when opened), unless forced. 'new' makes the file and
+ * never replaces one that's there.
  */
-export function saveFile(path: string, text: string, expected?: number, force = false): FileSaved {
+export function saveFile(path: string, text: string, expected?: number | 'new', force = false): FileSaved {
   try {
+    if (expected === 'new') {
+      writeFileSync(path, text, { encoding: 'utf8', flag: 'wx' })
+      return { ok: true, modified: statSync(path).mtimeMs }
+    }
     const st = statSync(path, { throwIfNoEntry: false })
     if (st?.isDirectory()) return { ok: false, error: 'That’s a folder.' }
     if (st && expected && !force && Math.abs(st.mtimeMs - expected) > 1)
@@ -186,12 +191,14 @@ export function saveFile(path: string, text: string, expected?: number, force = 
     return { ok: true, modified: statSync(path).mtimeMs }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') return { ok: false, exists: true, error: `${basename(path)} is already there. Pick another name.` }
+    if (code === 'ENOENT') return { ok: false, error: 'That folder isn’t there any more.' }
     return { ok: false, error: code === 'EPERM' || code === 'EACCES' ? 'mine isn’t allowed to write that file.' : (err as Error).message }
   }
 }
 
 export function wireFiles() {
-  ipcMain.handle('files:write', (_e, path: string, text: string, expected?: number, force?: boolean) => {
+  ipcMain.handle('files:write', (_e, path: string, text: string, expected?: number | 'new', force?: boolean) => {
     if (isRemote(path)) return remote.saveFile(String(path), String(text), expected, force === true)
     return saveFile(String(path), String(text), expected, force === true)
   })

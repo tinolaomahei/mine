@@ -15,31 +15,41 @@ import {
   ChevronRight,
   ExternalLink,
   File,
+  FilePlus2,
   Folder,
   FolderOpen,
   Minimize2,
   SquareTerminal,
   RotateCw,
-  X,
 } from 'lucide-react'
 import type { FileEntry, FileListing, FilePreview } from '@shared/commands'
 import { isRemote, locationOf, parseLocation } from '@shared/computers'
 import { languageName, languageOf } from '@/lib/highlight'
+import { noteRecent } from '@/lib/recentFiles'
+import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { CodeEditor, type EditorHandle } from './CodeEditor'
 import { baseName, bytes, date, FileBody, iconButton } from './FilePreview'
+import type { FileTab } from './FileTabs'
 import { Markdown } from './Markdown'
 
 // The explorer, filling the stage with the chat on top: a folder tree on the left and open files in tabs
 // on the right, editable, like a code editor. Back and forward walk the
 // folders you've been in; up goes to the parent. Arrow keys move through the
-// tree; Ctrl+S saves; Ctrl+W closes a tab; Ctrl+Tab switches tabs.
+// tree; Ctrl+S saves; Ctrl+W closes a tab; Ctrl+Tab switches tabs. The tabs
+// themselves are drawn by FileTabs, above the screen too, so this stays
+// mounted (hidden) while any file is open. A new file is a tab with no place
+// on disk: its first save asks for a name.
 
 type Row = { entry: FileEntry; depth: number }
 
 type Tab = {
+  /** Stays the same when a new file gets its name, so its editor (and undo) does too. */
+  id: string
   path: string
+  /** Not saved anywhere yet: the folder it goes in, and what it's called until then. */
+  untitled?: { dir: string; name: string; /** The person chose the name. */ named: boolean }
   file: FilePreview | null
   dirty: boolean
   /** Markdown shows rendered (preview) or as text to edit. */
@@ -50,8 +60,13 @@ type Tab = {
 }
 
 export type ExplorerHandle = {
-  save: () => Promise<boolean>
-  closeTab: () => void
+  /** Save the open file. A new one needs a name: without it, the name bar opens. Throws if the name can't be used. */
+  save: (name?: string) => Promise<'saved' | 'naming' | 'nothing'>
+  /** Close a tab (the open one, if not said). True if it has unsaved changes, so it's asking first. */
+  closeTab: (path?: string) => boolean
+  /** Open a new, empty file, saved in `dir` (the folder showing, if not said) once it has a name. */
+  newFile: (name?: string, dir?: string) => void
+  openFile: (path: string) => void
   setMarkdownMode: (mode: 'preview' | 'edit') => boolean
   /** Open each folder down to a file in turn, so the person sees the way to it, then open it. False if it isn't under the root. */
   reveal: (path: string) => Promise<boolean>
@@ -91,6 +106,22 @@ function localSegments(path: string) {
   return out
 }
 
+const isNew = (path: string) => path.startsWith('untitled:')
+const tabName = (t: Tab) => t.untitled?.name ?? baseName(t.path)
+
+/** Files that go without an extension. */
+const BARE = /^(makefile|dockerfile|procfile|gemfile|rakefile|justfile|license|codeowners)$/i
+/** A new file is a note unless its name says otherwise: "groceries" is groceries.md. */
+const withExt = (name: string) => (/\.[a-z_][\w-]*$/i.test(name) || BARE.test(name) ? name : `${name}.md`)
+const BAD_NAME = /[\\/:*?"<>|\x00-\x1f]/
+
+/** What to offer as a new file's name: its first line, as a note's title usually is. */
+function suggestName(t: Tab, text: string) {
+  if (!t.untitled || t.untitled.named) return t.untitled?.name ?? ''
+  const first = text.split('\n').find((l) => l.trim()) ?? ''
+  return first.replace(/^[\s#>*+-]+/, '').replace(new RegExp(BAD_NAME, 'g'), ' ').replace(/\s+/g, ' ').trim().slice(0, 50).replace(/[. ]+$/, '') || t.untitled.name
+}
+
 const parentName = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] ?? ''
 
 export const Explorer = forwardRef<
@@ -98,7 +129,14 @@ export const Explorer = forwardRef<
   {
     root: string
     file?: string
+    /** Changes each time something asks for a folder or file, so asking again works while it's open. */
+    asked: number
+    /** Back to the screen. Open files stay in their tabs. */
     onClose: () => void
+    /** The open files, for the tab strip. */
+    onTabs: (tabs: FileTab[], active?: string) => void
+    /** The last tab closed. */
+    onEmpty: () => void
     /** Where the root is, for the title: "devbox" for a folder on another computer. */
     computer?: string
     /** Offer "Work here" on the folder showing, to make it the working folder. */
@@ -115,7 +153,7 @@ export const Explorer = forwardRef<
     onTerminal?: (folder: string) => void
   }
 >(function Explorer(
-  { root, file, onClose, computer, onWorkHere, workdir, hidden, style, searching, onTerminal },
+  { root, file, asked, onClose, onTabs, onEmpty, computer, onWorkHere, workdir, hidden, style, searching, onTerminal },
   ref,
 ) {
   const [history, setHistory] = useState({ stack: [root], at: 0 })
@@ -137,7 +175,10 @@ export const Explorer = forwardRef<
   const editors = useRef(new Map<string, EditorHandle>())
   // when the file was last read or saved, to spot changes made elsewhere
   const stamps = useRef(new Map<string, number>())
-  const [ask, setAsk] = useState<null | { kind: 'tab'; path: string } | { kind: 'close' }>(null)
+  const [ask, setAsk] = useState<string | null>(null)
+  // a new file being given its name, and whether its tab closes once it's saved
+  const [naming, setNaming] = useState<{ path: string; close?: boolean } | null>(null)
+  const made = useRef(0)
 
   const patch = (path: string, fn: (t: Tab) => Tab) => setTabs((ts) => ts.map((t) => (t.path === path ? fn(t) : t)))
   const tab = tabs.find((t) => t.path === active)
@@ -145,22 +186,42 @@ export const Explorer = forwardRef<
   const openFile = useCallback(async (path: string) => {
     setActive(path)
     setAsk(null)
+    if (!isNew(path)) noteRecent(path)
     if (tabsRef.current.some((t) => t.path === path)) return
-    setTabs((ts) => [...ts, { path, file: null, dirty: false, mode: MARKDOWN.test(path) ? 'preview' : 'edit' }])
+    setTabs((ts) => [...ts, { id: path, path, file: null, dirty: false, mode: MARKDOWN.test(path) ? 'preview' : 'edit' }])
     const f = await window.mine.files.read(path)
     if (f.kind !== 'error') stamps.current.set(path, f.modified)
     patch(path, (t) => ({ ...t, file: f }))
   }, [])
 
+  // what was asked for: a folder (only when it's another one, so the person's place in the tree stays) or a file
+  const lastRoot = useRef(root)
   useEffect(() => {
+    if (root !== lastRoot.current) go(root)
+    lastRoot.current = root
     if (file) void openFile(file)
-  }, [file, openFile])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked])
+
+  const newFile = (name?: string, dir = cwd) => {
+    const taken = new Set(tabsRef.current.map(tabName))
+    let i = 1
+    while (taken.has(`Untitled-${i}`)) i++
+    const label = name?.replace(new RegExp(BAD_NAME, 'g'), ' ').trim() || `Untitled-${i}`
+    const path = `untitled:${++made.current}/${withExt(label)}`
+    const text: FilePreview = { kind: 'text', path, size: 0, modified: 0, text: '', truncated: false, ext: '.md', bom: false }
+    setTabs((ts) => [...ts, { id: path, path, untitled: { dir, name: label, named: !!name?.trim() }, file: text, dirty: false, mode: 'edit' }])
+    setActive(path)
+    setAsk(null)
+    setNaming(null)
+    typeIn(path)
+  }
 
   /** Coming back to a tab with no edits: pick up changes made on disk (by an agent, say). */
   const refresh = useCallback(async (path: string) => {
     const t = tabsRef.current.find((x) => x.path === path)
     const h = editors.current.get(path)
-    if (!t || t.dirty || !h || t.file?.kind !== 'text') return
+    if (!t || t.untitled || t.dirty || !h || t.file?.kind !== 'text') return
     const f = await window.mine.files.read(path)
     if (f.kind !== 'text' || f.modified === stamps.current.get(path)) return
     stamps.current.set(path, f.modified)
@@ -172,13 +233,23 @@ export const Explorer = forwardRef<
   const activate = (path: string) => {
     setActive(path)
     void refresh(path)
-    requestAnimationFrame(() => editors.current.get(path)?.view.requestMeasure())
+    typeIn(path)
   }
+  /** Put the cursor in a file. Until the pane is in view it can't take focus, so this tries for a moment (timers, since frames stop while the window's covered). */
+  const typeIn = (path: string, tries = 30) =>
+    setTimeout(() => {
+      const v = editors.current.get(path)?.view
+      v?.requestMeasure()
+      if (v && tabsRef.current.find((t) => t.path === path)?.mode !== 'edit') return
+      v?.focus()
+      if ((!v || document.activeElement !== v.contentDOM) && tries > 0) typeIn(path, tries - 1)
+    }, 16)
 
   const save = useCallback(async (path: string | undefined, force = false) => {
     const t = tabsRef.current.find((x) => x.path === path)
     const h = path ? editors.current.get(path) : undefined
     if (!t || !h || t.file?.kind !== 'text' || t.file.truncated) return false
+    if (t.untitled) return setNaming({ path: t.path }), false
     let text = h.view.state.doc.toString()
     // keep the file's own line endings and byte-order mark
     if (t.file.text.includes('\r\n')) text = text.replace(/\r?\n/g, '\r\n')
@@ -201,6 +272,43 @@ export const Explorer = forwardRef<
     return true
   }, [])
 
+  /** A new file's first save. Never replaces a file that's there. Returns what went wrong, if anything. */
+  const saveAs = async (path: string, name: string, dir: string, close = false): Promise<string | null> => {
+    const t = tabsRef.current.find((x) => x.path === path)
+    const h = editors.current.get(path)
+    if (!t?.untitled || !h) return 'That file isn’t open any more.'
+    if (!name.trim()) return 'Give it a name.'
+    if (BAD_NAME.test(name)) return 'A file name can’t have \\ / : * ? " < > | in it.'
+    const sep = !isRemote(dir) && dir.includes('\\') ? '\\' : '/'
+    const to = `${dir.replace(/[\\/]+$/, '')}${sep}${withExt(name.trim())}`
+    if (tabsRef.current.some((x) => x.path.toLowerCase() === to.toLowerCase())) return `${baseName(to)} is already open. Pick another name.`
+    const doc = h.view.state.doc
+    const text = doc.toString()
+    const r = await window.mine.files.write(to, text, 'new')
+    if (!r.ok) return r.error
+    noteRecent(to)
+    void window.mine.files.list(dir).then((l) => setListings((m) => new Map(m).set(dir, l)))
+    // saved on its way out, unless more was typed meanwhile
+    if (close && h.view.state.doc.eq(doc)) return drop(path), null
+    h.saved = doc
+    editors.current.delete(path)
+    editors.current.set(to, h)
+    stamps.current.set(to, r.modified)
+    patch(path, (x) => ({
+      ...x,
+      path: to,
+      untitled: undefined,
+      dirty: !h.view.state.doc.eq(doc),
+      file: { kind: 'text', path: to, size: new Blob([text]).size, modified: r.modified, text, truncated: false, ext: to.slice(to.lastIndexOf('.')), bom: false },
+      status: { kind: 'saved', text: 'Saved' },
+    }))
+    setActive((a) => (a === path ? to : a))
+    setNaming(null)
+    setTimeout(() => patch(to, (x) => (x.status?.kind === 'saved' ? { ...x, status: undefined } : x)), 1600)
+    h.view.focus()
+    return null
+  }
+
   const reloadFromDisk = async (path: string) => {
     const h = editors.current.get(path)
     const f = await window.mine.files.read(path)
@@ -217,18 +325,23 @@ export const Explorer = forwardRef<
     const i = tabsRef.current.findIndex((t) => t.path === path)
     const rest = tabsRef.current.filter((t) => t.path !== path)
     setTabs(rest)
-    if (active === path) setActive(rest[Math.min(i, rest.length - 1)]?.path)
+    if (active === path) {
+      const next = rest[Math.min(i, rest.length - 1)]?.path
+      setActive(next)
+      if (next) typeIn(next)
+    }
     setAsk(null)
+    setNaming(null)
+    if (!rest.length) onEmpty()
   }
   const closeTab = (path: string | undefined) => {
     const t = tabsRef.current.find((x) => x.path === path)
-    if (!t) return
-    if (t.dirty) setAsk({ kind: 'tab', path: t.path })
-    else drop(t.path)
-  }
-  const requestClose = () => {
-    if (tabsRef.current.some((t) => t.dirty)) setAsk({ kind: 'close' })
-    else onClose()
+    if (!t) return false
+    if (!t.dirty) return drop(t.path), false
+    setActive(t.path)
+    setNaming(null)
+    setAsk(t.path)
+    return true
   }
 
   const setMode = (path: string, mode: 'preview' | 'edit') => {
@@ -238,8 +351,19 @@ export const Explorer = forwardRef<
   }
 
   useImperativeHandle(ref, () => ({
-    save: () => save(active),
-    closeTab: () => closeTab(active),
+    save: async (name) => {
+      const t = tabsRef.current.find((x) => x.path === active)
+      if (t?.untitled && name?.trim()) {
+        const wrong = await saveAs(t.path, name, t.untitled.dir)
+        if (wrong) throw new Error(wrong)
+        return 'saved'
+      }
+      if (await save(active)) return 'saved'
+      return t?.untitled ? 'naming' : 'nothing'
+    },
+    closeTab: (path) => closeTab(path ?? active),
+    newFile,
+    openFile: (path) => (tabsRef.current.some((t) => t.path === path) ? activate(path) : void openFile(path).then(() => typeIn(path))),
     setMarkdownMode: (mode) => {
       if (!active || !MARKDOWN.test(active)) return false
       setMode(active, mode)
@@ -460,12 +584,22 @@ export const Explorer = forwardRef<
   }
 
   const crumbs = segments(cwd)
-  const names = tabs.map((t) => baseName(t.path))
-  const dirty = tabs.filter((t) => t.dirty)
-
-  // opening it puts the keys in the tree
+  const names = tabs.map(tabName)
+  const strip: FileTab[] = tabs.map((t, i) => ({
+    path: t.path,
+    name: names[i],
+    parent: !t.untitled && names.filter((n) => n === names[i]).length > 1 ? parentName(t.path) : undefined,
+    dirty: t.dirty,
+  }))
+  const stripKey = JSON.stringify([strip, active])
   useEffect(() => {
-    requestAnimationFrame(() => tree.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus() ?? tree.current?.focus())
+    onTabs(strip, active)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stripKey])
+
+  // opening it puts the keys in the tree, unless it opened for a new file
+  useEffect(() => {
+    requestAnimationFrame(() => !tabsRef.current.some((t) => t.untitled) && (tree.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus() ?? tree.current?.focus()))
   }, [])
 
   return (
@@ -478,7 +612,7 @@ export const Explorer = forwardRef<
         // Esc inside the editor belongs to the editor (search, selections), not to closing
         if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement | null)?.closest('.cm-editor')) {
           e.preventDefault()
-          requestClose()
+          onClose()
           return
         }
         onKey(e)
@@ -521,6 +655,15 @@ export const Explorer = forwardRef<
                 </span>
               ))}
             </nav>
+            <button
+              type="button"
+              onClick={() => newFile()}
+              title={`New file in ${baseName(cwd)} (${keysFor('new-file')})`}
+              className="mr-1 flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2"
+            >
+              <FilePlus2 className="size-3.5" />
+              New file
+            </button>
             <button type="button" onClick={refreshTree} aria-label="Refresh" title="Refresh" className={iconButton}>
               <RotateCw className="size-3.5" />
             </button>
@@ -540,7 +683,7 @@ export const Explorer = forwardRef<
                 <FolderOpen className="size-3.5" />
               </button>
             )}
-            <button type="button" onClick={requestClose} className="ml-1 flex h-8 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2" title="Close (Esc)">
+            <button type="button" onClick={onClose} className="ml-1 flex h-8 items-center gap-1.5 rounded-full border border-rule px-3 text-sm font-medium hover:bg-paper-2" title="Back to the screen (Esc). Open files stay in their tabs.">
               <Minimize2 className="size-3.5" />
               Close
             </button>
@@ -551,6 +694,7 @@ export const Explorer = forwardRef<
             <div
               ref={tree}
               role="tree"
+              tabIndex={-1}
               aria-label={`Files in ${baseName(cwd)}`}
               onKeyDown={onTreeKey}
               style={{ width }}
@@ -615,97 +759,25 @@ export const Explorer = forwardRef<
 
             {/* open files */}
             <section aria-label="Open files" className="flex min-w-0 flex-1 flex-col">
-              {tabs.length > 0 && (
-                <div role="tablist" aria-label="Open files" className="scroll-soft flex h-9 shrink-0 overflow-x-auto border-b border-rule/70 bg-paper-2/50">
-                  {tabs.map((t, i) => {
-                    const on = t.path === active
-                    const dup = names.filter((n) => n === names[i]).length > 1
-                    return (
-                      <div
-                        key={t.path}
-                        role="tab"
-                        aria-selected={on}
-                        tabIndex={on ? 0 : -1}
-                        title={t.path}
-                        onClick={() => activate(t.path)}
-                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && activate(t.path)}
-                        onMouseDown={(e) => {
-                          if (e.button === 1) {
-                            e.preventDefault()
-                            closeTab(t.path)
-                          }
-                        }}
-                        className={cn(
-                          'group/tab flex shrink-0 cursor-default items-center gap-1.5 border-r border-rule/60 pr-1 pl-3 text-[0.8125rem] outline-none select-none focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset',
-                          on ? 'bg-paper text-ink shadow-[inset_0_2px_0_var(--bloom-deep)]' : 'text-muted-foreground hover:bg-paper-2',
-                        )}
-                      >
-                        <span className={cn('max-w-[14rem] truncate', on && 'font-medium')}>{names[i]}</span>
-                        {dup && <span className="max-w-[8rem] truncate font-mono text-[10px] text-neutral">{parentName(t.path)}</span>}
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            closeTab(t.path)
-                          }}
-                          aria-label={`Close ${names[i]}${t.dirty ? ' (unsaved)' : ''}`}
-                          title="Close (Ctrl+W)"
-                          className="grid size-6 place-items-center rounded-md text-neutral hover:bg-paper-3 hover:text-ink"
-                        >
-                          {t.dirty ? (
-                            <>
-                              <span className="size-2 rounded-full bg-bloom-deep group-hover/tab:hidden" aria-hidden="true" />
-                              <X className="hidden size-3.5 group-hover/tab:block" />
-                            </>
-                          ) : (
-                            <X className={cn('size-3.5', !on && 'opacity-0 group-hover/tab:opacity-100')} />
-                          )}
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-
               {ask && (
                 <div role="alertdialog" aria-label="Unsaved changes" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule/70 bg-bloom-wash/60 px-4 py-2">
                   <p className="mr-auto text-[0.875rem]">
-                    {ask.kind === 'tab' ? (
-                      <>
-                        <span className="font-semibold">{baseName(ask.path)}</span> has unsaved changes.
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-semibold">
-                          {dirty.length} {dirty.length === 1 ? 'file has' : 'files have'}
-                        </span>{' '}
-                        unsaved changes: {dirty.map((t) => baseName(t.path)).join(', ')}
-                      </>
-                    )}
+                    <span className="font-semibold">{names[tabs.findIndex((t) => t.path === ask)]}</span> has unsaved changes.
                   </p>
                   <Button
                     size="sm"
                     className="h-7 rounded-full px-3"
                     autoFocus
                     onClick={async () => {
-                      if (ask.kind === 'tab') {
-                        if (await save(ask.path)) drop(ask.path)
-                      } else {
-                        let all = true
-                        for (const t of dirty) all = (await save(t.path)) && all
-                        if (all) onClose()
-                      }
+                      if (isNew(ask)) {
+                        setNaming({ path: ask, close: true })
+                        setAsk(null)
+                      } else if (await save(ask)) drop(ask)
                     }}
                   >
-                    {ask.kind === 'tab' || dirty.length === 1 ? 'Save' : 'Save all'}
+                    Save
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 rounded-full px-3"
-                    onClick={() => (ask.kind === 'tab' ? drop(ask.path) : onClose())}
-                  >
+                  <Button variant="ghost" size="sm" className="h-7 rounded-full px-3" onClick={() => drop(ask)}>
                     Don’t save
                   </Button>
                   <Button variant="ghost" size="sm" className="h-7 rounded-full px-3 text-neutral" onClick={() => setAsk(null)}>
@@ -714,13 +786,26 @@ export const Explorer = forwardRef<
                 </div>
               )}
 
+              {tab?.untitled && naming?.path === tab.path && (
+                <NameBar
+                  key={tab.path}
+                  suggested={suggestName(tab, editors.current.get(tab.path)?.view.state.doc.toString() ?? '')}
+                  folder={tab.untitled.dir}
+                  onSave={(name, dir) => saveAs(tab.path, name, dir, naming.close)}
+                  onCancel={() => {
+                    setNaming(null)
+                    editors.current.get(tab.path)?.view.focus()
+                  }}
+                />
+              )}
+
               {tab && <FileBar tab={tab} onSave={() => void save(tab.path)} onMode={(m) => setMode(tab.path, m)} onReload={() => void reloadFromDisk(tab.path)} onOverwrite={() => void save(tab.path, true)} />}
 
               {/* every text tab keeps its editor alive; only the active one shows */}
               {tabs.map((t) =>
                 t.file?.kind === 'text' ? (
                   <CodeEditor
-                    key={t.path}
+                    key={t.id}
                     path={t.path}
                     initial={t.file.text}
                     readOnly={t.file.truncated}
@@ -756,9 +841,17 @@ export const Explorer = forwardRef<
                 <div className="m-auto max-w-lg px-6 text-center">
                   <p className="font-display text-[1.5rem] font-semibold tracking-[-0.02em]">{baseName(cwd)}</p>
                   <p className="mt-1.5 font-serif text-[1rem] text-muted-foreground">Pick a file on the left to open it.</p>
+                  <div className="mt-4 flex justify-center">
+                    <Button size="sm" className="h-8 rounded-full px-4" onClick={() => newFile()}>
+                      <FilePlus2 />
+                      New file
+                    </Button>
+                  </div>
                   <ul className="mt-4 font-mono text-[10.5px] leading-5 text-neutral">
                     <li>↑ ↓ move · → open folder · ← close it · Enter opens a file</li>
-                    <li>Ctrl+S save · Ctrl+W close tab · Ctrl+Tab next tab</li>
+                    <li>
+                      {keysFor('go-to-file')} go to a file · Ctrl+S save · Ctrl+W close tab · Ctrl+Tab next tab
+                    </li>
                     <li>Alt+← Alt+→ back and forward · Alt+↑ up · Esc close</li>
                   </ul>
                 </div>
@@ -768,6 +861,90 @@ export const Explorer = forwardRef<
     </section>
   )
 })
+
+/** Where a new file gets its name, the first time it's saved. */
+function NameBar({
+  suggested,
+  folder,
+  onSave,
+  onCancel,
+}: {
+  suggested: string
+  folder: string
+  onSave: (name: string, folder: string) => Promise<string | null>
+  onCancel: () => void
+}) {
+  const [name, setName] = useState(suggested)
+  const [dir, setDir] = useState(folder)
+  const [wrong, setWrong] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    input.current?.focus()
+    input.current?.select()
+  }, [])
+  const file = withExt(name.trim() || 'name')
+  return (
+    <form
+      aria-label="Name the new file"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (busy) return
+        setBusy(true)
+        const err = await onSave(name, dir)
+        setBusy(false)
+        setWrong(err)
+        if (err) input.current?.focus()
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return
+        e.preventDefault()
+        onCancel()
+      }}
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule/70 bg-bloom-wash/60 px-4 py-2"
+    >
+      <label className="flex min-w-[14rem] flex-1 items-center gap-2 text-[0.875rem] font-medium">
+        Name
+        <input
+          ref={input}
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value)
+            setWrong(null)
+          }}
+          spellCheck={false}
+          aria-invalid={!!wrong}
+          className="h-8 min-w-0 flex-1 rounded-lg border border-rule bg-surface px-2.5 font-normal outline-none focus-visible:border-ink"
+        />
+      </label>
+      <Button size="sm" type="submit" disabled={busy} className="h-7 rounded-full px-3">
+        Save
+      </Button>
+      <Button variant="ghost" size="sm" type="button" className="h-7 rounded-full px-3 text-neutral" onClick={onCancel}>
+        Cancel
+      </Button>
+      <p role={wrong ? 'alert' : undefined} className={cn('flex w-full min-w-0 items-center gap-2 font-mono text-[10.5px]', wrong ? 'text-signal' : 'text-neutral')}>
+        <span className="truncate" title={dir}>
+          {wrong ?? `Saves as ${file} in ${isRemote(dir) ? parseLocation(dir).path : dir}`}
+        </span>
+        {!isRemote(dir) && (
+          <button
+            type="button"
+            onClick={async () => {
+              const to = await window.mine.settings.pickFolder(dir)
+              if (to) setDir(to)
+              setWrong(null)
+              input.current?.focus()
+            }}
+            className="shrink-0 rounded-full px-2 py-0.5 font-sans text-[0.75rem] font-semibold text-ink hover:bg-paper-2"
+          >
+            Another folder…
+          </button>
+        )}
+      </p>
+    </form>
+  )
+}
 
 /** The strip above a file: what it is, and what you can do with it. */
 function FileBar({
@@ -786,13 +963,15 @@ function FileBar({
   const f = tab.file
   const md = MARKDOWN.test(tab.path) && f?.kind === 'text'
   const meta =
-    f && f.kind !== 'error'
+    tab.untitled
+      ? 'New file, not saved yet'
+      : f && f.kind !== 'error'
       ? [languageName(languageOf(tab.path)) ?? (md ? 'Markdown' : undefined), bytes(f.size), date(f.modified)].filter(Boolean).join(' · ')
       : ''
   const status = tab.status
   return (
     <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-rule/70 pr-2 pl-4">
-      <p className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-neutral" title={tab.path}>
+      <p className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-neutral" title={tab.untitled ? undefined : tab.path}>
         {meta}
         {f?.kind === 'text' && f.truncated && <span className="ml-2 text-signal">over 256 KB, so read-only here</span>}
       </p>
@@ -840,15 +1019,15 @@ function FileBar({
         <Button
           size="sm"
           onClick={onSave}
-          disabled={!tab.dirty}
+          disabled={!tab.dirty && !tab.untitled}
           className="h-7 rounded-full px-3 text-[0.8125rem] disabled:bg-transparent disabled:text-neutral disabled:opacity-100"
           title="Save (Ctrl+S)"
         >
-          {tab.dirty ? 'Save' : 'Saved'}
+          {tab.dirty || tab.untitled ? 'Save' : 'Saved'}
         </Button>
       )}
       {/* a file on another computer has no app or file manager here */}
-      {!isRemote(tab.path) && (
+      {!isRemote(tab.path) && !tab.untitled && (
         <>
           <button type="button" onClick={() => void window.mine.files.open(tab.path)} aria-label="Open in its app" title="Open in its app" className={iconButton}>
             <ExternalLink className="size-3.5" />

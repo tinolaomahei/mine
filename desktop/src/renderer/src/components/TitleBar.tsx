@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Minimize2, Monitor, Moon, Settings as Cog, ShieldCheck, SquarePen, SquareTerminal, Sun } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FilePlus2, Files, Minimize2, Monitor, Moon, Settings as Cog, ShieldCheck, SquarePen, SquareTerminal, Sun } from 'lucide-react'
 import type { ThemePref } from '@shared/ipc'
 import { keysFor } from '@/lib/shortcuts'
 import { Button } from '@/components/ui/button'
@@ -77,6 +77,9 @@ export function TitleBar({
   onStopAllowAll,
   folder,
   nav,
+  onNewFile,
+  onFiles,
+  filesOpen,
   onTerminal,
   terminalOpen,
 }: {
@@ -105,6 +108,11 @@ export function TitleBar({
   folder?: ReactNode
   /** Back and forward through where the person's been. */
   nav?: { canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void }
+  /** Starts a new file in the working folder. */
+  onNewFile?: () => void
+  /** Shows or hides the working folder's files. */
+  onFiles?: () => void
+  filesOpen?: boolean
   /** Shows or hides the terminal drawer. */
   onTerminal?: () => void
   terminalOpen?: boolean
@@ -156,6 +164,35 @@ export function TitleBar({
       )}
 
       <div ref={right} className="flex shrink-0 items-center gap-3">
+        {onNewFile && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" onClick={onNewFile} aria-label="New file" className="rounded-full">
+                <FilePlus2 />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>New file ({keysFor('new-file')})</TooltipContent>
+          </Tooltip>
+        )}
+
+        {onFiles && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={onFiles}
+                aria-label={filesOpen ? 'Hide your files' : 'Show your files'}
+                aria-pressed={filesOpen}
+                className={filesOpen ? 'rounded-full bg-paper-2 text-bloom-deep' : 'rounded-full'}
+              >
+                <Files />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{`${filesOpen ? 'Hide your files' : 'Your files'} (${keysFor('explorer')}). ${keysFor('go-to-file')} goes to one by name.`}</TooltipContent>
+          </Tooltip>
+        )}
+
         {onTerminal && (
           <Tooltip>
             <TooltipTrigger asChild>

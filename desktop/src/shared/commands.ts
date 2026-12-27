@@ -126,7 +126,7 @@ export type CommandListItem = {
 }
 
 /** How saving a file went. A conflict means it changed on disk since it was opened. */
-export type FileSaved = { ok: true; modified: number } | { ok: false; conflict?: boolean; error: string }
+export type FileSaved = { ok: true; modified: number } | { ok: false; conflict?: boolean; /** A new file's name is taken. */ exists?: boolean; error: string }
 
 /** One folder's contents. */
 export type FileListing = { path: string; parent?: string; entries: FileEntry[]; more?: number; error?: string }

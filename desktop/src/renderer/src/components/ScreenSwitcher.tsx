@@ -76,10 +76,11 @@ export function ScreenSwitcher({
   const byId = new Map(screens.map((s) => [s.id, s]))
 
   const current = stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? byId.get(stage.id) : undefined
-  const label = !showing ? 'Screens' : stage?.kind === 'market' ? 'Marketplace' : stage?.kind === 'setup' ? 'Your tools' : stage?.kind === 'settings' ? 'Settings' : (current?.name ?? 'Screens')
+  // a full conversation still belongs to a screen, so the button names it
+  const label = !showing ? (current?.name ?? 'Screens') : stage?.kind === 'market' ? 'Marketplace' : stage?.kind === 'setup' ? 'Your tools' : stage?.kind === 'settings' ? 'Settings' : (current?.name ?? 'Screens')
   // the groups the screen showing sits in, so the button reads "Work / Clients / Acme"
-  const trail = showing && current && label === current.name ? pathTo(menu, current.id) : []
-  const TriggerIcon = stage?.kind === 'market' && showing ? Store : iconFor(showing ? current?.icon : undefined, 'screen')
+  const trail = current && label === current.name ? pathTo(menu, current.id) : []
+  const TriggerIcon = stage?.kind === 'market' && showing ? Store : iconFor(current?.icon, 'screen')
   const go = (fn: () => void) => {
     setOpen(false)
     fn()
@@ -180,7 +181,7 @@ export function ScreenSwitcher({
       if (node.kind === 'screen') {
         const s = byId.get(node.id)
         if (!s) return null
-        const here = showing && (stage?.kind === 'screen' || stage?.kind === 'screen-settings') && stage.id === s.id
+        const here = current?.id === s.id
         const Icon = iconFor(s.icon, 'screen')
         return (
           <li key={s.id} className={cn('relative', dragging && 'opacity-40')}>
@@ -252,7 +253,7 @@ export function ScreenSwitcher({
       const openG = g.open !== false
       const Icon = iconFor(g.icon, 'group', openG)
       const count = countScreens(g)
-      const hasHere = !openG && current && containsScreen(g, current.id) && showing
+      const hasHere = !openG && current && containsScreen(g, current.id)
       return (
         <li key={g.id} className={cn('relative', dragging && 'opacity-40')}>
           <div
@@ -339,7 +340,7 @@ export function ScreenSwitcher({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={`Screens. ${showing ? `Showing ${[...trail, label].join(', ')}.` : 'The conversation is full screen.'}`}
+          aria-label={`Screens. ${showing ? `Showing ${[...trail, label].join(', ')}.` : `The conversation is full screen${current ? `, on ${[...trail, label].join(', ')}` : ''}.`}`}
           className={cn(
             'flex h-8 max-w-[min(26rem,40vw)] min-w-0 items-center gap-1.5 rounded-full border pr-2 pl-2.5 text-[0.875rem] font-medium transition-colors',
             showing ? 'border-bloom-deep/40 bg-bloom-wash text-ink' : 'border-rule bg-surface text-muted-foreground hover:text-ink',

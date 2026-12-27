@@ -89,11 +89,12 @@ export function CodeEditor({
   onReady: (h: EditorHandle) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
+  const made = useRef<{ view: EditorView; named: Compartment } | null>(null)
   const cb = useRef({ onDirty, onSave })
   cb.current = { onDirty, onSave }
 
   useEffect(() => {
-    const language = new Compartment()
+    const named = new Compartment()
     const handle = {} as EditorHandle
     const view = new EditorView({
       parent: host.current!,
@@ -105,12 +106,11 @@ export function CodeEditor({
             { key: 'Mod-s', preventDefault: true, run: () => (cb.current.onSave(), true) },
             indentWithTab,
           ]),
-          language.of([]),
+          named.of([]),
           look,
           syntaxHighlighting(colours),
           EditorState.readOnly.of(!!readOnly),
           EditorView.editable.of(!readOnly),
-          EditorView.contentAttributes.of({ 'aria-label': `Edit ${path.split(/[\\/]/).pop()}` }),
           // after every change: does it differ from what's saved? (the owner ignores repeats,
           // and moves `saved` along when it saves)
           EditorView.updateListener.of((u) => {
@@ -123,14 +123,31 @@ export function CodeEditor({
     handle.saved = view.state.doc
     onReady(handle)
 
-    // the language loads on demand, by file name
-    const desc = LanguageDescription.matchFilename(languages, path.split(/[\\/]/).pop() ?? '')
-    if (desc) void desc.load().then((support) => view.dispatch({ effects: language.reconfigure(support) }))
+    made.current = { view, named }
 
-    return () => view.destroy()
+    return () => {
+      made.current = null
+      view.destroy()
+    }
     // one editor per tab: it never re-creates for the same file
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // the label and language follow the file's name, which a new file only gets
+  // when it's saved. The language loads on demand.
+  useEffect(() => {
+    const m = made.current
+    if (!m) return
+    let live = true
+    const name = path.split(/[\\/]/).pop() ?? ''
+    const label = EditorView.contentAttributes.of({ 'aria-label': `Edit ${name}` })
+    m.view.dispatch({ effects: m.named.reconfigure(label) })
+    const desc = LanguageDescription.matchFilename(languages, name)
+    if (desc) void desc.load().then((support) => live && m.view.dispatch({ effects: m.named.reconfigure([label, support]) }))
+    return () => {
+      live = false
+    }
+  }, [path])
 
   return <div ref={host} className="min-h-0 flex-1 overflow-hidden" hidden={hidden} />
 }

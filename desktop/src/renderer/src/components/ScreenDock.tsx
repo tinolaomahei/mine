@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronUp, CloudDownload, Plus, RotateCw, Settings, Share2, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, ChevronUp, CloudDownload, FilePlus2, Plus, RotateCw, Settings, Share2, SlidersHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 // A glass dock along the bottom of a screen, with what you'd do to the screen
@@ -45,6 +45,8 @@ export function ScreenDock({
   hidden,
   onHidden,
   onAddWidget,
+  onNewFile,
+  newFileKeys,
   onReload,
   onSync,
   onScreenSettings,
@@ -57,6 +59,8 @@ export function ScreenDock({
   hidden: boolean
   onHidden: (hidden: boolean) => void
   onAddWidget: () => void
+  onNewFile: () => void
+  newFileKeys?: string
   onReload: () => void
   /** Pull fresh data from the person's tools; absent when nothing syncs. */
   onSync?: () => Promise<unknown>
@@ -115,6 +119,9 @@ export function ScreenDock({
       >
         <Action label="Add widgets" onClick={onAddWidget}>
           <Plus className="size-5" />
+        </Action>
+        <Action label="New file" keys={newFileKeys} onClick={onNewFile}>
+          <FilePlus2 className="size-[1.1875rem]" />
         </Action>
         <Action label="Reload widgets" onClick={() => void spinFor('reload', onReload)}>
           <RotateCw className={cn('size-[1.1875rem] transition-transform', spin === 'reload' && 'animate-spin')} />

@@ -44,6 +44,8 @@ import { useScreens } from '@/lib/useScreens'
 import { cn } from '@/lib/utils'
 import { DecisionsSetup } from '@/components/DecisionsSetup'
 import { Explorer, type ExplorerHandle } from '@/components/Explorer'
+import { FileTabs, STRIP, type FileTab } from '@/components/FileTabs'
+import { QuickOpen } from '@/components/QuickOpen'
 import { TerminalDrawer, type TerminalHandle } from '@/components/Terminal'
 import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
@@ -85,6 +87,9 @@ const MODES: Record<ThemePref, string> = { light: 'light mode', dark: 'dark mode
 const FIRST_TRIES = ['What can you do?', 'Give mine a warmer look', 'Make me a widget that counts down to Friday']
 
 type ChatState = 'full' | DockState
+
+/** What the tab strip calls whatever is behind the files. */
+const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Screen', 'screen-settings': 'Screen settings', market: 'Marketplace', setup: 'Your tools', settings: 'Settings' }
 
 /** A remembered conversation state, read safely. The panel was once a window in the corner. */
 const asChat = (v: string): ChatState => (v === 'full' || v === 'button' ? v : v === 'panel' || v === 'window' ? 'panel' : 'full')
@@ -276,8 +281,15 @@ export default function App() {
   // ---- past conversations ------------------------------------------------------
 
   const [historyOpen, setHistoryOpen] = useState(false)
-  // the full-screen file explorer
-  const [explorer, setExplorer] = useState<{ root: string; file?: string } | null>(null)
+  // the file explorer. It stays on the page (out of sight) while files are open, so
+  // their tabs and unsaved text survive going back to the screen. fresh: it opened
+  // for one file rather than to browse, so closing the last tab goes back too.
+  const [explorer, setExplorer] = useState<{ root: string; file?: string; asked: number; fresh: boolean } | null>(null)
+  const [filesShown, setFilesShown] = useState(false)
+  const [fileTabs, setFileTabs] = useState<{ tabs: FileTab[]; active?: string }>({ tabs: [] })
+  const fileTabsRef = useRef(fileTabs)
+  fileTabsRef.current = fileTabs
+  const [quickOpen, setQuickOpen] = useState(false)
   // a find-file search under way: what's being looked for
   const [searching, setSearching] = useState<string | undefined>()
 
@@ -483,7 +495,7 @@ export default function App() {
   /** Choosing a folder: the system picker here, or the explorer as a picker on another computer. */
   const chooseWorkdir = async () => {
     if (!settings) return
-    if (isRemote(settings.workdir)) return setExplorer({ root: settings.workdir })
+    if (isRemote(settings.workdir)) return openFiles({ root: settings.workdir })
     setSettings(await window.mine.settings.pickWorkdir())
   }
   const explorerRef = useRef<ExplorerHandle>(null)
@@ -491,11 +503,11 @@ export default function App() {
   const [terminalOpen, setTerminalOpen] = useState(false)
   /** The explorer once it's on the page (it may have only just been opened), or null if it doesn't come. */
   const explorerReady = async () => {
-    for (let i = 0; i < 60 && !explorerRef.current; i++) await new Promise((r) => requestAnimationFrame(r))
+    for (let i = 0; i < 60 && !explorerRef.current; i++) await new Promise((r) => setTimeout(r, 16))
     return explorerRef.current
   }
   const explorerOpen = useRef(false)
-  explorerOpen.current = !!explorer
+  explorerOpen.current = !!explorer && filesShown
   /** The explorer has the keys: it's open and what has focus is in it (or nothing is), not the chat over it. */
   const explorerKeys = () => {
     if (!explorerOpen.current || chatRef.current === 'full') return false
@@ -707,21 +719,74 @@ export default function App() {
     } else go()
   }, [])
 
-  /** Bring a screen or the marketplace into view, moving the conversation aside if it's full. */
-  const showStage = useCallback(
-    (to: Stage) => {
-      setStage(to)
+  /** Back to the screen. Open files keep their tabs; with none, the explorer goes. */
+  const hideFiles = useCallback(() => {
+    setFilesShown(false)
+    if (!fileTabsRef.current.tabs.length) setExplorer(null)
+  }, [])
+  /** Bring the files forward, at a folder or with a file open, moving a full conversation aside. */
+  const openFiles = useCallback(
+    (to: { root: string; file?: string }, fresh = false) => {
+      const shown = explorerOpen.current
+      setExplorer((e) => ({ ...to, asked: (e?.asked ?? 0) + 1, fresh: fresh && (!shown || !!e?.fresh) }))
+      setFilesShown(true)
       if (chatRef.current === 'full') setChat(docked.current)
     },
     [setChat],
   )
-  const openScreen = useCallback((id: string) => showStage({ kind: 'screen', id }), [showStage])
-  // opening the explorer moves a full conversation aside, as a screen does, so the files show
-  const exploring = explorer?.root + '\0' + explorer?.file
-  useEffect(() => {
-    if (explorer && chatRef.current === 'full') setChat(docked.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exploring, setChat])
+  /** A new, empty file in front, wherever the person is. It goes in the folder they're looking at, else the working folder. */
+  const newFile = async (name?: string) => {
+    if (!settings) throw new Error('mine isn’t ready yet.')
+    const looking = explorerOpen.current && chatRef.current !== 'full'
+    if (!looking) openFiles({ root: settings.workdir }, true)
+    const view = await explorerReady()
+    view?.newFile(name, looking ? undefined : settings.workdir)
+  }
+  const goToFile = async (path: string) => {
+    if (!settings) return
+    openFiles({ root: explorerOpen.current && explorer ? explorer.root : settings.workdir }, true)
+    ;(await explorerReady())?.openFile(path)
+  }
+  /** Bring one of the open files to the front. */
+  const showFile = (path: string) => {
+    setFilesShown(true)
+    if (chatRef.current === 'full') setChat(docked.current)
+    explorerRef.current?.openFile(path)
+  }
+  const toggleFiles = () => {
+    if (explorerOpen.current && chatRef.current !== 'full') hideFiles()
+    else if (settings) openFiles({ root: settings.workdir })
+  }
+  /** Back, as the person sees it: from their files to the screen, else to the last place. */
+  const goBack = () => (explorerOpen.current && chatRef.current !== 'full' ? (hideFiles(), true) : !!navRef.current.back())
+
+  /** Bring a screen or the marketplace into view, moving the conversation aside if it's full. */
+  const showStage = useCallback(
+    // keepFiles: mine brought it up rather than the person, so files they're in stay in front
+    (to: Stage, keepFiles = false) => {
+      setStage(to)
+      if (!keepFiles || chatRef.current === 'full') hideFiles()
+      if (chatRef.current === 'full') setChat(docked.current)
+    },
+    [setChat],
+  )
+  const openScreen = useCallback((id: string, keepFiles = false) => showStage({ kind: 'screen', id }, keepFiles), [showStage])
+  /**
+   * The person going to a screen. A full conversation stays full and becomes
+   * that screen's own (conversationFor); picking the screen they're already on
+   * moves it aside, to see the screen. Showing something on a screen (a widget
+   * just added, a new screen) is openScreen.
+   */
+  const switchScreen = useCallback(
+    (id: string) => {
+      if (chatRef.current !== 'full' || id === screenNow.current) return openScreen(id)
+      // no screen has shown since mine started: this still counts as a switch, so the conversation follows
+      appliedFor.current ??= screenNow.current ?? ''
+      hideFiles()
+      setStage({ kind: 'screen', id })
+    },
+    [openScreen],
+  )
   const openScreenSettings = (id: string) => showStage({ kind: 'screen-settings', id })
 
   // a usage event when a screen comes into view: only how many widgets it has
@@ -735,7 +800,8 @@ export default function App() {
   const place = useMemo(() => (stage ? { stage, market: marketKind } : null), [stage, marketKind])
   const goTo = (p: Place) => {
     if (p.stage.kind === 'market') setMarketKind(p.market)
-    showStage(p.stage)
+    if (p.stage.kind === 'screen') switchScreen(p.stage.id)
+    else showStage(p.stage)
   }
   const stillThere = (p: Place) => (p.stage.kind === 'screen' || p.stage.kind === 'screen-settings' ? screens.some((s) => s.id === (p.stage as { id: string }).id) : true)
   const nav = useNavigation(place, goTo, stillThere)
@@ -834,13 +900,14 @@ export default function App() {
    */
   const revealSetupRef = useRef((_asked: boolean) => {})
   revealSetupRef.current = (asked) => {
+    // an agent added a tool: the files the person's in stay in front
     setLater(false)
     if (chatRef.current === 'full') setChat('panel')
     if (stage?.kind === 'setup' || (stage?.kind === 'market' && marketKind === 'connections')) return
-    if (!screens.length) return openScreen(screensApi.create().id)
+    if (!screens.length) return openScreen(screensApi.create().id, !asked)
     const s = targetScreen()
-    if (s && !s.items.length) return openScreen(s.id)
-    if (asked || stage?.kind !== 'screen') openTools()
+    if (s && !s.items.length) return openScreen(s.id, !asked)
+    if (asked || stage?.kind !== 'screen') showStage({ kind: 'setup' }, !asked)
   }
 
   // when an agent puts a tool on the list, or wants a sync approved, the person sees it
@@ -1880,7 +1947,7 @@ export default function App() {
       canUndo: false,
       run: async () => {
         if (settings && isRemote(settings.workdir)) {
-          setExplorer({ root: settings.workdir })
+          openFiles({ root: settings.workdir })
           return { say: `Pick a folder on ${computerName(computerOf(settings.workdir))}, then Work here.`, quiet: true }
         }
         const s = await window.mine.settings.pickWorkdir()
@@ -2090,7 +2157,7 @@ export default function App() {
       params: {},
       canUndo: false,
       run: () => {
-        if (!navRef.current.back()) throw new Error('There’s nowhere further back.')
+        if (!goBack()) throw new Error('There’s nowhere further back.')
         return { quiet: true }
       },
     },
@@ -2518,10 +2585,52 @@ export default function App() {
       canUndo: false,
       run: () => {
         if (!settings) throw new Error('mine isn’t ready yet.')
-        setExplorer({ root: settings.workdir })
+        openFiles({ root: settings.workdir })
         return { quiet: true }
       },
     },
+    {
+      name: 'new-file',
+      title: 'New file',
+      description:
+        'Start a new, empty file or note in a tab, ready to type in. It’s saved in the working folder (or the folder showing in the file explorer) once the person saves it. Use for a quick note too.',
+      examples: ['new file', 'create a new file', 'take a note', 'start a note called groceries'],
+      params: { name: { description: 'What to call it (optional). Without an extension it’s a Markdown note.', text: true } },
+      canUndo: false,
+      run: async ({ name }) => {
+        await newFile(name)
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'go-to-file',
+      title: 'Go to a file',
+      description: 'Open the box that goes to a file by typing part of its name, with the files opened lately. When the person says which file, use find-file.',
+      examples: ['go to a file', 'open a file', 'quick open', 'show my recent files'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        setQuickOpen(true)
+        return { quiet: true }
+      },
+    },
+    ...(fileTabs.tabs.length
+      ? [
+          {
+            name: 'switch-file',
+            title: 'Switch to an open file',
+            description: 'Bring one of the files open in tabs to the front.',
+            examples: [`go to the ${fileTabs.tabs[0].name} tab`, 'switch to my note', 'back to the file I had open'],
+            params: { file: { description: 'Which open file', required: true, options: fileTabs.tabs.map((t) => ({ value: t.path, description: t.parent ? `${t.name} in ${t.parent}` : t.name })) } },
+            canUndo: false,
+            run: ({ file }: Record<string, string>) => {
+              if (!fileTabs.tabs.some((t) => t.path === file)) throw new Error('That file isn’t open.')
+              showFile(file)
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     {
       name: 'find-file',
       title: 'Find a file',
@@ -2533,8 +2642,8 @@ export default function App() {
       run: async ({ name }, said, from) => {
         if (!settings) throw new Error('mine isn’t ready yet.')
         // in the explorer's folder if it's open, otherwise the working folder
-        const root = explorer?.root ?? settings.workdir
-        if (!explorer) setExplorer({ root })
+        const root = explorerOpen.current && explorer ? explorer.root : settings.workdir
+        openFiles({ root }, true)
         const query = (name || fileQueryFrom(said ?? '')).trim()
         if (!query) return { say: 'Which file? Say “find” and its name.', quiet: true }
         const folder = baseName(root) || where(root)
@@ -2581,12 +2690,12 @@ export default function App() {
       name: 'close-explorer',
       where: ['explorer'],
       title: 'Close the file explorer',
-      description: 'Close the full-screen file explorer.',
+      description: 'Go from the files back to the screen. Open files stay in their tabs.',
       examples: ['close the explorer', 'exit full screen', 'hide the files'],
       params: {},
       canUndo: false,
       run: () => {
-        setExplorer(null)
+        hideFiles()
         return { quiet: true }
       },
     },
@@ -2594,13 +2703,15 @@ export default function App() {
       name: 'save-file',
       where: ['explorer'],
       title: 'Save the file',
-      description: 'Save the file open in the file explorer.',
-      examples: ['save the file', 'save this', 'save my changes'],
-      params: {},
+      description: 'Save the file open in the file explorer. A new file needs a name; without one, mine asks for it.',
+      examples: ['save the file', 'save this', 'save my changes', 'save this as meeting notes'],
+      params: { name: { description: 'For a new file: what to call it. Without an extension it’s a Markdown note.', text: true } },
       canUndo: false,
-      run: async () => {
+      run: async ({ name }) => {
         if (!explorerRef.current) throw new Error('The file explorer isn’t open.')
-        if (!(await explorerRef.current.save())) throw new Error('There was nothing to save, or it couldn’t be saved.')
+        const r = await explorerRef.current.save(name)
+        if (r === 'naming') return { say: 'What should it be called?', quiet: true }
+        if (r === 'nothing') throw new Error('There was nothing to save, or it couldn’t be saved.')
         return { say: 'Saved.', quiet: true }
       },
     },
@@ -2668,14 +2779,15 @@ export default function App() {
           {
             name: 'open-screen',
             title: 'Open a screen',
-            description: 'Go to one of the person’s screens: pages of widgets they’ve arranged.',
+            description:
+              'Go to one of the person’s screens: pages of widgets they’ve arranged. A full-screen conversation stays full screen and changes to that screen’s own; opening the screen they’re already on shows its widgets.',
             examples: [`open ${screens[0].name.toLowerCase()}`, 'go to my work screen', 'show my screen'],
             params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
             canUndo: false,
             run: ({ screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen)
               if (!s) throw new Error('There’s no screen like that.')
-              openScreen(s.id)
+              switchScreen(s.id)
               return { quiet: true }
             },
           } satisfies AppCommand,
@@ -4079,7 +4191,7 @@ export default function App() {
       if (!widgetById(name)) return true
       try {
         const { screen } = addToScreen(name, undefined, undefined, true)
-        openScreen(screen.id)
+        openScreen(screen.id, true)
       } catch {
         // gone again before it landed
       }
@@ -4118,7 +4230,7 @@ export default function App() {
       },
       ask: (text) => void routeRef.current(text, 'text'),
       perform: (kind, name) => performRef.current(kind, name),
-      openExplorer: (root, file) => setExplorer({ root, file }),
+      openExplorer: (root, file) => openFiles({ root, file }, !!file),
       addToScreen: (widget, props) => addRef.current(widget, props),
       screen: here,
       widgetError,
@@ -4210,7 +4322,7 @@ export default function App() {
   }
   const shortcutRef = useRef((_hit: ShortcutId | number) => {})
   shortcutRef.current = (hit) => {
-    if (typeof hit === 'number') return screens[hit - 1] && openScreen(screens[hit - 1].id)
+    if (typeof hit === 'number') return screens[hit - 1] && switchScreen(screens[hit - 1].id)
     const c = chatRef.current
     const acts: Record<ShortcutId, () => unknown> = {
       'new-conversation': () => (convo.reset(), typeToMine()),
@@ -4225,14 +4337,16 @@ export default function App() {
         setChat(c === 'full' ? (docked.current === 'button' ? 'panel' : docked.current) : 'full')
         focusTextBox()
       },
-      back: () => navRef.current.back(),
+      back: goBack,
       forward: () => navRef.current.forward(),
       'new-screen': () => openScreen(screensApi.create().id),
       marketplace: () => showStage({ kind: 'market' }),
       settings: () => openSettingsRef.current(),
       shortcuts: () => openSettingsRef.current('shortcuts'),
       'choose-folder': () => void window.mine.settings.pickWorkdir().then(setSettings),
-      explorer: () => settings && setExplorer({ root: settings.workdir }),
+      'new-file': () => void newFile(),
+      'go-to-file': () => setQuickOpen(true),
+      explorer: toggleFiles,
       terminal: () => terminalRef.current?.toggle(),
       'new-terminal': () => terminalRef.current?.newTab(),
     }
@@ -4266,17 +4380,25 @@ export default function App() {
           setChat(c === 'full' ? 'panel' : 'button')
           if (c === 'full') setTimeout(() => dockInputRef.current?.focus(), 60)
           else (document.activeElement as HTMLElement | null)?.blur()
+        } else if (explorerKeys() && !(e.target as HTMLElement | null)?.closest?.('.cm-editor')) {
+          // in the files but not in the text: back to the screen
+          e.preventDefault()
+          hideFiles()
         }
         return
       }
-      if (!harness || setup || explorerKeys()) return
+      if (!harness || setup) return
+      // in the files, what the editor and the tree use themselves is theirs
+      const inFiles = explorerKeys()
+      if (inFiles && e.defaultPrevented) return
       // the shortcuts in lib/shortcuts.ts, which Settings lists too
       const hit = shortcutOf(e)
       if (hit !== null && !e.isComposing) {
         e.preventDefault()
-        shortcutRef.current(hit)
+        shortcutRef.current(inFiles && hit === 'new-conversation' ? 'new-file' : hit)
         return
       }
+      if (inFiles) return
       if (typingInto(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
       const onButton = (e.target as HTMLElement | null)?.closest('button, [role="combobox"], [role="radio"]')
       // over a screen: Space still talks, and typing opens the window to type into
@@ -4316,13 +4438,17 @@ export default function App() {
   const flash = !inApp && status ? status.text : null
   inAppRef.current = inApp
   const full = chat === 'full' || !inApp
+  // the screen is behind something: the conversation or the files
+  const covered = full || filesShown
+  // the tab strip, above the screen and the files alike
+  const strip = !full && !!explorer && (filesShown || fileTabs.tabs.length > 0)
   /** What the person is looking at, front first: the decisions model is offered only the commands for these. */
   const placesNow = (): InView[] => {
     const out: InView[] = []
     if (historyOpen) out.push('history')
     // a full conversation hides the explorer (and the screen) behind it
     if (full) return [...out, 'conversation']
-    if (explorer) out.push('explorer')
+    if (explorer && filesShown) out.push('explorer')
     else if (stage) out.push(stage.kind)
     if (chat === 'panel') out.push('conversation')
     return out
@@ -4370,7 +4496,7 @@ export default function App() {
         onHarness={pick}
         onRescan={rescan}
         onWorkdir={() => void chooseWorkdir()}
-        onExplore={() => setExplorer({ root: settings.workdir })}
+        onExplore={() => openFiles({ root: settings.workdir })}
         computers={computers}
         onComputer={(id) => void workOn(id).then(say, (e: Error) => say(e.message))}
         onRemoveComputer={(c) => void removeComputer(c)}
@@ -4576,17 +4702,25 @@ export default function App() {
         <ThemeWatch />
         <ConfirmHost />
         <ShareHost />
+        {quickOpen && settings && inApp && (
+          <QuickOpen
+            root={filesShown && explorer ? explorer.root : settings.workdir}
+            onPick={(path) => void goToFile(path)}
+            onNew={(name) => void newFile(name)}
+            onClose={() => setQuickOpen(false)}
+          />
+        )}
         <TitleBar
           canReset={!empty}
           theme={settings?.theme ?? 'system'}
           onTheme={async (theme) => setSettings(await window.mine.settings.set({ theme }))}
           onSettings={
-            inApp ? () => (stage?.kind === 'settings' && !full ? (backTo ? openScreen(backTo.id) : setStage(null)) : openSettings()) : undefined
+            inApp ? () => (stage?.kind === 'settings' && !covered ? (backTo ? openScreen(backTo.id) : setStage(null)) : openSettings()) : undefined
           }
-          settingsOpen={stage?.kind === 'settings' && !full}
+          settingsOpen={stage?.kind === 'settings' && !covered}
           updateWaiting={updateWaiting}
           onReset={() => (convo.reset(), typeToMine())}
-          nav={inApp ? { canBack: nav.canBack, canForward: nav.canForward, onBack: () => void nav.back(), onForward: () => void nav.forward() } : undefined}
+          nav={inApp ? { canBack: nav.canBack || (filesShown && !full), canForward: nav.canForward, onBack: () => void goBack(), onForward: () => void nav.forward() } : undefined}
           folder={
             inApp && settings ? (
               <FolderBar
@@ -4599,7 +4733,9 @@ export default function App() {
                   openSettings('computers')
                 }}
                 onChoose={() => void chooseWorkdir()}
-                onBrowse={() => setExplorer({ root: settings.workdir })}
+                onBrowse={() => openFiles({ root: settings.workdir })}
+                onNewFile={() => void newFile()}
+                onGoToFile={() => setQuickOpen(true)}
                 onCopy={() => void window.mine.settings.copyWorkdir().then(() => say('Copied the folder path.'))}
               />
             ) : undefined
@@ -4611,7 +4747,7 @@ export default function App() {
                 menu={screensApi.menu}
                 stage={stage}
                 showing={!full}
-                onOpen={openScreen}
+                onOpen={switchScreen}
                 onCreate={() => openScreen(screensApi.create().id)}
                 onScreenSettings={openScreenSettings}
                 onDuplicate={(id) => duplicateScreen(id).copy.id}
@@ -4638,10 +4774,10 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   // a second click goes back to the screen
-                  if (stage?.kind === 'setup' && !full) return backTo ? openScreen(backTo.id) : undefined
+                  if (stage?.kind === 'setup' && !covered) return backTo ? openScreen(backTo.id) : undefined
                   revealSetupRef.current(true)
                 }}
-                aria-pressed={stage?.kind === 'setup' && !full}
+                aria-pressed={stage?.kind === 'setup' && !covered}
                 aria-label={left.total ? `Your tools: ${left.total} ${left.total === 1 ? 'thing' : 'things'} to set up` : 'Your tools'}
                 title={left.total ? `${left.total} to set up` : 'Your tools'}
                 className={cn(
@@ -4655,6 +4791,9 @@ export default function App() {
             ) : undefined
           }
           onMinimise={inApp && chat === 'full' ? () => setChat(docked.current) : undefined}
+          onNewFile={inApp ? () => void newFile() : undefined}
+          onFiles={inApp ? toggleFiles : undefined}
+          filesOpen={filesShown && !full}
           onTerminal={inApp ? () => (chat === 'full' ? (setChat(docked.current), terminalRef.current?.open()) : terminalRef.current?.toggle()) : undefined}
           terminalOpen={terminalOpen && !full}
           onStopAllowAll={allowingAll ? () => void stopAllowingAll() : undefined}
@@ -4699,8 +4838,8 @@ export default function App() {
               // with the panel open, the screen makes room for it rather than sitting under it
               <div
                 className={cn('stage-pane absolute inset-y-0 left-0', full && 'invisible')}
-                style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
-                inert={full}
+                style={{ right: !full && chat === 'panel' ? panelWidth : 0, top: strip ? STRIP : 0 }}
+                inert={covered}
               >
                 {stageView}
                 {currentScreen && (
@@ -4712,6 +4851,8 @@ export default function App() {
                       setMarketKind('widgets')
                       showStage({ kind: 'market' })
                     }}
+                    onNewFile={() => void newFile()}
+                    newFileKeys={keysFor('new-file')}
                     onReload={() => setReloadAll((n) => n + 1)}
                     onSync={
                       conns?.sources.some((x) => x.approved)
@@ -4730,24 +4871,47 @@ export default function App() {
               </div>
             )}
             {/* the explorer fills the stage; the orb, the panel and full screen sit over it as on a screen */}
+            {strip && (
+              <FileTabs
+                screen={currentScreen?.name ?? STAGE_NAMES[stage?.kind ?? 'screen']}
+                tabs={fileTabs.tabs}
+                active={fileTabs.active}
+                filesShown={filesShown}
+                onScreen={hideFiles}
+                onOpen={showFile}
+                onClose={(path) => {
+                  // unsaved: bring it forward to ask
+                  if (explorerRef.current?.closeTab(path)) setFilesShown(true)
+                }}
+                onNew={() => void newFile()}
+                right={chat === 'panel' ? panelWidth : 0}
+              />
+            )}
             {explorer && (
               <Explorer
                 ref={explorerRef}
-                key={explorer.root + (explorer.file ?? '')}
                 root={explorer.root}
                 file={explorer.file}
-                onClose={() => setExplorer(null)}
+                asked={explorer.asked}
+                onClose={hideFiles}
+                onTabs={(tabs, active) => setFileTabs({ tabs, active })}
+                onEmpty={() => {
+                  setFileTabs({ tabs: [] })
+                  if (!explorer.fresh && filesShown) return
+                  setFilesShown(false)
+                  setExplorer(null)
+                }}
                 computer={isRemote(explorer.root) ? computerName(computerOf(explorer.root)) : undefined}
                 workdir={settings?.workdir}
-                hidden={full}
+                hidden={full || !filesShown}
                 searching={searching}
-                style={{ right: !full && chat === 'panel' ? panelWidth : 0 }}
+                style={{ right: !full && chat === 'panel' ? panelWidth : 0, top: strip ? STRIP : 0 }}
                 onTerminal={(folder) => terminalRef.current?.open(undefined, folder)}
                 onWorkHere={async (folder) => {
                   const r = await window.mine.settings.useWorkdir(folder)
                   if (!r.ok) return say(r.error)
                   setSettings(r.value)
-                  setExplorer(null)
+                  hideFiles()
                   say(`Now working in ${where(folder)}`)
                 }}
               />

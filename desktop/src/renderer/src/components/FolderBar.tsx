@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Copy, Folder, FolderOpen, FolderSearch, Laptop, Plus, Server } from 'lucide-react'
+import { Check, Copy, FilePlus2, FileSearch, Folder, FolderOpen, FolderSearch, Laptop, Plus, Server } from 'lucide-react'
 import { parseLocation, type ComputerInfo } from '@shared/computers'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { dismiss, hold, type StatusMessage } from '@/lib/status'
 
@@ -22,6 +23,8 @@ export function FolderBar({
   computers = [],
   onChoose,
   onBrowse,
+  onNewFile,
+  onGoToFile,
   onCopy,
   onComputer,
   onAddComputer,
@@ -32,6 +35,8 @@ export function FolderBar({
   computers?: ComputerInfo[]
   onChoose: () => void
   onBrowse: () => void
+  onNewFile: () => void
+  onGoToFile: () => void
   onCopy: () => void
   onComputer?: (id: string | null) => void
   onAddComputer?: () => void
@@ -123,14 +128,27 @@ export function FolderBar({
       <PopoverContent align="center" sideOffset={6} className="w-[min(28rem,calc(100vw-2rem))] rounded-xl border-rule bg-surface p-1.5 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.25)]">
         <p className="px-2.5 pt-1.5 font-mono text-[10px] text-neutral uppercase">Working folder{where ? ` on ${where}` : ''}</p>
         <p className="px-2.5 pt-1 pb-2 font-mono text-[11.5px] break-all select-text">{loc.path}</p>
+        <div className="border-t border-rule/60 py-1">
+          <button type="button" onClick={pick(onNewFile)} className={row}>
+            <FilePlus2 className="size-4 text-neutral" />
+            <span className="flex-1">New file here</span>
+            <kbd className="font-mono text-[10px] text-neutral">{keysFor('new-file')}</kbd>
+          </button>
+          <button type="button" onClick={pick(onGoToFile)} className={row}>
+            <FileSearch className="size-4 text-neutral" />
+            <span className="flex-1">Go to a file</span>
+            <kbd className="font-mono text-[10px] text-neutral">{keysFor('go-to-file')}</kbd>
+          </button>
+          <button type="button" onClick={pick(onBrowse)} className={row}>
+            <FolderSearch className="size-4 text-neutral" />
+            <span className="flex-1">Browse the files</span>
+            <kbd className="font-mono text-[10px] text-neutral">{keysFor('explorer')}</kbd>
+          </button>
+        </div>
         <div className="border-t border-rule/60 pt-1">
           <button type="button" onClick={pick(onChoose)} className={row}>
             <FolderOpen className="size-4 text-neutral" />
             Choose another folder
-          </button>
-          <button type="button" onClick={pick(onBrowse)} className={row}>
-            <FolderSearch className="size-4 text-neutral" />
-            Browse the files
           </button>
           <button type="button" onClick={pick(onCopy)} className={row}>
             <Copy className="size-4 text-neutral" />

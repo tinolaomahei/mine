@@ -22,6 +22,8 @@ export type ShortcutId =
   | 'settings'
   | 'shortcuts'
   | 'choose-folder'
+  | 'new-file'
+  | 'go-to-file'
   | 'explorer'
   | 'terminal'
   | 'new-terminal'
@@ -64,13 +66,15 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
   {
     title: 'Files',
     items: [
+      { id: 'new-file', label: `New file (${MAC ? '⌘N' : 'Ctrl+N'} too, while you’re in your files)`, combo: { key: 'n', mod: true, shift: true } },
+      { id: 'go-to-file', label: 'Go to a file by name', combo: { key: 'p', mod: true } },
       { id: 'choose-folder', label: 'Choose the working folder', combo: { key: 'o', mod: true } },
-      { id: 'explorer', label: 'File explorer', combo: { key: 'e', mod: true, shift: true } },
+      { id: 'explorer', label: 'Show or hide your files', combo: { key: 'e', mod: true, shift: true } },
       { id: 'terminal', label: 'Show or hide the terminal', combo: { win: { key: '`', mod: true }, mac: { key: '`', ctrl: true } } },
       { id: 'new-terminal', label: 'New terminal tab', combo: { win: { key: '~', mod: true, shift: true }, mac: { key: '~', shift: true, ctrl: true } } },
-      { label: 'Save a file in the explorer', shown: { win: 'Ctrl+S', mac: '⌘S' } },
-      { label: 'Close a file in the explorer', shown: { win: 'Ctrl+W', mac: '⌘W' } },
-      { label: 'Next file in the explorer', shown: { win: 'Ctrl+Tab', mac: 'Ctrl+Tab' } },
+      { label: 'Save the file', shown: { win: 'Ctrl+S', mac: '⌘S' } },
+      { label: 'Close the file', shown: { win: 'Ctrl+W', mac: '⌘W' } },
+      { label: 'Next file', shown: { win: 'Ctrl+Tab', mac: 'Ctrl+Tab' } },
       { label: 'Up a folder in the explorer', shown: { win: 'Alt+↑', mac: '⌥↑' } },
     ],
   },

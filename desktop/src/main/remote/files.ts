@@ -84,10 +84,12 @@ head -c ${limit || 1} -- "$p"`,
 /**
  * Save text to a file there. Refuses if it changed since `expected` (its
  * modified time when opened, to the second), unless forced. Writes into the
- * file rather than replacing it, so its permissions and owner stay.
+ * file rather than replacing it, so its permissions and owner stay. 'new'
+ * makes the file and never replaces one that's there.
  */
-export async function saveFile(loc: string, text: string, expected?: number, force = false): Promise<FileSaved> {
+export async function saveFile(loc: string, text: string, expected?: number | 'new', force = false): Promise<FileSaved> {
   const { path } = parseLocation(loc)
+  const since = typeof expected === 'number' && expected ? String(Math.floor(expected / 1000)) : ''
   try {
     const c = computerFor(loc)
     const b64 = Buffer.from(text, 'utf8').toString('base64').replace(/.{1,76}/g, '$&\n')
@@ -95,9 +97,10 @@ export async function saveFile(loc: string, text: string, expected?: number, for
     const r = await session(c).exec(
       `p=${sq(path)}
 [ -d "$p" ] && { echo "That’s a folder." >&2; exit 5; }
+${expected === 'new' ? '[ -e "$p" ] && { echo EXISTS; exit 0; }' : ''}
 __m() { stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1"; }
-if [ -e "$p" ] && [ ${force ? 1 : 0} = 0 ] && [ -n ${sq(expected ? String(Math.floor(expected / 1000)) : '')} ]; then
-  [ "$(__m "$p")" = ${sq(expected ? String(Math.floor(expected / 1000)) : '')} ] || { echo CONFLICT; exit 0; }
+if [ -e "$p" ] && [ ${force ? 1 : 0} = 0 ] && [ -n ${sq(since)} ]; then
+  [ "$(__m "$p")" = ${sq(since)} ] || { echo CONFLICT; exit 0; }
 fi
 $__b64d >"$__mt/w" <<'${end}'
 ${b64}${end}
@@ -107,6 +110,7 @@ printf 'OK %s\\n' "$(__m "$p")"`,
     )
     if (r.code !== 0) return { ok: false, error: words(r.stderr, 'Couldn’t save it.') }
     const out = r.stdout.toString('utf8').trim()
+    if (out === 'EXISTS') return { ok: false, exists: true, error: `${path.split('/').pop()} is already there. Pick another name.` }
     if (out === 'CONFLICT') return { ok: false, conflict: true, error: 'It changed since you opened it.' }
     return { ok: true, modified: Number(out.replace(/^OK /, '')) * 1000 }
   } catch (err) {

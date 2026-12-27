@@ -462,8 +462,8 @@ export interface MineApi {
     read(path: string): Promise<FilePreview>
     /** Open it in its default app. */
     open(path: string): Promise<string>
-    /** Save text to a file; refuses if it changed on disk since `expected` unless forced. */
-    write(path: string, text: string, expected?: number, force?: boolean): Promise<FileSaved>
+    /** Save text to a file; refuses if it changed on disk since `expected` unless forced. 'new' makes the file, and never replaces one. */
+    write(path: string, text: string, expected?: number | 'new', force?: boolean): Promise<FileSaved>
   }
   /** Keys mine takes over from the default menu (Ctrl+W closes a tab, not the window, in the explorer). */
   onShortcut(cb: (name: 'close-tab') => void): Unsubscribe
