@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
-import type { ClipboardImage } from '@shared/ipc'
+import type { Attachment, ClipboardImage } from '@shared/ipc'
 import { cn } from '@/lib/utils'
+import { FileLabel } from './Attachments'
 
 // Above the message box: a picture just copied to the clipboard, offered once
-// ("Add it to your message?"), and the pictures already added, each with a
-// way to take it off again. They go with the next message.
+// ("Add it to your message?"), and the pictures, files and folders already
+// added, each with a way to take it off again. They go with the next message.
 
 function usePicture(path: string) {
   const [src, setSrc] = useState<string | null>(null)
@@ -54,17 +55,29 @@ function Offer({ offer, onAdd, onDismiss }: { offer: ClipboardImage; onAdd: () =
   )
 }
 
-function Added({ path, onRemove }: { path: string; onRemove: () => void }) {
-  const src = usePicture(path)
+function Picture({ file }: { file: Attachment }) {
+  const src = usePicture(file.path)
   return (
-    <li className="group relative">
-      <div className="h-14 w-20 overflow-hidden rounded-lg border border-rule bg-paper-2">
-        {src && <img src={src} alt="A picture going with your message" className="h-full w-full object-cover object-top" />}
-      </div>
+    <div className="h-14 w-20 overflow-hidden rounded-lg border border-rule bg-paper-2" title={file.name}>
+      {src && <img src={src} alt={file.name} className="h-full w-full object-cover object-top" />}
+    </div>
+  )
+}
+
+function Added({ file, onRemove }: { file: Attachment; onRemove: () => void }) {
+  return (
+    <li className="relative max-w-full min-w-0">
+      {file.kind === 'image' ? (
+        <Picture file={file} />
+      ) : (
+        <div className="flex h-14 max-w-[15rem] min-w-0 items-center gap-2 rounded-lg border border-rule bg-paper-2 px-3" title={file.path}>
+          <FileLabel file={file} />
+        </div>
+      )}
       <button
         type="button"
         onClick={onRemove}
-        aria-label="Take this picture off the message"
+        aria-label={`Take ${file.name} off the message`}
         title="Take it off"
         className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border border-rule bg-surface text-neutral shadow-sm hover:text-ink"
       >
@@ -83,7 +96,7 @@ export function PictureTray({
   className,
 }: {
   offer: ClipboardImage | null
-  attached: string[]
+  attached: Attachment[]
   onAdd: () => void
   onDismiss: () => void
   onRemove: (path: string) => void
@@ -94,9 +107,9 @@ export function PictureTray({
     <div className={cn('flex flex-col gap-2', className)}>
       {offer && <Offer offer={offer} onAdd={onAdd} onDismiss={onDismiss} />}
       {attached.length > 0 && (
-        <ul className="flex flex-wrap gap-2 pt-1.5 pr-1.5" aria-label="Pictures going with your message">
-          {attached.map((p) => (
-            <Added key={p} path={p} onRemove={() => onRemove(p)} />
+        <ul className="scroll-soft flex max-h-40 flex-wrap gap-2 overflow-y-auto pt-1.5 pr-1.5" aria-label="Going with your message">
+          {attached.map((f) => (
+            <Added key={f.path} file={f} onRemove={() => onRemove(f.path)} />
           ))}
         </ul>
       )}

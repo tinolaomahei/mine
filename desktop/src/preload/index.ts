@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { AgentEvent, HeardSpeech, MineApi, Settings, SignInState, SpeechStatus, ThemeState, UpdateState, VoiceState } from '@shared/ipc'
 import type { VaultState } from '@shared/vault'
 import type { ShareState } from '@shared/share'
@@ -31,6 +31,22 @@ const api: MineApi = {
     get: (id) => ipcRenderer.invoke('conversations:get', id),
     save: (record) => ipcRenderer.invoke('conversations:save', record),
     remove: (id) => ipcRenderer.invoke('conversations:delete', id),
+    label: (id, label) => ipcRenderer.invoke('conversations:label', id, label),
+    search: (query) => ipcRenderer.invoke('conversations:search', query),
+    export: (title, format, body) => ipcRenderer.invoke('conversations:export', title, format, body),
+  },
+  attachments: {
+    pick: (folder) => ipcRenderer.invoke('attachments:pick', folder),
+    describe: (paths) => ipcRenderer.invoke('attachments:describe', paths),
+    save: (name, bytes) => ipcRenderer.invoke('attachments:save', name, bytes),
+    pathOf: (file) => {
+      try {
+        return webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0])
+      } catch {
+        return ''
+      }
+    },
+    send: (paths, folder) => ipcRenderer.invoke('attachments:send', paths, folder),
   },
   commands: {
     list: () => ipcRenderer.invoke('commands:list'),

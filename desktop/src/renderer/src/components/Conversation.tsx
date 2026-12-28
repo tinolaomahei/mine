@@ -1,11 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { Attachment } from '@shared/ipc'
 import type { CommandView as View } from '@shared/commands'
 import { needsSignIn } from '@shared/ipc'
 import { undoOf, type ToolCall, type Turn } from '@/lib/useConversation'
 import { Approval } from './Approval'
 import { CommandView } from './CommandView'
 import { Markdown } from './Markdown'
-import { Check, Copy, Pencil, RotateCcw, Zap } from 'lucide-react'
+import { ArrowDown, Check, Copy, GitBranch, Pencil, Quote, RotateCcw, Square, Volume2, Zap } from 'lucide-react'
+import { SentFiles } from './Attachments'
+import { FindBar } from './FindBar'
+import { useCommands } from '@/lib/abilities'
+import { pictureAt } from '@/lib/attachments'
+import { readAloud, stopReading, useReading } from '@/lib/readAloud'
+import { announce } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import { statusOf, ToolChip } from './ToolChip'
 import { ImageThumbs, ToolImages } from './ToolImages'
@@ -39,8 +47,9 @@ const spokenFor = (text: string) => {
 }
 
 /** What the person said or typed. Something said sits behind a waveform until it's opened. */
-function SaidText({ id, text, voice }: { id: string; text: string; voice: boolean }) {
-  const [shown, toggle] = useSaidOpen(id)
+function SaidText({ id, text, voice, reveal }: { id: string; text: string; voice: boolean; /** Show the words whatever: something's being looked for in them. */ reveal: boolean }) {
+  const [open, toggle] = useSaidOpen(id)
+  const shown = open || reveal
   if (!voice) return <Words id={id} text={text} voice={false} />
   return (
     <>
@@ -129,9 +138,90 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text)
 
 const ACTION = 'flex size-7 items-center justify-center rounded-full text-neutral transition-colors hover:bg-paper-2 hover:text-ink focus-visible:text-ink'
 
-/** The small buttons under a message: copy it, and for the person's own, edit it; for the latest reply, try again. */
-function MessageActions({ text, onEdit, onRetry, end, keep }: { text: string; onEdit?: () => void; onRetry?: () => void; end?: boolean; keep?: boolean }) {
+/** The text selected in one message, if any is. */
+export function pickedText(): { text: string; rect: DOMRect } | null {
+  const s = window.getSelection()
+  if (!s || s.isCollapsed || !s.rangeCount) return null
+  const range = s.getRangeAt(0)
+  const at = range.commonAncestorContainer
+  const host = at instanceof Element ? at : at.parentElement
+  const text = s.toString().trim()
+  return text && host?.closest('[data-said]') ? { text, rect: range.getBoundingClientRect() } : null
+}
+
+/** Beside text selected in a message: ask about just that part. */
+function QuoteButton({ onQuote }: { onQuote: (text: string) => void }) {
+  const [picked, setPicked] = useState<ReturnType<typeof pickedText>>(null)
+  useEffect(() => {
+    // once the mouse is up, not while it's still selecting
+    const look = () => setTimeout(() => setPicked(pickedText()), 0)
+    const gone = () => window.getSelection()?.isCollapsed && setPicked(null)
+    const hide = () => setPicked(null)
+    document.addEventListener('pointerup', look)
+    document.addEventListener('keyup', look)
+    document.addEventListener('selectionchange', gone)
+    window.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
+    return () => {
+      document.removeEventListener('pointerup', look)
+      document.removeEventListener('keyup', look)
+      document.removeEventListener('selectionchange', gone)
+      window.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
+    }
+  }, [])
+  if (!picked) return null
+  const { rect } = picked
+  return createPortal(
+    <button
+      type="button"
+      // keep the selection until it's quoted
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        onQuote(picked.text)
+        window.getSelection()?.removeAllRanges()
+        setPicked(null)
+      }}
+      style={{ top: Math.max(56, rect.top - 40), left: Math.max(56, Math.min(window.innerWidth - 56, rect.left + rect.width / 2)) }}
+      className="fixed z-[60] flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-solid px-3.5 text-[0.8125rem] font-semibold text-on-solid shadow-[0_10px_28px_-12px_rgb(0_0_0/0.5)] hover:bg-solid-hover"
+    >
+      <Quote className="size-3" aria-hidden="true" />
+      Quote
+    </button>,
+    document.body,
+  )
+}
+
+/** Read a reply out, or say why it can't be. */
+export function startReading(id: string, text: string) {
+  try {
+    readAloud(id, text)
+  } catch (err) {
+    announce((err as Error).message)
+  }
+}
+
+/** The small buttons under a message: copy it and branch from it; for the person's own, edit it; for a reply, hear it, and for the latest, try again. */
+function MessageActions({
+  text,
+  onEdit,
+  onRetry,
+  onBranch,
+  readId,
+  end,
+  keep,
+}: {
+  text: string
+  onEdit?: () => void
+  onRetry?: () => void
+  onBranch?: () => void
+  /** It's a reply that can be read out: its id. */
+  readId?: string
+  end?: boolean
+  keep?: boolean
+}) {
   const [copied, setCopied] = useState(false)
+  const reading = useReading() === readId && readId !== undefined
   useEffect(() => {
     if (!copied) return
     const t = setTimeout(() => setCopied(false), 1500)
@@ -143,7 +233,7 @@ function MessageActions({ text, onEdit, onRetry, end, keep }: { text: string; on
         'mt-1 flex items-center gap-0.5 transition-opacity',
         end && 'justify-end',
         // the latest reply keeps its buttons showing; the rest show on hover or focus
-        !keep && 'opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100',
+        !keep && !reading && 'opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100',
       )}
     >
       <button
@@ -158,6 +248,23 @@ function MessageActions({ text, onEdit, onRetry, end, keep }: { text: string; on
       {onEdit && (
         <button type="button" title="Edit" aria-label="Edit and send again" onClick={onEdit} className={ACTION}>
           <Pencil className="size-3.5" aria-hidden="true" />
+        </button>
+      )}
+      {readId !== undefined && (
+        <button
+          type="button"
+          title={reading ? 'Stop reading (Esc)' : 'Read aloud'}
+          aria-label={reading ? 'Stop reading' : 'Read aloud'}
+          aria-pressed={reading}
+          onClick={() => (reading ? stopReading() : startReading(readId, text))}
+          className={cn(ACTION, reading && 'text-bloom-deep')}
+        >
+          {reading ? <Square className="size-3" fill="currentColor" aria-hidden="true" /> : <Volume2 className="size-3.5" aria-hidden="true" />}
+        </button>
+      )}
+      {onBranch && (
+        <button type="button" title="Branch from here in a new conversation" aria-label="Branch from here in a new conversation" onClick={onBranch} className={ACTION}>
+          <GitBranch className="size-3.5" aria-hidden="true" />
         </button>
       )}
       {onRetry && (
@@ -180,10 +287,24 @@ export function Conversation({
   onSignIn,
   onEdit,
   onRetry,
+  onBranch,
+  onQuote,
+  onOpenFile,
+  find,
+  onFindClose,
   compact,
 }: {
+  /** Carry on from a message in a new conversation. */
+  onBranch?: (turnId: string) => void
+  /** Ask about some text selected in a message. */
+  onQuote?: (text: string) => void
+  /** Open a file or folder that's on a message. */
+  onOpenFile?: (f: Attachment) => void
+  /** Finding words in this conversation: what to look for to begin with. */
+  find?: { q: string } | null
+  onFindClose?: () => void
   /** Put something the person said back in the message box, to change and send again. */
-  onEdit?: (text: string) => void
+  onEdit?: (text: string, files?: Attachment[]) => void
   /** Ask again what the person said that this reply was to. */
   onRetry?: (turnId: string) => void
   /** Sign the agent in again, after this reply failed because its login ran out. */
@@ -204,6 +325,8 @@ export function Conversation({
   const list = useRef<HTMLOListElement>(null)
   // Follow the bottom until the reader scrolls up; scrolling back down picks it up again.
   const following = useRef(true)
+  // scrolled up: what the thread was then, so anything since counts as new
+  const [away, setAway] = useState<string | null>(null)
   const toBottom = () => {
     const el = box.current
     if (el) el.scrollTop = el.scrollHeight
@@ -220,9 +343,32 @@ export function Conversation({
   // Whatever the person just said always brings the thread to the bottom.
   const lastSaid = [...turns].reverse().find((t) => t.kind === 'user')?.id
   const lastReply = [...turns].reverse().find((t) => t.kind === 'agent')?.id
+  const last = turns.at(-1)
+  const stamp = `${turns.length}.${last?.id}.${last?.kind === 'agent' ? last.text.length : 0}`
+  const jump = () => {
+    following.current = true
+    setAway(null)
+    toBottom()
+  }
+  useCommands([
+    {
+      name: 'jump-to-latest',
+      title: 'Jump to the latest message',
+      description: 'Scroll the conversation on screen down to its latest message.',
+      examples: ['jump to the latest', 'go to the bottom', 'scroll down to the end', 'back to the newest message'],
+      where: ['conversation'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        jump()
+        return { quiet: true }
+      },
+    },
+  ])
   const busy = turns.some((t) => t.kind === 'agent' && t.state === 'running')
   useLayoutEffect(() => {
     following.current = true
+    setAway(null)
     toBottom()
   }, [lastSaid])
   useLayoutEffect(() => {
@@ -230,11 +376,29 @@ export function Conversation({
   }, [turns])
 
   return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+    {find && <FindBar list={list} asked={find} stamp={turns} onClose={() => onFindClose?.()} />}
+    {onQuote && <QuoteButton onQuote={onQuote} />}
+    {away !== null && (
+      <button
+        type="button"
+        onClick={jump}
+        aria-label={away !== stamp ? 'Something new: jump to the latest' : 'Jump to the latest'}
+        className={cn(
+          'absolute bottom-3 left-1/2 z-10 flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3.5 text-[0.8125rem] font-semibold shadow-[0_10px_28px_-14px_rgb(0_0_0/0.4)] transition-colors',
+          away !== stamp ? 'border-transparent bg-bloom text-on-bloom hover:bg-solid hover:text-on-solid' : 'border-rule bg-surface text-ink hover:border-ink',
+        )}
+      >
+        <ArrowDown className="size-3.5" aria-hidden="true" />
+        {away !== stamp ? 'New below' : 'Latest'}
+      </button>
+    )}
     <div
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget
         following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        setAway((was) => (following.current ? null : (was ?? stamp)))
       }}
       className="scroll-soft min-h-0 flex-1 overflow-y-auto"
     >
@@ -316,11 +480,19 @@ export function Conversation({
                 <p className="mb-1.5 text-right font-mono text-[10.5px] text-neutral uppercase">
                   you {t.via === 'voice' ? 'said' : 'typed'}
                 </p>
-                <div className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
-                  <SaidText id={t.id} text={t.text} voice={t.via === 'voice'} />
+                <div data-said className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
+                  <SaidText id={t.id} text={t.text} voice={t.via === 'voice'} reveal={!!find} />
                 </div>
                 {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
-                {t.text.trim() && <MessageActions end text={t.text} onEdit={onEdit && (() => onEdit(t.text))} />}
+                {t.files && <SentFiles files={t.files.filter((f) => f.kind !== 'image')} onOpen={onOpenFile} />}
+                {t.text.trim() && (
+                  <MessageActions
+                    end
+                    text={t.text}
+                    onEdit={onEdit && (() => onEdit(t.text, t.files ?? t.attached?.map(pictureAt)))}
+                    onBranch={onBranch && (() => onBranch(t.id))}
+                  />
+                )}
               </li>
             )
           return (
@@ -351,7 +523,7 @@ export function Conversation({
               {/* its paths are on the other computer, which mine can't read from here */}
               {!t.remote && <ToolImages tools={t.tools} shown={imagesOn(turns[at - 1])} />}
               {(t.text || t.state === 'running') && (
-                <div className="prose-agent">
+                <div data-said className="prose-agent">
                   {t.text && <Markdown text={t.text} />}
                   {t.state === 'running' && <span className="caret" aria-label="Working" />}
                 </div>
@@ -410,6 +582,8 @@ export function Conversation({
                 <MessageActions
                   text={t.text}
                   keep={t.id === lastReply}
+                  readId={t.id}
+                  onBranch={onBranch && (() => onBranch(t.id))}
                   onRetry={onRetry && t.id === lastReply && !busy ? () => onRetry(t.id) : undefined}
                 />
               )}
@@ -417,6 +591,7 @@ export function Conversation({
           )
         })}
       </ol>
+    </div>
     </div>
   )
 }

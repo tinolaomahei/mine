@@ -1,4 +1,5 @@
-import { PanelLeftClose, Plus, Square, X } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { PanelLeftClose, Pin, Plus, Square, X } from 'lucide-react'
 import type { ConversationSummary } from '@shared/ipc'
 import type { LiveConversation } from '@/lib/useConversation'
 import { cn } from '@/lib/utils'
@@ -57,7 +58,13 @@ export function Conversations({
   onStop,
   onAll,
   onHide,
+  drafts,
+  menu,
 }: {
+  /** The conversations with a half-written message. */
+  drafts: ReadonlySet<string>
+  /** The "…" for a conversation: rename, pin, save as a file. */
+  menu: (c: { id: string; title: string; pinned?: boolean }) => ReactNode
   live: LiveConversation[]
   /** Past conversations, newest first. Open ones are left out here. */
   recent: ConversationSummary[]
@@ -72,7 +79,10 @@ export function Conversations({
   onHide: () => void
 }) {
   const open = new Set(live.map((c) => c.id))
-  const earlier = recent.filter((c) => !open.has(c.id)).slice(0, 12)
+  const past = recent.filter((c) => !open.has(c.id))
+  const pinned = past.filter((c) => c.pinned)
+  const earlier = past.filter((c) => !c.pinned).slice(0, 12)
+  const shown = [...live].sort((a, b) => Number(b.pinned) - Number(a.pinned))
   const working = live.filter((c) => c.runId).length
 
   return (
@@ -106,7 +116,7 @@ export function Conversations({
 
       <div className="scroll-soft min-h-0 flex-1 overflow-y-auto px-1.5 pb-3">
         <ul aria-label="Open">
-          {live.map((c) => {
+          {shown.map((c) => {
             const here = c.id === current
             const act = activityOf(c, asking)
             return (
@@ -116,22 +126,28 @@ export function Conversations({
                   aria-current={here ? 'true' : undefined}
                   onClick={() => !here && onOpen(c.id)}
                   className={cn(
-                    'grid w-full grid-cols-[1rem_minmax(0,1fr)] items-center rounded-lg py-2 pr-9 pl-1.5 text-left transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none',
+                    'grid w-full grid-cols-[1rem_minmax(0,1fr)] items-center rounded-lg py-2 pr-2 pl-1.5 group-hover:pr-16 group-focus-within:pr-16 text-left transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none',
                     here && 'bg-paper-2',
                   )}
                 >
                   <ActivityDot activity={act} />
                   <span className="min-w-0">
                     <span className={cn('block truncate text-[0.9rem] leading-snug', here && 'font-semibold', c.empty && 'text-muted-foreground')}>
+                      {c.pinned && <Pin className="mr-1 inline size-3 text-bloom-deep" aria-label="Pinned" />}
                       {c.title}
                     </span>
                     <span className="mt-0.5 block truncate font-mono text-[10.5px] text-neutral">
-                      {[act !== 'idle' ? ACTIVITY_LABEL[act] : null, c.queued ? 'more queued' : null, c.harness, folder(c.workdir)]
+                      {[act !== 'idle' ? ACTIVITY_LABEL[act] : null, c.queued ? `${c.queued} waiting` : null, drafts.has(c.id) && !here ? 'draft' : null, c.harness, folder(c.workdir)]
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
                   </span>
                 </button>
+                {!c.empty && (
+                  <span className="absolute top-1/2 right-8 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+                    {menu(c)}
+                  </span>
+                )}
                 {c.runId ? (
                   <button
                     type="button"
@@ -160,30 +176,39 @@ export function Conversations({
           })}
         </ul>
 
-        {earlier.length > 0 && (
-          <section aria-label="Earlier" className="mt-3">
-            <h3 className="px-2.5 pt-1 pb-1 font-mono text-[10px] text-neutral uppercase">Earlier</h3>
+        {[
+          { name: 'Pinned', list: pinned },
+          { name: 'Earlier', list: earlier },
+        ].map(({ name, list }) =>
+          list.length > 0 && (
+          <section key={name} aria-label={name} className="mt-3">
+            <h3 className="px-2.5 pt-1 pb-1 font-mono text-[10px] text-neutral uppercase">{name}</h3>
             <ul>
-              {earlier.map((c) => (
-                <li key={c.id}>
+              {list.map((c) => (
+                <li key={c.id} className="group relative">
                   <button
                     type="button"
                     onClick={() => onOpen(c.id)}
-                    className="block w-full truncate rounded-lg py-1.5 pr-2 pl-[1.375rem] text-left text-[0.875rem] text-muted-foreground transition-colors duration-100 hover:bg-paper-2 hover:text-ink focus-visible:bg-paper-2 focus-visible:outline-none"
+                    className="block w-full truncate rounded-lg py-1.5 pr-2 pl-[1.375rem] group-hover:pr-9 text-left text-[0.875rem] text-muted-foreground transition-colors duration-100 hover:bg-paper-2 hover:text-ink focus-visible:bg-paper-2 focus-visible:outline-none"
                   >
                     {c.title}
                   </button>
+                  <span className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+                    {menu(c)}
+                  </span>
                 </li>
               ))}
             </ul>
-            <button
-              type="button"
-              onClick={onAll}
-              className="mt-1 w-full rounded-lg py-1.5 pl-[1.375rem] text-left font-mono text-[10.5px] text-neutral uppercase hover:bg-paper-2 hover:text-ink"
-            >
-              All past conversations
-            </button>
           </section>
+        ))}
+        {past.length > 0 && (
+          <button
+            type="button"
+            onClick={onAll}
+            className="mt-1 w-full rounded-lg py-1.5 pl-[1.375rem] text-left font-mono text-[10.5px] text-neutral uppercase hover:bg-paper-2 hover:text-ink"
+          >
+            All past conversations
+          </button>
         )}
       </div>
     </nav>

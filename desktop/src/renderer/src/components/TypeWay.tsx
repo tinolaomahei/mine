@@ -3,7 +3,9 @@ import { ArrowUp, Mic, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { WaySwitch } from './WaySwitch'
-import { pastePicture } from './ChatDock'
+import { pasteFiles } from '@/lib/attachments'
+import { AttachButton } from './Attachments'
+import type { Extras } from './ChatDock'
 
 export const TypeWay = forwardRef<
   HTMLTextAreaElement,
@@ -19,8 +21,7 @@ export const TypeWay = forwardRef<
     slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
     /** How full the agent's context is. */
     meter?: ReactNode
-    /** Pictures going with the message, and one offered from the clipboard (PictureTray). */
-    pictures?: { tray: ReactNode; any: boolean; onPaste: () => void }
+    pictures?: Extras
   }
 >(function TypeWay({ draft, setDraft, running, harness, onSend, onStop, onSwitch, slash, meter, pictures }, ref) {
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -51,7 +52,7 @@ export const TypeWay = forwardRef<
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
-          onPaste={(e) => pastePicture(e, pictures?.onPaste)}
+          onPaste={(e) => pasteFiles(e, pictures)}
           placeholder={running ? 'Type what’s next. It goes when this finishes.' : 'Tell mine what you want'}
           rows={1}
           className="max-h-56 min-h-[3.75rem] resize-none border-0 bg-transparent px-5 pt-4 pb-1 font-serif text-[1.125rem] leading-[1.5] shadow-none placeholder:text-neutral focus-visible:ring-0 md:text-[1.125rem] dark:bg-transparent"
@@ -72,6 +73,8 @@ export const TypeWay = forwardRef<
             )}
             </span>
           </p>
+          <div className="flex shrink-0 items-center gap-1.5">
+          {pictures && <AttachButton onClick={pictures.onPick} className="size-10" />}
           {running && empty ? (
             <Button
               type="button"
@@ -95,6 +98,7 @@ export const TypeWay = forwardRef<
               <ArrowUp className="size-[18px]" strokeWidth={2.2} />
             </Button>
           )}
+          </div>
         </div>
       </div>
     </div>

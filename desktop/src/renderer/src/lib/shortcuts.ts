@@ -13,6 +13,8 @@ export type ShortcutId =
   | 'latest-conversation'
   | 'past-conversations'
   | 'type'
+  | 'attach'
+  | 'find'
   | 'toggle-conversation'
   | 'full-conversation'
   | 'back'
@@ -45,6 +47,8 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
       { id: 'latest-conversation', label: 'Open the latest conversation', combo: { key: 't', mod: true, shift: true } },
       { id: 'past-conversations', label: 'Past conversations', combo: { win: { key: 'h', mod: true }, mac: { key: 'y', mod: true } } },
       { id: 'type', label: 'Type to mine', combo: { key: 'k', mod: true } },
+      { id: 'attach', label: 'Add files to your message', combo: { key: 'u', mod: true } },
+      { id: 'find', label: 'Find in the conversation', combo: { key: 'f', mod: true } },
       { id: 'toggle-conversation', label: 'Show or hide the conversation', combo: { key: 'j', mod: true } },
       { id: 'full-conversation', label: 'Conversation full screen, or back', combo: { key: 'j', mod: true, shift: true } },
       { label: 'Talk, or stop talking', shown: { win: 'Space', mac: 'Space' } },

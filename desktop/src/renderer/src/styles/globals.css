@@ -506,6 +506,15 @@ html[data-platform='darwin'] .titlebar {
   white-space: pre;
 }
 
+::highlight(mine-find) {
+  background-color: color-mix(in oklab, var(--bloom) 45%, transparent);
+}
+
+::highlight(mine-find-now) {
+  background-color: var(--bloom);
+  color: var(--on-bloom);
+}
+
 .md-table {
   overflow-x: auto;
   border: 1px solid var(--rule);

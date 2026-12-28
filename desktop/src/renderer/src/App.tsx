@@ -7,7 +7,7 @@ import { decisionProvider, type RouteResult } from '@shared/decisions'
 import { speechEdits, tidySpeech } from '@shared/speech-tidy'
 import { rememberEdits } from '@/lib/spokenEdits'
 import { useVault } from './lib/useVault'
-import { canSignIn, type ClipboardImage, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type SpeechModel, type ThemePref } from '@shared/ipc'
+import { canSignIn, type Attachment, type ClipboardImage, type ConversationLabel, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type SpeechModel, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
 import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
@@ -19,7 +19,12 @@ import { FINISHED, ITEM_ENDED, jobStateText, type JobAction, type JobSettings, t
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
-import { Conversation, copyText } from '@/components/Conversation'
+import { Conversation, copyText, pickedText, startReading } from '@/components/Conversation'
+import { ConversationMenu } from '@/components/ConversationMenu'
+import { DropHint } from '@/components/Attachments'
+import { QueueStrip } from '@/components/QueueStrip'
+import { takeFiles, useFileDrop } from '@/lib/attachments'
+import { isEcho, stopReading, useReading } from '@/lib/readAloud'
 import { Marketplace, type MarketFilter, type MarketKind } from '@/components/Marketplace'
 import { ThemeShelf } from '@/components/ThemeShelf'
 import { ScopeContext, ScreenStart, ServiceShelf, SetupNotice, stopSyncAsk, takeOff as takeToolOff, whereItIs, type Scope } from '@/components/Connections'
@@ -62,7 +67,7 @@ import { TypeWay } from '@/components/TypeWay'
 import { PictureTray } from '@/components/PictureTray'
 import { SignInCard } from '@/components/SignIn'
 import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
-import { findMentions } from '@/lib/mentions'
+import { findMentions, isQuoting, pointsAtFile } from '@/lib/mentions'
 import { VoiceWay } from '@/components/VoiceWay'
 import { areaOf, WIDGET_AREA } from '@/lib/commandAreas'
 import { AbilitiesContext, CommandShelfContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type PutCommands, type RunFrom } from '@/lib/abilities'
@@ -93,6 +98,18 @@ const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Screen', 'screen-s
 
 /** A remembered conversation state, read safely. The panel was once a window in the corner. */
 const asChat = (v: string): ChatState => (v === 'full' || v === 'button' ? v : v === 'panel' || v === 'window' ? 'panel' : 'full')
+
+/** A half-written message: each conversation keeps its own. */
+type Draft = { text: string; files: Attachment[] }
+const NO_DRAFT: Draft = { text: '', files: [] }
+
+/** The code in a reply, block by block. */
+const codeIn = (md: string) => [...md.matchAll(/^[ \t]*(```+|~~~+)[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm)].map((m) => m[2].replace(/\n$/, ''))
+
+const clipped = (s: string, n = 80) => {
+  const one = s.replace(/\s+/g, ' ').trim()
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one
+}
 
 /** Small things remembered between launches (where you were, how the conversation sat). */
 function remembered<T>(key: string, fallback: T): T {
@@ -185,13 +202,29 @@ export default function App() {
   const [harnesses, setHarnesses] = useState<HarnessInfo[] | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [mode, setMode] = useState<Mode>('voice')
-  const [draft, setDraft] = useState('')
-  // a picture just copied to the clipboard, offered once; and the pictures going with the next message
+  // what's being written in each conversation, by its id: the words and what's going with them
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => remembered<Record<string, Draft>>('mine.drafts', {}))
+  const draftsRef = useRef(drafts)
+  /** The conversation on screen (kept current below, once it exists). */
+  const draftFor = useRef('')
+  const changeDraft = (id: string, fn: (d: Draft) => Draft) => {
+    const { [id]: was = NO_DRAFT, ...rest } = draftsRef.current
+    const d = fn(was)
+    draftsRef.current = d.text || d.files.length ? { ...rest, [id]: d } : rest
+    setDrafts(draftsRef.current)
+  }
+  const setDraft = (to: string | ((s: string) => string)) =>
+    changeDraft(draftFor.current, (d) => ({ ...d, text: typeof to === 'function' ? to(d.text) : to }))
+  const setFiles = (to: Attachment[] | ((f: Attachment[]) => Attachment[]), id = draftFor.current) =>
+    changeDraft(id, (d) => ({ ...d, files: typeof to === 'function' ? to(d.files) : to }))
+  useEffect(() => {
+    // the latest forty are plenty
+    const t = setTimeout(() => remember('mine.drafts', Object.fromEntries(Object.entries(drafts).slice(-40))), 400)
+    return () => clearTimeout(t)
+  }, [drafts])
+  const drafted = useRef((id: string) => !!draftsRef.current[id])
+  // a picture just copied to the clipboard, offered once
   const [offer, setOffer] = useState<ClipboardImage | null>(null)
-  const [pictures, setPictures] = useState<string[]>([])
-  const picturesRef = useRef(pictures)
-  picturesRef.current = pictures
-  const addPicture = (path: string) => setPictures((ps) => (ps.includes(path) ? ps : [...ps, path]))
   const voiceRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -199,7 +232,12 @@ export default function App() {
   const found = useMemo(() => (harnesses ?? []).filter((h) => h.found), [harnesses])
   // the screen a new conversation belongs to: the one in use (kept current below, once screens are known)
   const screenNow = useRef<string | null>(null)
-  const convo = useConversation(harness, settings?.workdir, screenNow)
+  const convo = useConversation(harness, settings?.workdir, screenNow, drafted)
+  draftFor.current = convo.id
+  const { text: draft, files } = drafts[convo.id] ?? NO_DRAFT
+  // finding words in a conversation: which one, and what to look for to begin with
+  const [finding, setFinding] = useState<{ id: string; q: string } | null>(null)
+  const find = finding?.id === convo.id ? finding : null
   // what mine is telling the person: it shows in the folder bar at the top (see lib/status.ts)
   const status = useStatus()
   const say = (text: string) => {
@@ -281,6 +319,8 @@ export default function App() {
   // ---- past conversations ------------------------------------------------------
 
   const [historyOpen, setHistoryOpen] = useState(false)
+  // what the list of past conversations looks for when it opens
+  const [historyFor, setHistoryFor] = useState('')
   // the file explorer. It stays on the page (out of sight) while files are open, so
   // their tabs and unsaved text survive going back to the screen. fresh: it opened
   // for one file rather than to browse, so closing the last tab goes back too.
@@ -1452,6 +1492,59 @@ export default function App() {
   }
 
   const [recent, setRecent] = useState<ConversationSummary[]>([])
+  // goes up when one's renamed or pinned, so the lists look again
+  const [labelled, setLabelled] = useState(0)
+  const labelConversation = async (id: string, l: ConversationLabel) => {
+    await convo.label(id, l)
+    setLabelled((n) => n + 1)
+  }
+  /** Save a conversation as a file, where the person picks. */
+  const exportConversation = async (id: string, format: 'markdown' | 'pdf') => {
+    const rec = convo.record(id) ?? (await window.mine.conversations.get(id))?.record
+    if (!rec || !rec.turns.length) throw new Error('There’s nothing in that conversation to save yet.')
+    const { asMarkdown, asPage } = await import('@/lib/exportConversation')
+    const r = await window.mine.conversations.export(rec.title, format, format === 'pdf' ? asPage(rec) : asMarkdown(rec))
+    if (!r.ok) throw new Error(r.error)
+    return r.value
+  }
+  const reading = useReading()
+  const [readReplies, setReadRepliesState] = useState(() => remembered<boolean>('mine.readReplies', false))
+  const setReadReplies = (on: boolean) => {
+    setReadRepliesState(on)
+    remember('mine.readReplies', on)
+    if (!on) stopReading()
+  }
+  // a reply that finishes while its conversation is on screen is read out, when the person asked for that
+  const replying = useRef<string | null>(null)
+  useEffect(() => {
+    const was = replying.current
+    const running = convo.turns.find((t) => t.kind === 'agent' && t.state === 'running')
+    replying.current = running?.id ?? null
+    if (!readReplies || !was || was === running?.id) return
+    const t = convo.turns.find((x) => x.id === was)
+    if (t?.kind === 'agent' && t.state === 'done' && t.text.trim()) startReading(t.id, t.text)
+  }, [convo.turns, readReplies])
+  /** The "…" beside a conversation. */
+  const conversationMenu = (c: { id: string; title: string; pinned?: boolean }, className?: string) => (
+    <ConversationMenu
+      title={c.title}
+      pinned={!!c.pinned}
+      className={className}
+      acts={{
+        onRename: (name) => void labelConversation(c.id, { title: name }),
+        onPin: (on) => void labelConversation(c.id, { pinned: on }),
+        onExport: (format) =>
+          void exportConversation(c.id, format).then(
+            (path) => path && say(`Saved to ${path}`),
+            (e: Error) => say(e.message),
+          ),
+        ...(c.id === convo.id
+          ? { onFind: () => setFinding({ id: c.id, q: '' }), reading: { on: readReplies, set: setReadReplies } }
+          : {}),
+      }}
+    />
+  )
+  const thisConversation = convo.live.find((c) => c.id === convo.id)
   // null until the list has loaded, so the first-run suggestions never flash for someone with history
   const [hasHistory, setHasHistory] = useState<boolean | null>(null)
   useEffect(() => {
@@ -1461,13 +1554,13 @@ export default function App() {
     const t = setTimeout(
       () =>
         void window.mine.conversations.list().then((l) => {
-          setRecent(l.slice(0, 20))
+          setRecent(l.filter((c, i) => i < 20 || c.pinned))
           setHasHistory((h) => h || l.length > 0)
         }),
       1200,
     )
     return () => clearTimeout(t)
-  }, [convo.id, convo.turns.length, convo.live.length])
+  }, [convo.id, convo.turns.length, convo.live.length, labelled])
 
   /** Settings follow the conversation on screen: its folder and its agent. */
   const follow = async (to: { workdir?: string; harness?: HarnessId } | null) => {
@@ -1512,6 +1605,7 @@ export default function App() {
       say('Its agent is still working. Stop it first.')
       return false
     }
+    if (!convo.live.some((c) => c.id === id && !c.empty)) changeDraft(id, () => NO_DRAFT)
     await follow(r.to)
     return true
   }
@@ -1551,6 +1645,12 @@ export default function App() {
     [],
   )
 
+  /** Every conversation a command can name: the open ones, then the latest past ones. */
+  const conversationOptions = [
+    ...convo.live.filter((c) => !c.empty).map((c) => ({ value: c.id, description: c.id === convo.id ? `${c.title} (this one)` : c.title })),
+    ...recent.filter((c) => !convo.live.some((l) => l.id === c.id)).map((c) => ({ value: c.id, description: c.title })),
+  ]
+
   const appCommands: AppCommand[] = [
     {
       name: 'new-conversation',
@@ -1587,6 +1687,280 @@ export default function App() {
         return { say: mine ? 'Copied your message.' : 'Copied the reply.', quiet: true }
       },
     },
+    ...(() => {
+      const last = [...convo.turns].reverse().find((t) => t.kind === 'agent' && t.state !== 'running')
+      const blocks = last?.kind === 'agent' ? codeIn(last.text) : []
+      if (!blocks.length) return []
+      return [
+        {
+          name: 'copy-code',
+          title: 'Copy the code',
+          description: 'Copy a block of code from the agent’s latest reply (the last one, if not said).',
+          examples: ['copy the code', 'copy that snippet', 'copy the first code block'],
+          where: ['conversation'],
+          params: {
+            block: { description: 'Which block of code', options: blocks.map((b, i) => ({ value: String(i), description: `${i + 1} of ${blocks.length}: ${clipped(b, 60)}` })) },
+          },
+          canUndo: false,
+          run: async ({ block }: Record<string, string>) => {
+            const code = blocks[block ? Number(block) : blocks.length - 1]
+            if (code === undefined) throw new Error('There’s no block of code like that.')
+            await copyText(code)
+            return { say: 'Copied the code.', quiet: true }
+          },
+        } satisfies AppCommand,
+      ]
+    })(),
+    {
+      name: 'attach-files',
+      title: 'Add files to the message',
+      description:
+        'Let the person choose pictures, files or a folder to go with their next message, so the agent can open them. They can also drop them on the conversation. Only the person can do this.',
+      examples: ['attach a file', 'add a photo to my message', 'I want to send you a file', 'attach a folder'],
+      params: {
+        what: {
+          description: 'Files (which includes pictures), or a whole folder',
+          options: [
+            { value: 'files', description: 'Files or pictures' },
+            { value: 'folder', description: 'A folder' },
+          ],
+        },
+      },
+      canUndo: false,
+      run: ({ what }, _said, from) => {
+        if (from === 'agent') throw new Error('Only the person adds files to their message. Ask them to drop them on the conversation.')
+        void pickFiles(what === 'folder')
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'find-in-conversation',
+      title: 'Find in the conversation',
+      description: 'Find words in the conversation on screen, marking each place they are. To look through past conversations, use search-conversations.',
+      examples: ['find in this conversation', 'search this chat', 'where did we talk about the logo in here'],
+      where: ['conversation'],
+      params: { words: { description: 'What to look for (optional)', text: true } },
+      canUndo: false,
+      run: ({ words }) => {
+        if (!convo.turns.length) throw new Error('There’s nothing in this conversation yet.')
+        if (chatRef.current === 'button') setChat('panel')
+        setFinding({ id: convo.id, q: words ?? '' })
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'search-conversations',
+      title: 'Search past conversations',
+      description: 'Look through what was said in every past conversation and list the ones with those words.',
+      examples: ['search my conversations for invoices', 'which chat did we talk about pricing in', 'find the conversation where we fixed the login'],
+      params: { words: { description: 'What to look for', text: true } },
+      canUndo: false,
+      run: ({ words }) => {
+        setHistoryFor(words ?? '')
+        setHistoryOpen(true)
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'branch-conversation',
+      title: 'Branch the conversation',
+      description:
+        'Carry on from one point of this conversation in a new one, leaving this one as it is. From the latest reply unless they say otherwise; from something the person said, their words come back in the message box to change.',
+      examples: ['branch this conversation', 'try this another way in a new chat', 'fork the chat from here', 'go back to when I asked about the logo and branch'],
+      where: ['conversation'],
+      params: {
+        from: {
+          description: 'Where to branch from',
+          options: [
+            { value: 'reply', description: 'The latest reply' },
+            ...convo.turns
+              .filter((t) => t.kind === 'user')
+              .slice(-10)
+              .reverse()
+              .map((t) => ({ value: t.id, description: `When the person said: ${clipped((t as { text: string }).text)}` })),
+          ],
+        },
+      },
+      canUndo: false,
+      run: ({ from }: Record<string, string>) => {
+        const reply = [...convo.turns].reverse().find((t) => t.kind === 'agent' && t.state !== 'running')
+        const at = !from || from === 'reply' ? reply?.id : from
+        if (!at || !branchFrom(at)) throw new Error('There’s no finished message to branch from yet.')
+        return { say: 'This is the branch. The other conversation is as you left it.', quiet: true }
+      },
+    },
+    {
+      name: 'quote-selection',
+      title: 'Quote what’s selected',
+      description: 'Put the text the person selected in a message into the message box as a quote, to ask about just that part.',
+      examples: ['quote that', 'ask about the part I selected', 'quote what I highlighted'],
+      where: ['conversation'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const picked = pickedText()
+        if (!picked) throw new Error('Select some words in a message first.')
+        quote(picked.text)
+        return { quiet: true }
+      },
+    },
+    {
+      name: 'rename-conversation',
+      title: 'Rename a conversation',
+      description: 'Give a conversation a name (this one, if they don’t say which). An empty name goes back to its first message.',
+      examples: ['call this conversation website redesign', 'rename this chat', 'rename the conversation about the logo'],
+      params: {
+        name: { description: 'What to call it', text: true, required: true },
+        conversation: { about: 'conversation', description: 'Which conversation (this one, if not said)', options: conversationOptions },
+      },
+      canUndo: true,
+      run: async ({ name, conversation }: Record<string, string>) => {
+        const id = conversation || convo.id
+        const was = convo.record(id)?.named ?? (await window.mine.conversations.get(id))?.record.named ?? null
+        await labelConversation(id, { title: name ?? '' })
+        return { say: name?.trim() ? `Called it ${name.trim()}` : 'It goes by its first message again', undo: () => labelConversation(id, { title: was }) }
+      },
+    },
+    {
+      name: 'pin-conversation',
+      title: 'Pin or unpin a conversation',
+      description: 'Keep a conversation at the top of the lists, or let it go again (this one, if they don’t say which).',
+      examples: ['pin this conversation', 'keep this chat at the top', 'unpin this', 'pin the conversation about the logo'],
+      params: {
+        pin: { description: 'Pin or unpin', options: [{ value: 'pin', description: 'Pin it' }, { value: 'unpin', description: 'Unpin it' }] },
+        conversation: { about: 'conversation', description: 'Which conversation (this one, if not said)', options: conversationOptions },
+      },
+      canUndo: true,
+      run: async ({ pin, conversation }: Record<string, string>) => {
+        const id = conversation || convo.id
+        const on = pin !== 'unpin'
+        await labelConversation(id, { pinned: on })
+        return { say: on ? 'Pinned it' : 'Unpinned it', undo: () => labelConversation(id, { pinned: !on }) }
+      },
+    },
+    {
+      name: 'export-conversation',
+      title: 'Save a conversation as a file',
+      description: 'Save a conversation as Markdown or a PDF, where the person picks (this one, if they don’t say which).',
+      examples: ['export this conversation', 'save this chat as a PDF', 'download the conversation as markdown'],
+      params: {
+        format: { description: 'Which kind of file (Markdown, if not said)', options: [{ value: 'markdown', description: 'Markdown' }, { value: 'pdf', description: 'PDF' }] },
+        conversation: { about: 'conversation', description: 'Which conversation (this one, if not said)', options: conversationOptions },
+      },
+      canUndo: false,
+      run: async ({ format, conversation }: Record<string, string>, _said, from) => {
+        const saving = exportConversation(conversation || convo.id, format === 'pdf' ? 'pdf' : 'markdown')
+        // an agent's call gives up long before the person has picked a place
+        if (from === 'agent') {
+          void saving.then((path) => path && say(`Saved to ${path}`), (e: Error) => say(e.message))
+          return { say: 'The person is choosing where to save it.', quiet: true }
+        }
+        const path = await saving
+        return { say: path ? `Saved to ${path}` : 'Didn’t save it.', quiet: true }
+      },
+    },
+    {
+      name: 'read-aloud',
+      title: 'Read the reply aloud',
+      description: 'Read the agent’s latest reply out loud, with this computer’s own voice.',
+      examples: ['read that to me', 'read it aloud', 'say that out loud', 'read me the reply'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        const t = [...convo.turns].reverse().find((x) => x.kind === 'agent' && x.state !== 'running' && !!x.text.trim())
+        if (t?.kind !== 'agent') throw new Error('There’s no finished reply to read yet.')
+        startReading(t.id, t.text)
+        return { quiet: true }
+      },
+    },
+    ...(reading !== null
+      ? [
+          {
+            name: 'stop-reading',
+            title: 'Stop reading',
+            description: 'Stop reading the reply out loud. The agent carries on if it’s working.',
+            examples: ['stop reading', 'be quiet', 'shush', 'that’s enough, stop talking'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              stopReading()
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
+      name: 'read-replies-aloud',
+      title: 'Read every reply aloud',
+      description: 'Whether mine reads each reply out loud when it finishes, in the conversation on screen.',
+      examples: ['read all your replies out loud', 'talk back to me', 'stop reading replies aloud', 'turn off the reading'],
+      params: { state: { description: 'On or off', options: [{ value: 'on', description: 'Read each reply' }, { value: 'off', description: 'Stay quiet' }] } },
+      canUndo: true,
+      run: ({ state }: Record<string, string>) => {
+        const was = readReplies
+        setReadReplies(state !== 'off')
+        return { say: state !== 'off' ? 'I’ll read replies out loud' : 'I’ll keep quiet', undo: () => setReadReplies(was) }
+      },
+    },
+    ...(convo.queue.length
+      ? [
+          {
+            name: 'change-queued-message',
+            title: 'Change a message that’s waiting',
+            description: 'Do something with a message waiting for the agent to finish: drop it, move it, or put it back in the message box to edit. The last one, if they don’t say which.',
+            examples: ['drop the queued message', 'send that one first', 'move the last message up', 'let me edit the one that’s waiting', 'clear the queue'],
+            where: ['conversation'],
+            params: {
+              do: {
+                description: 'What to do with it',
+                required: true,
+                options: [
+                  { value: 'drop', description: 'Drop it' },
+                  { value: 'edit', description: 'Put it back in the message box to change' },
+                  { value: 'first', description: 'Send it first' },
+                  { value: 'sooner', description: 'Move it one sooner' },
+                  { value: 'later', description: 'Move it one later' },
+                  { value: 'clear', description: 'Drop every waiting message' },
+                ],
+              },
+              message: { description: 'Which waiting message', options: convo.queue.map((q) => ({ value: q.id, description: clipped(q.text) })) },
+            },
+            canUndo: false,
+            run: ({ do: what, message }: Record<string, string>) => {
+              const q = message ? convo.queue.find((x) => x.id === message) : convo.queue.at(-1)
+              if (what === 'clear') {
+                convo.queue.forEach((x) => convo.dropQueued(x.id))
+                return { say: 'Nothing’s waiting now.', quiet: true }
+              }
+              if (!q) throw new Error('That message isn’t waiting any more.')
+              if (what === 'edit') editQueued(q.id)
+              else if (what === 'first') convo.moveQueued(q.id, -convo.queue.length)
+              else if (what === 'sooner') convo.moveQueued(q.id, -1)
+              else if (what === 'later') convo.moveQueued(q.id, 1)
+              else if (what === 'drop') convo.dropQueued(q.id)
+              else throw new Error('Say whether to drop, edit or move it.')
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(convo.queue.length && !convo.running
+      ? [
+          {
+            name: 'send-queued-message',
+            title: 'Send the next waiting message',
+            description: 'Send the first message that’s on hold since the last reply was stopped or failed. The rest follow as each reply finishes.',
+            examples: ['send the next one', 'carry on with the queue', 'send what’s waiting'],
+            where: ['conversation'],
+            params: {},
+            canUndo: false,
+            run: () => {
+              convo.sendQueued()
+              return { quiet: true }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
     {
       name: 'edit-last-message',
       title: 'Edit my last message',
@@ -1597,7 +1971,7 @@ export default function App() {
       run: () => {
         const t = [...convo.turns].reverse().find((x) => x.kind === 'user')
         if (t?.kind !== 'user') throw new Error('You haven’t said anything here yet.')
-        editMessage(t.text)
+        editMessage(t.text, t.files)
         return { say: 'It’s back in the message box.', quiet: true }
       },
     },
@@ -2302,11 +2676,11 @@ export default function App() {
           if (!r.ok) throw new Error(r.error)
           path = r.value.path
         }
-        const added = path
-        addPicture(added)
+        const to = convo.id
+        const [added] = await addPaths([path])
+        if (!added) throw new Error('That picture isn’t there any more. Copy it again.')
         setOffer(null)
-        typeToMine()
-        return { say: 'The picture goes with your next message', undo: () => setPictures((ps) => ps.filter((x) => x !== added)) }
+        return { say: 'The picture goes with your next message', undo: () => setFiles((fs) => fs.filter((f) => f.path !== added.path), to) }
       },
     },
     ...(offer
@@ -2325,19 +2699,20 @@ export default function App() {
           } satisfies AppCommand,
         ]
       : []),
-    ...(pictures.length
+    ...(files.length
       ? [
           {
-            name: 'remove-message-pictures',
-            title: 'Take the pictures off',
-            description: 'Take the pictures added to the next message off it again, so it goes without them.',
-            examples: ['remove the picture', 'take the screenshot off', 'don’t send the image', 'clear the attachments'],
-            params: {},
+            name: 'remove-attachments',
+            title: 'Take files off the message',
+            description: 'Take a picture, file or folder added to the next message off it again, or all of them if they don’t say which.',
+            examples: ['remove the picture', 'take the screenshot off', 'don’t send that file', 'clear the attachments'],
+            params: { file: { description: 'Which one (all of them, if not said)', options: files.map((f) => ({ value: f.path, description: f.name })) } },
             canUndo: true,
-            run: () => {
-              const was = pictures
-              setPictures([])
-              return { say: was.length === 1 ? 'Took the picture off' : 'Took the pictures off', undo: () => setPictures(was) }
+            run: ({ file }: Record<string, string>) => {
+              const was = files
+              const to = convo.id
+              setFiles((fs) => (file ? fs.filter((f) => f.path !== file) : []))
+              return { say: file ? 'Took it off the message' : 'Your message goes without them', undo: () => setFiles(was, to) }
             },
           } satisfies AppCommand,
         ]
@@ -4081,15 +4456,16 @@ export default function App() {
   // decisions model; everything else goes to the agent (or waits its turn).
   const route = async (raw: string, via: 'voice' | 'text') => {
     const text = raw.trim()
-    const pics = picturesRef.current
-    if (!text && !pics.length) return
-    // a message with pictures on it is for the agent, whatever it says
-    if (pics.length && !text.startsWith('/')) {
-      setPictures([])
+    const added = draftsRef.current[draftFor.current]?.files ?? []
+    if (!text && !added.length) return
+    const quoting = isQuoting(text)
+    // a message with files or a quote on it is for the agent, whatever it says
+    if ((added.length || quoting) && !text.startsWith('/')) {
+      setFiles([])
       setOffer(null)
       window.mine.events.emit('message.sent', { via, to: 'agent' })
       if (convo.running) say('Got it. That’s next.')
-      return void convo.send(text, via, pics)
+      return void convo.send(text, via, added)
     }
     if (convo.running) {
       const intent = stopIntent(text, convo.runningTools)
@@ -4111,8 +4487,8 @@ export default function App() {
       if (convo.running) say('Got it. That’s next.')
       return void convo.send(text, via)
     }
-    // a message that @mentions context is for the agent
-    if (decisionsOn && settings && harness && !findMentions(text).length) {
+    // a message that @mentions context or a file is for the agent
+    if (decisionsOn && settings && harness && !findMentions(text).length && !pointsAtFile(text)) {
       const r = await window.mine.decisions.route(text, {
         workdir: settings.workdir,
         appearance: settings.theme,
@@ -4150,6 +4526,12 @@ export default function App() {
     void convo.send(text, 'text')
   }
   const onSpoken = (text: string) => {
+    // always listening, it hears itself reading: that's not the person. "Stop" is, and so is anything it didn't say
+    if (settings?.handsFree) {
+      if (reading !== null && /^\W*(stop|quiet|be quiet|shush|enough|that’?'?s enough)\b/i.test(text)) return void stopReading()
+      if (isEcho(text)) return
+    }
+    stopReading()
     // the person's fixes for misheard words, and the ums out, before anything sees it
     const tidy = tidySpeech(text, { words: settings?.speechWords, dropFillers: settings?.dropFillers })
     // the message shows these edits happening as it lands
@@ -4158,6 +4540,10 @@ export default function App() {
   }
   const speech = useSpeech(voiceRef, onSpoken, !!settings?.handsFree, settings?.microphone ?? '')
   speechRef.current = speech
+  // tapping to talk: mine stops talking
+  useEffect(() => {
+    if (speech.mic === 'listening') stopReading()
+  }, [speech.mic])
 
   // typing "/" lists the agent's slash commands, and mine's own few
   const slashOurs = useMemo<Slash[]>(
@@ -4167,7 +4553,7 @@ export default function App() {
     ],
     [harness?.id],
   )
-  const slashMenu = useSlashMenu({ draft, setDraft, agentCommands: convo.commands, ours: slashOurs, run: (t) => void route(t, 'text') })
+  const slashMenu = useSlashMenu({ draft, setDraft, agentCommands: convo.commands, ours: slashOurs, run: (t) => void route(t, 'text'), folder: convo.workdir ?? settings?.workdir })
   const meter = <ContextMeter context={convo.context} compacting={convo.compacting} />
 
   // commands and agents asking the window to do things
@@ -4268,34 +4654,98 @@ export default function App() {
   }, [])
 
   const sendDraft = () => {
-    if (!draft.trim() && !pictures.length) return
+    if (!draft.trim() && !files.length) return
     void route(draft, 'text')
     setDraft('')
   }
   /** The clipboard's offered picture goes with the next message. */
   const addOffered = () => {
     if (!offer) return
-    addPicture(offer.path)
+    void addPaths([offer.path])
     setOffer(null)
-    focusTextBox()
   }
   /** A picture pasted into the message box. */
   const pasteTakesPicture = async () => {
     const r = await window.mine.context.takeClipboardImage()
     if (!r.ok) return say(r.error)
-    addPicture(r.value.path)
+    await addPaths([r.value.path])
     setOffer(null)
   }
+  /** Put files on the message in a conversation, and bring its box up to show them. */
+  const addTo = (id: string, got: { files: Attachment[]; error?: string }) => {
+    if (got.files.length) {
+      setFiles((fs) => [...fs, ...got.files.filter((f) => !fs.some((x) => x.path === f.path))], id)
+      if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
+      typeToMine()
+    }
+    if (got.error) say(got.error)
+    return got.files
+  }
+  const addPaths = async (paths: string[]) => {
+    const id = draftFor.current
+    return addTo(id, await window.mine.attachments.describe(paths))
+  }
+  /** Dropped on the conversation, or pasted. */
+  const addDropped = async (list: File[]) => {
+    const id = draftFor.current
+    addTo(id, await takeFiles(list))
+  }
+  const pickFiles = async (folder = false) => {
+    const id = draftFor.current
+    addTo(id, await window.mine.attachments.pick(folder))
+  }
+  const fullDrop = useFileDrop((list) => void addDropped(list))
+  /** Open something that's on a message in mine's files. */
+  const openAttachment = (f: Attachment) =>
+    openFiles(f.kind === 'folder' ? { root: f.path } : { root: f.path.replace(/[\\/][^\\/]*$/, '') || f.path, file: f.path }, true)
+  const quote = (text: string) => {
+    const lines = text.split(/\r?\n/).map((l) => `> ${l}`.trimEnd())
+    setDraft((d) => `${d.trim() ? `${d.trimEnd()}\n\n` : ''}${lines.join('\n')}\n\n`)
+    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
+    typeToMine()
+  }
+  /** Carry on from a message in a new conversation. */
+  const branchFrom = (turnId: string) => {
+    const b = convo.branch(turnId)
+    if (!b) return false
+    if (b.said) changeDraft(b.id, () => b.said!)
+    if (chatRef.current === 'full' && mode === 'voice' && b.said) switchTo('type')
+    typeToMine()
+    return true
+  }
+  /** A waiting message, back in the message box. What was being written stays, after it. */
+  const editQueued = (id: string) => {
+    const q = convo.queue.find((x) => x.id === id)
+    if (!q) return
+    convo.dropQueued(id)
+    changeDraft(draftFor.current, (d) => ({ text: d.text.trim() ? `${q.text}\n\n${d.text}` : q.text, files: [...(q.files ?? []), ...d.files] }))
+    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
+    typeToMine()
+  }
+  const queueStrip = (className?: string) =>
+    convo.queue.length > 0 && (
+      <QueueStrip
+        queue={convo.queue}
+        held={!convo.running}
+        onMove={convo.moveQueued}
+        onEdit={editQueued}
+        onDrop={convo.dropQueued}
+        onSend={convo.sendQueued}
+        className={className}
+      />
+    )
   const pictureTray = (className?: string) => ({
-    any: pictures.length > 0,
+    any: files.length > 0,
     onPaste: () => void pasteTakesPicture(),
+    onFiles: (list: File[]) => void addDropped(list),
+    onPick: () => void pickFiles(),
     tray: (
       <PictureTray
         offer={offer}
-        attached={pictures}
+        attached={files}
         onAdd={addOffered}
         onDismiss={() => setOffer(null)}
-        onRemove={(p) => setPictures((ps) => ps.filter((x) => x !== p))}
+        onRemove={(p) => setFiles((fs) => fs.filter((f) => f.path !== p))}
         className={className}
       />
     ),
@@ -4309,8 +4759,8 @@ export default function App() {
     focusTextBox()
   }
   /** Put something the person said back in the message box, to change and send again. */
-  const editMessage = (text: string) => {
-    setDraft(text)
+  const editMessage = (text: string, had: Attachment[] = []) => {
+    changeDraft(draftFor.current, () => ({ text, files: had }))
     if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
     typeToMine()
   }
@@ -4329,6 +4779,8 @@ export default function App() {
       'latest-conversation': () => void openLatest(),
       'past-conversations': () => setHistoryOpen(true),
       type: typeToMine,
+      attach: () => void pickFiles(),
+      find: () => setFinding({ id: convo.id, q: '' }),
       'toggle-conversation': () => {
         setChat(c === 'full' ? docked.current : c === 'button' ? 'panel' : 'button')
         if (c === 'button') focusTextBox()
@@ -4365,7 +4817,9 @@ export default function App() {
       if ((e.target as HTMLElement | null)?.closest?.('[data-terminal-pane]')) return
       // a menu or popover closing on Esc has already used it
       if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
-        if (speech.mic === 'listening') {
+        if (stopReading()) {
+          e.preventDefault()
+        } else if (speech.mic === 'listening') {
           e.preventDefault()
           void speech.cancel()
         } else if (convo.running) {
@@ -4393,6 +4847,8 @@ export default function App() {
       if (inFiles && e.defaultPrevented) return
       // the shortcuts in lib/shortcuts.ts, which Settings lists too
       const hit = shortcutOf(e)
+      // finding is for the conversation, while it shows and has something in it
+      if (hit === 'find' && (inFiles || chatRef.current === 'button' || !convo.turns.length)) return
       if (hit !== null && !e.isComposing) {
         e.preventDefault()
         shortcutRef.current(inFiles && hit === 'new-conversation' ? 'new-file' : hit)
@@ -4426,7 +4882,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [harness, setup, mode, speech, switchTo, setChat, convo.running, convo.stop])
+  }, [harness, setup, mode, speech, switchTo, setChat, convo.running, convo.stop, convo.turns.length])
 
   const ready = harnesses !== null && settings !== null
   const empty = convo.turns.length === 0
@@ -4453,9 +4909,8 @@ export default function App() {
     if (chat === 'panel') out.push('conversation')
     return out
   }
-  const firstSaid = convo.turns.find((t) => t.kind === 'user')
-  const chatTitle = firstSaid?.kind === 'user' ? firstSaid.text.replace(/\s+/g, ' ').trim() : 'Conversation'
-  const note = speech.note ?? flash ?? (convo.queued ? `Up next: ${convo.queued.text}` : null)
+  const chatTitle = thisConversation && !thisConversation.empty ? thisConversation.title : 'Conversation'
+  const note = speech.note ?? flash
 
   // what sits behind the conversation: a screen, the marketplace, or a way to start
   const backTo = screens.find((s) => s.id === lastScreen.current) ?? screens[0]
@@ -4805,9 +5260,24 @@ export default function App() {
                 live={convo.live}
                 asking={asking}
                 open={historyOpen}
-                onOpenChange={setHistoryOpen}
-                onOpen={(id) => void openConversation(id)}
-                onDelete={(id) => void convo.close(id)}
+                onOpenChange={(o) => {
+                  setHistoryOpen(o)
+                  if (!o) setHistoryFor('')
+                }}
+                startWith={historyFor}
+                version={labelled}
+                menu={conversationMenu}
+                onOpen={(id, words) =>
+                  void openConversation(id).then((ok) => {
+                    if (!ok || !words) return
+                    if (chatRef.current === 'button') setChat('panel')
+                    setFinding({ id, q: words })
+                  })
+                }
+                onDelete={(id) => {
+                  void convo.close(id)
+                  changeDraft(id, () => NO_DRAFT)
+                }}
               />
             ) : null
           }
@@ -4944,6 +5414,8 @@ export default function App() {
                 mic={speech.look}
                 flash={flash}
                 voiceRef={voiceRef}
+                onFiles={(list) => void addDropped(list)}
+                menu={thisConversation && !empty ? conversationMenu(thisConversation, 'size-8') : undefined}
                 conversation={
                   <Conversation
                     compact
@@ -4957,6 +5429,11 @@ export default function App() {
                     onSignIn={signInFrom}
                     onEdit={editMessage}
                     onRetry={convo.retry}
+                    onBranch={branchFrom}
+                    onQuote={quote}
+                    onOpenFile={openAttachment}
+                    find={find}
+                    onFindClose={() => setFinding(null)}
                   />
                 }
                 composer={
@@ -5016,13 +5493,15 @@ export default function App() {
                     onStop={convo.stop}
                     onMic={() => void speech.toggle()}
                     pictures={pictureTray('px-0.5 pb-2')}
+                    queue={queueStrip('mb-2')}
                   />
                   </>
                 }
               />
             )}
             {full && (
-          <main className="absolute inset-0 flex bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
+          <main {...fullDrop.zone} className="absolute inset-0 flex bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
+            {fullDrop.over && <DropHint />}
             {listable && rail && (
               <div className="hidden w-[15.5rem] shrink-0 md:block">
                 <Conversations
@@ -5036,6 +5515,8 @@ export default function App() {
                   onStop={convo.stopIn}
                   onAll={() => setHistoryOpen(true)}
                   onHide={() => setRail(false)}
+                  drafts={new Set(Object.keys(drafts))}
+                  menu={conversationMenu}
                 />
               </div>
             )}
@@ -5091,7 +5572,15 @@ export default function App() {
                 onSignIn={signInFrom}
                 onEdit={editMessage}
                 onRetry={convo.retry}
+                onBranch={branchFrom}
+                onQuote={quote}
+                onOpenFile={openAttachment}
+                find={find}
+                onFindClose={() => setFinding(null)}
               />
+            )}
+            {thisConversation && !empty && (
+              <div className="absolute top-3 right-3 z-20">{conversationMenu(thisConversation, 'size-8')}</div>
             )}
 
             <div className={empty ? 'flex flex-1 flex-col pt-6' :'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
@@ -5103,20 +5592,7 @@ export default function App() {
                   ))}
                 </div>
               )}
-              {convo.queued && (
-                <div className="mx-auto mb-2 flex w-fit max-w-[min(36rem,calc(100%-2rem))] items-center gap-2 rounded-full bg-paper-2 py-1 pr-1 pl-3.5 text-sm">
-                  <span className="shrink-0 font-mono text-[10.5px] text-neutral uppercase">Up next</span>
-                  <span className="truncate">{convo.queued.text}</span>
-                  <button
-                    type="button"
-                    onClick={convo.clearQueued}
-                    aria-label="Drop the queued message"
-                    className="grid size-6 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
-                  >
-                    <X className="size-3" strokeWidth={2.5} />
-                  </button>
-                </div>
-              )}
+              {queueStrip('mx-auto mb-2 w-[min(36rem,calc(100%-2rem))]')}
               <div className="ways" data-mode={mode}>
                 <div className="ways-track">
                   <div className="way" inert={mode !== 'voice'}>
@@ -5135,6 +5611,7 @@ export default function App() {
                       onToggle={() => void speech.toggle()}
                       onStop={convo.stop}
                       onSwitch={() => switchTo('type')}
+                      onAttach={() => void pickFiles()}
                     />
                   </div>
                   <div className="way" inert={mode !== 'type'}>

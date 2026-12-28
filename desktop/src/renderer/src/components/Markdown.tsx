@@ -1,4 +1,5 @@
-import { memo } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -6,7 +7,33 @@ import remarkGfm from 'remark-gfm'
 // not rendered (react-markdown skips it by default), and links open in the
 // system browser.
 
+/** Code, with a button to copy it. */
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
+  return (
+    <div className="group/code relative">
+      <pre ref={pre}>{children}</pre>
+      <button
+        type="button"
+        title={copied ? 'Copied' : 'Copy the code'}
+        aria-label={copied ? 'Copied' : 'Copy the code'}
+        onClick={() => void navigator.clipboard.writeText((pre.current?.textContent ?? '').replace(/\n$/, '')).then(() => setCopied(true))}
+        className="absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-lg bg-[var(--code-bg)] text-[var(--code-fg)] opacity-0 transition-opacity group-hover/code:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
+      >
+        {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+      </button>
+    </div>
+  )
+}
+
 const components: Components = {
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   a: ({ href, children }) => (
     <a href={href} target="_blank" rel="noreferrer">
       {children}

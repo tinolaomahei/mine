@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { History as HistoryIcon, Search, X } from 'lucide-react'
-import type { ConversationSummary, HarnessInfo } from '@shared/ipc'
+import type { ConversationHit, ConversationSummary, HarnessInfo } from '@shared/ipc'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -44,14 +44,24 @@ export function History({
   onDelete,
   open: openProp,
   onOpenChange: setOpenProp,
+  startWith = '',
+  version,
+  menu,
 }: {
+  /** What to look for when it opens. */
+  startWith?: string
+  /** Changes when a conversation is renamed or pinned. */
+  version: number
+  /** The "…" for a conversation: rename, pin, save as a file. */
+  menu: (c: ConversationSummary) => ReactNode
   harnesses: HarnessInfo[]
   current: string
   /** The conversations open now, to show what each agent is doing. */
   live: LiveConversation[]
   /** Runs waiting on the person's answer to a permission prompt. */
   asking: Set<string>
-  onOpen: (id: string) => void
+  /** find: words that were found in it, to go to. */
+  onOpen: (id: string, find?: string) => void
   onDelete: (id: string) => void
   /** Controlled by the app when given, so a command can open it. */
   open?: boolean
@@ -70,21 +80,42 @@ export function History({
   // fresh list each time it opens, however it was opened
   useEffect(() => {
     if (!open) return
-    setQuery('')
+    setQuery(startWith)
     void window.mine.conversations.list().then(setList)
-  }, [open])
+  }, [open, startWith])
+  useEffect(() => {
+    if (open) void window.mine.conversations.list().then(setList)
+  }, [version])
+
+  // the words in the conversations too, once there's a pause in the typing
+  const [hits, setHits] = useState<{ q: string; found: Map<string, ConversationHit> }>({ q: '', found: new Map() })
+  const typed = query.trim()
+  useEffect(() => {
+    if (!open || typed.length < 2) return
+    let live = true
+    const t = setTimeout(
+      () => void window.mine.conversations.search(typed).then((l) => live && setHits({ q: typed, found: new Map(l.map((h) => [h.id, h])) })),
+      200,
+    )
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [typed, open])
+  const searching = typed.length >= 2 && hits.q !== typed
+  const hitOf = (id: string) => (typed.length >= 2 && hits.q === typed ? hits.found.get(id) : undefined)
 
   const today = startOfDay(Date.now())
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase()
     const out = new Map<string, ConversationSummary[]>()
     for (const c of list ?? []) {
-      if (q && !c.title.toLowerCase().includes(q) && !c.workdir.toLowerCase().includes(q)) continue
-      const g = group(c.updatedAt, today)
+      if (q && !c.title.toLowerCase().includes(q) && !c.workdir.toLowerCase().includes(q) && !hitOf(c.id)) continue
+      const g = c.pinned ? 'Pinned' : group(c.updatedAt, today)
       out.set(g, [...(out.get(g) ?? []), c])
     }
-    return [...out]
-  }, [list, query, today])
+    return [...out].sort(([a], [b]) => Number(b === 'Pinned') - Number(a === 'Pinned'))
+  }, [list, query, today, hits])
 
   const liveById = new Map(live.map((c) => [c.id, c]))
   const activity = (id: string) => {
@@ -95,7 +126,7 @@ export function History({
   const news = live.filter((c) => c.id !== current).map((c) => activityOf(c, asking))
   const badge = news.includes('needs-you') ? 'needs-you' : news.includes('working') ? 'working' : news.find((a) => a !== 'idle')
   const nameOf = (id: string | null) => harnesses.find((h) => h.id === id)?.name ?? id ?? ''
-  const searchable = (list?.length ?? 0) > 6
+  const searchable = (list?.length ?? 0) > 1
 
   /** Delete a past conversation, once the person says yes. False when they said no. */
   const remove = async (c: ConversationSummary) => {
@@ -184,7 +215,7 @@ export function History({
               ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Find a conversation"
+              placeholder="Find a conversation, or words in one"
               aria-label="Find a conversation"
               spellCheck={false}
               className="h-10 min-w-0 flex-1 bg-transparent text-[0.9375rem] outline-none select-text placeholder:text-neutral"
@@ -198,7 +229,7 @@ export function History({
               Nothing yet. Conversations appear here once you’ve said something.
             </p>
           ) : groups.length === 0 ? (
-            <p className="px-2.5 py-6 text-center text-[0.875rem] text-muted-foreground">No conversation matches “{query.trim()}”.</p>
+            <p className="px-2.5 py-6 text-center text-[0.875rem] text-muted-foreground">{searching ? 'Looking…' : `Nothing says “${typed}”.`}</p>
           ) : (
             groups.map(([label, items]) => (
               <section key={label} aria-label={label} className="mb-1 last:mb-0">
@@ -208,6 +239,7 @@ export function History({
                     const here = c.id === current
                     const act = activity(c.id)
                     const working = !!liveById.get(c.id)?.runId
+                    const hit = hitOf(c.id)
                     return (
                       <li key={c.id} className="group relative">
                         <button
@@ -215,10 +247,10 @@ export function History({
                           aria-current={here ? 'true' : undefined}
                           onClick={() => {
                             setOpen(false)
-                            if (!here) onOpen(c.id)
+                            if (!here || hit) onOpen(c.id, hit && typed)
                           }}
                           className={cn(
-                            'grid w-full grid-cols-[0.75rem_minmax(0,1fr)] items-baseline rounded-lg py-2 pr-10 pl-1.5 text-left transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none disabled:opacity-45 disabled:hover:bg-transparent',
+                            'grid w-full grid-cols-[0.75rem_minmax(0,1fr)] items-baseline rounded-lg py-2 pr-2 pl-1.5 group-hover:pr-17 group-focus-within:pr-17 text-left transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none disabled:opacity-45 disabled:hover:bg-transparent',
                             here && 'bg-paper-2',
                           )}
                         >
@@ -237,9 +269,18 @@ export function History({
                                 .filter(Boolean)
                                 .join(' · ')}
                             </span>
+                            {hit && (
+                              <span className="mt-1 line-clamp-2 text-[0.8125rem] leading-snug text-muted-foreground">
+                                {hit.snippet}
+                                {hit.count > 1 && <span className="font-mono text-[10px] text-neutral"> · {hit.count} places</span>}
+                              </span>
+                            )}
                           </span>
                         </button>
 
+                        <span className="absolute top-1/2 right-8.5 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+                          {menu(c)}
+                        </span>
                         <button
                           type="button"
                           disabled={working}

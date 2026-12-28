@@ -45,10 +45,17 @@ export const allMentions = () => [...registry.values()]
 
 const FOUND = /(^|\s)@([a-z][a-z0-9_]*)(?:-(\S+))?(?=\s|$)/gi
 
+/** Something the person quoted ("> …") is what someone else said, so it mentions nothing. */
+export const isQuoting = (text: string) => /^>/m.test(text)
+const own = (text: string) => text.replace(/^>.*$/gm, '')
+
+/** A file the message points at, "@src/App.tsx" or @"my notes.md". The agent opens it itself. */
+export const pointsAtFile = (text: string) => /(^|\s)@(?:"[^"\n]+"|\S*[./\\]\S*[\p{L}\p{N}])/u.test(own(text))
+
 /** The registered mentions in a message, in order. */
 export function findMentions(text: string) {
   const out: { mention: Mention; param?: string; raw: string }[] = []
-  for (const m of text.matchAll(FOUND)) {
+  for (const m of own(text).matchAll(FOUND)) {
     const mention = registry.get(m[2].toLowerCase())
     if (mention) out.push({ mention, param: m[3], raw: `@${m[2]}${m[3] ? `-${m[3]}` : ''}` })
   }

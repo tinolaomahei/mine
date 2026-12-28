@@ -75,6 +75,15 @@ export type Settings = {
 /** A picture from the clipboard, kept as a PNG in the temp folder. */
 export type ClipboardImage = { path: string; width: number; height: number }
 
+/** Something going with a message, by its path on this computer. An image is one mine can preview. */
+export type Attachment = { path: string; name: string; kind: 'image' | 'file' | 'folder'; size?: number }
+
+/** What the person calls a conversation (null: back to its first message), and whether it's pinned. */
+export type ConversationLabel = { title?: string | null; pinned?: boolean }
+
+/** A past conversation with the words in it, and the first place they are. */
+export type ConversationHit = { id: string; snippet: string; count: number }
+
 /** Where mine is with updating itself from the latest GitHub release. */
 export type UpdateState =
   | { state: 'off'; reason: string }
@@ -203,12 +212,16 @@ export type ConversationRecord = {
   /** Each harness's own session handle, so reopening continues the same thread. */
   sessions: Partial<Record<HarnessId, string>>
   turns: unknown[]
+  /** The person's own name for it. Without one, title is its first message. */
+  named?: string
+  pinned?: boolean
   /** The screen it was started on. Its agent uses that screen's connections. */
   screen?: string
 }
 
 export type ConversationSummary = Pick<ConversationRecord, 'id' | 'title' | 'harness' | 'workdir' | 'createdAt' | 'updatedAt'> & {
   messages: number
+  pinned?: boolean
 }
 
 export type Unsubscribe = () => void
@@ -236,6 +249,24 @@ export interface MineApi {
     get(id: string): Promise<{ record: ConversationRecord; workdirExists: boolean } | null>
     save(record: ConversationRecord): Promise<void>
     remove(id: string): Promise<void>
+    /** Rename or pin a saved one. false if it isn't saved yet. */
+    label(id: string, label: ConversationLabel): Promise<boolean>
+    /** Look through what was said in all of them. */
+    search(query: string): Promise<ConversationHit[]>
+    /** Save one as a file, where the person picks. body: Markdown, or HTML for a PDF. null if they changed their mind. */
+    export(title: string, format: 'markdown' | 'pdf', body: string): Promise<Answer<string | null>>
+  }
+  /** Files, pictures and folders for a message (main/attachments.ts). */
+  attachments: {
+    /** Let the person choose some. */
+    pick(folder?: boolean): Promise<{ files: Attachment[]; error?: string }>
+    describe(paths: string[]): Promise<{ files: Attachment[]; error?: string }>
+    /** Keep something that has no path (a picture dragged out of a web page). */
+    save(name: string, bytes: Uint8Array): Promise<Answer<Attachment>>
+    /** Where a dropped or pasted File is on disk, or '' if it isn't. */
+    pathOf(file: unknown): string
+    /** Copy them to the computer a folder is on. Answers their paths there. */
+    send(paths: string[], folder: string): Promise<Answer<string[]>>
   }
   commands: {
     list(): Promise<CommandsState>

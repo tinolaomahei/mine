@@ -1,13 +1,60 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import type { Context } from '@/lib/useConversation'
-import { allMentions } from '@/lib/mentions'
+import { isRemote } from '@shared/computers'
+import { allMentions, findMentions } from '@/lib/mentions'
+import { recentFiles, within } from '@/lib/recentFiles'
 import { cn } from '@/lib/utils'
 
 // Typing "/" in the text box lists the slash commands the agent takes, like
 // its own terminal does. Most go straight to the agent as typed; a few mine
 // answers itself because they can't work outside a terminal (see App.tsx).
 
-export type Slash = { name: string; about?: string; mine?: boolean }
+export type Slash = { name: string; about?: string; mine?: boolean; /** For a file: what goes in the message, when that isn't just its name. */ insert?: string }
+
+/** A file in the working folder as "@" writes it. Always with a dot or a slash, so it can't be taken for @screenshot. */
+function fileItem(rel: string, folder: boolean): Slash {
+  const path = rel.replace(/\\/g, '/') + (folder ? '/' : '')
+  const safe = /[./]/.test(path) && !findMentions(`@${path}`).length ? path : `./${path}`
+  return { name: path, about: folder ? 'Folder' : undefined, insert: /\s/.test(safe) ? `@"${safe}"` : `@${safe}` }
+}
+
+/** The files in the working folder that fit what's typed after "@". Before anything's typed, the ones opened lately. */
+function useFiles(typed: string | undefined, folder: string | undefined): Slash[] {
+  const [found, setFound] = useState<{ typed: string; items: Slash[] }>({ typed: '', items: [] })
+  // "@screenshot-5s" is a mention with something to say, not a file
+  const looking = typed && folder && !findMentions(`@${typed}`).some((m) => m.param !== undefined) ? typed : ''
+  useEffect(() => {
+    if (!looking || !folder) return
+    let live = true
+    const want = looking.toLowerCase()
+    const name = looking.split('/').filter(Boolean).pop() ?? ''
+    if (!name || /^\.+$/.test(name)) return
+    const t = setTimeout(
+      () =>
+        void window.mine.files.find(folder, name).then((r) => {
+          if (!live) return
+          const items = r.matches.flatMap((m) => {
+            const rel = within(folder, m.path)
+            return rel ? [fileItem(rel, m.kind === 'dir')] : []
+          })
+          setFound({ typed: looking, items: want.includes('/') ? items.filter((i) => i.name.toLowerCase().includes(want.replace(/^\.\//, ''))) : items })
+        }),
+      // on another computer every folder is a round trip, so wait for a longer pause
+      isRemote(folder) ? 500 : 120,
+    )
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [looking, folder])
+  if (typed === undefined || !folder) return []
+  if (typed === '')
+    return recentFiles()
+      .flatMap((p) => within(folder, p) ?? [])
+      .slice(0, 6)
+      .map((rel) => fileItem(rel, false))
+  return looking && found.typed === looking ? found.items : []
+}
 
 /** A few of Claude Code's, in words. The rest are named only. */
 const ABOUT: Record<string, string> = {
@@ -44,7 +91,10 @@ export function useSlashMenu({
   agentCommands,
   ours,
   run,
+  folder,
 }: {
+  /** The working folder: "@" finds files in it. */
+  folder?: string
   draft: string
   setDraft: (s: string) => void
   agentCommands: string[]
@@ -58,18 +108,22 @@ export function useSlashMenu({
   }, [agentCommands, ours])
   const slashTyped = /^\/(\S*)$/.exec(draft)?.[1]
   // "@" at the end of the text lists the context a message can bring in (lib/mentions.ts)
-  const atTyped = slashTyped === undefined ? /(?:^|\s)@([a-z0-9_]*)$/i.exec(draft)?.[1] : undefined
+  const atTyped = slashTyped === undefined ? /(?:^|\s)@([^\s@"]*)$/.exec(draft)?.[1] : undefined
   const mention = atTyped !== undefined
   const typed = slashTyped ?? atTyped
   const [hidden, setHidden] = useState<string | null>(null)
+  const files = useFiles(atTyped, folder)
   const list =
     typed === undefined || hidden === draft
       ? []
       : mention
-        ? matches(
-            allMentions().map((m) => ({ name: m.name, about: m.examples?.length ? `${m.about} · @${m.name}-${m.examples[0]}` : m.about })),
-            typed,
-          )
+        ? [
+            ...matches(
+              allMentions().map((m) => ({ name: m.name, about: m.examples?.length ? `${m.about} · @${m.name}-${m.examples[0]}` : m.about })),
+              typed,
+            ),
+            ...files,
+          ]
         : matches(all, typed)
   const [at, setAt] = useState(0)
   useEffect(() => setAt(0), [typed])
@@ -79,7 +133,7 @@ export function useSlashMenu({
 
   const pick = (c: Slash, send: boolean) => {
     // a mention fills in, so the rest of the message can follow
-    if (mention) setDraft(`${draft.slice(0, draft.length - typed!.length - 1)}@${c.name} `)
+    if (mention) setDraft(`${draft.slice(0, draft.length - typed!.length - 1)}${c.insert ?? `@${c.name}`} `)
     else if (send) {
       setDraft('')
       run(`/${c.name}`)
@@ -103,7 +157,7 @@ export function useSlashMenu({
   const menu = open ? (
     <ul
       role="listbox"
-      aria-label={mention ? 'Context to bring in' : 'Slash commands'}
+      aria-label={mention ? 'Files and context to bring in' : 'Slash commands'}
       className="scroll-soft absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-rule bg-surface p-1 shadow-[0_12px_32px_-14px_rgb(0_0_0/0.3)]"
     >
       {list.map((c, i) => (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommandView } from '@shared/commands'
-import type { ConversationRecord, HarnessId, HarnessInfo, TaskStatus } from '@shared/ipc'
+import type { Attachment, ConversationLabel, ConversationRecord, HarnessId, HarnessInfo, TaskStatus } from '@shared/ipc'
+import { pictureAt, tellAgent } from './attachments'
 import { bringContext, findMentions } from './mentions'
 
 export type ToolStatus = 'running' | 'done' | 'error' | 'stopping' | 'stopped'
@@ -34,8 +35,8 @@ export type ToolCall = {
 }
 
 export type Turn =
-  /** images: what its @mentions brought in, and the pictures added to it, to show (paths on this computer). attached: just the pictures added, for asking again. */
-  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[]; attached?: string[] }
+  /** images: what its @mentions brought in, and the pictures added to it, to show (paths on this computer). files: everything added to it. attached: the pictures added, in older conversations. */
+  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[]; files?: Attachment[]; attached?: string[] }
   | {
       id: string
       kind: 'agent'
@@ -111,21 +112,32 @@ export function commandOf(input: unknown): string | undefined {
 
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 
+const BRANCHED = 'Branched from '
+/** It carries on from part of another conversation, so its agent is told all of that first. */
+const isBranch = (turns: Turn[]) => turns.some((t) => t.kind === 'note' && t.text.startsWith(BRANCHED))
+
 /** A recap so a harness joining partway through (new folder, new agent, reopened
  * without its session) isn't starting cold. */
-function recap(turns: Turn[]) {
+function recap(turns: Turn[], whole?: boolean) {
+  // a branch only has what was said to go on, so it gets nearly all of it
+  const [count, person, you] = whole ? [60, 6000, 6000] : [8, 500, 700]
+  let room = 80_000
   const lines = turns
     .filter((t) => t.kind === 'user' || t.kind === 'agent' || t.kind === 'action')
-    .slice(-8)
+    .slice(-count)
     .map((t) =>
       t.kind === 'user'
-        ? `Person: ${short(t.text, 500)}`
+        ? `Person: ${short(t.text, person)}${t.files?.length ? ` (with ${t.files.map((f) => f.path).join(', ')})` : ''}`
         : t.kind === 'agent'
-          ? `You: ${short(t.text, 700)}`
+          ? `You: ${short(t.text, you)}`
           : t.kind === 'action'
             ? `mine (directly): ${t.text}`
             : '',
     )
+    // the latest matter most: the oldest go first when there's too much
+    .reverse()
+    .filter((l) => (room -= l.length) > 0)
+    .reverse()
   return `(mine: you're joining this conversation partway through, without its history. Earlier in it:\n${lines.join('\n')}\n)\n\n`
 }
 
@@ -157,8 +169,10 @@ function fromStored(turns: unknown[], going?: string): Turn[] {
   )
 }
 
-/** images: pictures the person added to the message (paths on this computer). */
-type Said = { text: string; via: 'voice' | 'text'; images?: string[] }
+/** files: what the person added to the message. */
+type Said = { text: string; via: 'voice' | 'text'; files?: Attachment[] }
+/** A message waiting for the agent to finish. */
+export type Queued = Said & { id: string }
 type Agent = { id: HarnessId; name: string }
 
 /** One conversation mine has open: on screen, or carrying on in the background. */
@@ -170,7 +184,11 @@ type Live = {
   runId: string | null
   /** Which agent that run is with, so its session lands in the right place. */
   runHarness: HarnessId | null
-  queued: Said | null
+  /** Messages waiting for this run to finish, in order. */
+  queue: Queued[]
+  /** The person's own name for it. */
+  named?: string
+  pinned?: boolean
   /** Each harness keeps its own thread, so switching back resumes it. */
   sessions: Partial<Record<HarnessId, string>>
   /** Things to tell the agent at the start of the next message. */
@@ -195,7 +213,8 @@ export type LiveConversation = {
   /** It finished, or failed, while it wasn't on screen. */
   unread: boolean
   failed: boolean
-  queued: boolean
+  queued: number
+  pinned: boolean
   empty: boolean
   harness?: string
   workdir?: string
@@ -208,7 +227,7 @@ const fresh = (harness?: Agent, workdir?: string): Live => ({
   turns: [],
   runId: null,
   runHarness: null,
-  queued: null,
+  queue: [],
   sessions: {},
   preface: '',
   harness,
@@ -219,7 +238,7 @@ const fresh = (harness?: Agent, workdir?: string): Live => ({
 
 const recordOf = (c: Live): ConversationRecord => ({
   id: c.id,
-  title: titleOf(c.turns),
+  title: c.named ?? titleOf(c.turns),
   harness: c.harness?.id ?? null,
   workdir: c.workdir ?? '',
   createdAt: c.createdAt,
@@ -227,6 +246,8 @@ const recordOf = (c: Live): ConversationRecord => ({
   sessions: c.sessions,
   turns: toStored(c.turns),
   ...(c.screen ? { screen: c.screen } : {}),
+  ...(c.named ? { named: c.named } : {}),
+  ...(c.pinned ? { pinned: true } : {}),
 })
 
 /** At most this many stay open; the oldest quiet ones go back to past conversations. */
@@ -237,7 +258,13 @@ const MAX_OPEN = 8
  * the background, each with its own agent, folder and thread. What's returned
  * is the one on screen, plus the list of them all.
  */
-export function useConversation(harness: HarnessInfo | undefined, workdir: string | undefined, screenNow: { current: string | null }) {
+export function useConversation(
+  harness: HarnessInfo | undefined,
+  workdir: string | undefined,
+  screenNow: { current: string | null },
+  /** Whether there's a half-written message in one, so an empty one isn't tidied away with it. */
+  drafted: { current: (id: string) => boolean },
+) {
   const harnessRef = useRef(harness)
   harnessRef.current = harness
   const workdirRef = useRef(workdir)
@@ -305,16 +332,16 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   // ---- sending ----
   /** Runs still bringing in their @mentions, so stop can stop that too. */
   const gathering = useRef(new Map<string, AbortController>())
-  const sendIn = async (convId: string, text: string, via: 'voice' | 'text', images?: string[]) => {
+  const sendIn = async (convId: string, text: string, via: 'voice' | 'text', added?: Attachment[]) => {
     const c = convsRef.current[convId]
     const h = c?.harness ?? agentNow()
-    const pics = images?.length ? images : undefined
-    // a picture on its own is still a message
-    const said = text.trim() || (pics ? 'Take a look at this.' : '')
+    const files = added?.length ? added : undefined
+    // a picture or a file on its own is still a message
+    const said = text.trim() || (files ? 'Take a look at this.' : '')
     if (!c || !h || !said) return
     if (c.runId) {
-      // one thing at a time in a conversation: the next message waits for this run
-      update(convId, (x) => ({ ...x, queued: { text: said, via, ...(pics ? { images: pics } : {}) } }))
+      // one thing at a time in a conversation: what's said next waits its turn
+      update(convId, (x) => ({ ...x, queue: [...x.queue, { id: uid(), text: said, via, ...(files ? { files } : {}) }] }))
       return
     }
     const runId = uid()
@@ -326,8 +353,9 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     const slash = said.startsWith('/')
     // no session for this harness yet, but there's history: bring it up to speed
     const joining = !slash && !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
-    let prompt = slash ? said : (joining ? recap(c.turns) : '') + c.preface + said
+    let prompt = slash ? said : (joining ? recap(c.turns, isBranch(c.turns)) : '') + c.preface + said
     const saidId = uid()
+    const pics = files?.filter((f) => f.kind === 'image').map((f) => f.path) ?? []
     update(convId, (x) => ({
       ...x,
       preface: slash ? x.preface : '',
@@ -338,22 +366,37 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       runHarness: h.id,
       turns: [
         ...x.turns,
-        { id: saidId, kind: 'user', text: said, via, ...(pics && !slash ? { images: pics, attached: pics } : {}) },
+        { id: saidId, kind: 'user', text: said, via, ...(files && !slash ? { files, ...(pics.length ? { images: pics } : {}) } : {}) },
         { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
     try {
-      // pictures the person added (a snip from the clipboard, a paste), for the agent to open
-      if (pics && !slash) {
-        if (remote) throw new Error('Pictures only reach agents on this computer for now.')
-        prompt += `\n\n${pics.map((p) => `[picture] The person added a picture to this message. It's at ${p}. Read it to see it.`).join('\n\n')}`
+      const status = (s: string) =>
+        setTurnsOf(convId, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, gathering: s || undefined } : t)))
+      // what the person added (files, folders, pictures), for the agent to open
+      if (files && !slash) {
+        let at = files.map((f) => f.path)
+        if (remote) {
+          // the agent is on another computer: it gets copies there
+          const ctl = new AbortController()
+          gathering.current.set(runId, ctl)
+          status(files.length === 1 ? `Copying ${files[0].name} over` : `Copying ${files.length} files over`)
+          try {
+            const r = await window.mine.attachments.send(at, folder!)
+            if (!r.ok) throw new Error(r.error)
+            if (ctl.signal.aborted) throw new Error('Stopped.')
+            at = r.value
+          } finally {
+            gathering.current.delete(runId)
+            status('')
+          }
+        }
+        prompt += `\n\n${files.map((f, i) => tellAgent(f, at[i])).join('\n\n')}`
       }
       // what the message @mentions (lib/mentions.ts), brought in before the agent starts
       if (!slash && findMentions(said).length) {
         const ctl = new AbortController()
         gathering.current.set(runId, ctl)
-        const status = (s: string) =>
-          setTurnsOf(convId, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, gathering: s || undefined } : t)))
         try {
           const got = await bringContext(said, { remote, status, signal: ctl.signal })
           prompt += got.text
@@ -376,6 +419,14 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   }
   const sendInRef = useRef(sendIn)
   sendInRef.current = sendIn
+  /** Send the first message waiting in a conversation, if nothing's running there. */
+  const sendNext = (convId: string) => {
+    const c = convsRef.current[convId]
+    const next = c?.queue[0]
+    if (!next || c.runId) return
+    update(convId, (x) => ({ ...x, queue: x.queue.slice(1) }))
+    void sendInRef.current(convId, next.text, next.via, next.files)
+  }
 
   // ---- what the agents send back, to whichever conversation asked ----
   useEffect(
@@ -454,12 +505,10 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
           }),
         )
         if (e.type === 'done' || e.type === 'error') {
-          const queued = convsRef.current[c.id]?.runId === e.runId ? convsRef.current[c.id].queued : null
-          update(c.id, (x) =>
-            x.runId === e.runId ? { ...x, runId: null, queued: null, unread: x.unread || x.id !== activeRef.current } : x,
-          )
-          // send whatever was waiting, now this run's over
-          if (queued) void sendInRef.current(c.id, queued.text, queued.via, queued.images)
+          const current = convsRef.current[c.id]?.runId === e.runId
+          update(c.id, (x) => (x.runId === e.runId ? { ...x, runId: null, unread: x.unread || x.id !== activeRef.current } : x))
+          // send what's waiting, now this run's over. Stopped or failed, the rest hold until the person says go
+          if (current && e.type === 'done') sendNext(c.id)
         }
       }),
     [],
@@ -476,7 +525,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
           const rec = got.record
           const turns = fromStored(rec.turns, d.runId)
           const h = rec.harness ? { id: rec.harness, name: (turns.find((t) => t.id === d.runId) as { harness?: string } | undefined)?.harness ?? rec.harness } : agentNow()
-          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness, screen: rec.screen }
+          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness, screen: rec.screen, named: rec.named, pinned: rec.pinned }
           convsRef.current = { ...convsRef.current, [c.id]: c }
           setConvs(convsRef.current)
         } else update(d.conversationId, (x) => ({ ...x, runId: d.runId, turns: fromStored(x.turns, d.runId) }))
@@ -525,7 +574,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   /** Let quiet conversations go back to past conversations: an empty one left behind, and the oldest past the limit. */
   const tidy = (leaving: string) => {
     const all = convsRef.current
-    const quiet = (c: Live) => c.id !== activeRef.current && !c.runId && !c.queued && !c.unread
+    const quiet = (c: Live) => c.id !== activeRef.current && !c.runId && !c.queue.length && !c.unread && !(c.turns.length === 0 && drafted.current(c.id))
     const drop = new Set<string>()
     const left = all[leaving]
     if (left && quiet(left) && left.turns.length === 0) drop.add(leaving)
@@ -555,7 +604,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   const reset = useCallback(() => {
     const c = active()
     if (c && c.turns.length === 0 && !c.runId) {
-      update(c.id, (x) => ({ ...x, preface: '', queued: null, harness: agentNow(), workdir: workdirRef.current }))
+      update(c.id, (x) => ({ ...x, preface: '', queue: [], harness: agentNow(), workdir: workdirRef.current }))
       return
     }
     const next = fresh(agentNow(), workdirRef.current)
@@ -583,6 +632,8 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
       id: rec.id,
       createdAt: rec.createdAt,
       screen: rec.screen,
+      named: rec.named,
+      pinned: rec.pinned,
       turns,
       opened: turns,
       // its folder is gone, so its sessions can't resume: start fresh here
@@ -628,7 +679,7 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
   // ---- the conversation on screen ----
 
   const send = useCallback(
-    (text: string, via: 'voice' | 'text', images?: string[]) => sendInRef.current(activeRef.current, text, via, images),
+    (text: string, via: 'voice' | 'text', files?: Attachment[]) => sendInRef.current(activeRef.current, text, via, files),
     [],
   )
 
@@ -771,14 +822,75 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     scheduleSave(id)
   }, [])
 
-  const clearQueued = useCallback(() => update(activeRef.current, (x) => (x.queued ? { ...x, queued: null } : x)), [])
+  // ---- the messages waiting in the conversation on screen ----
+
+  const dropQueued = useCallback((id: string) => update(activeRef.current, (x) => ({ ...x, queue: x.queue.filter((q) => q.id !== id) })), [])
+  const moveQueued = useCallback(
+    (id: string, by: number) =>
+      update(activeRef.current, (x) => {
+        const from = x.queue.findIndex((q) => q.id === id)
+        if (from < 0) return x
+        const queue = [...x.queue]
+        const [q] = queue.splice(from, 1)
+        queue.splice(Math.max(0, Math.min(queue.length, from + by)), 0, q)
+        return { ...x, queue }
+      }),
+    [],
+  )
+  const sendQueued = useCallback(() => sendNext(activeRef.current), [])
+
+  // ---- names, pins and branches ----
+
+  /** Rename or pin a conversation, open or not. */
+  const label = useCallback(async (id: string, l: ConversationLabel) => {
+    update(id, (x) => ({
+      ...x,
+      ...(l.title !== undefined ? { named: l.title?.trim() || undefined } : {}),
+      ...(l.pinned !== undefined ? { pinned: l.pinned || undefined } : {}),
+    }))
+    await window.mine.conversations.label(id, l)
+  }, [])
+
+  /** A conversation that's open, as it would be saved. */
+  const record = useCallback((id: string) => (convsRef.current[id] ? recordOf(convsRef.current[id]) : null), [])
+
+  /**
+   * Carry on from one message in a new conversation; this one stays as it is.
+   * From a reply, everything up to and including it. From something the person
+   * said, everything before it, and what they said comes back to be changed.
+   */
+  const branch = useCallback((turnId: string): { id: string; said?: { text: string; files: Attachment[] } } | null => {
+    const c = active()
+    const at = c?.turns.findIndex((t) => t.id === turnId) ?? -1
+    const t = c?.turns[at]
+    if (!c || (t?.kind !== 'user' && t?.kind !== 'agent') || (t.kind === 'agent' && t.state === 'running')) return null
+    const kept = (toStored(c.turns.slice(0, t.kind === 'user' ? at : at + 1)) as Turn[]).map((x): Turn => {
+      // undoing something belongs to where it was done
+      if (x.kind === 'action') return { ...x, id: uid(), command: undefined }
+      return { ...x, id: uid() }
+    })
+    const from = c.named ?? titleOf(c.turns)
+    const some = kept.some((x) => x.kind === 'user')
+    const next: Live = {
+      ...fresh(c.harness, c.workdir),
+      screen: c.screen,
+      ...(some
+        ? { turns: [...kept, { id: uid(), kind: 'note', text: `${BRANCHED}${short(from, 60)}` }], named: `${short(from, 70)} (branch)` }
+        : {}),
+    }
+    convsRef.current = { ...convsRef.current, [next.id]: next }
+    setConvs(convsRef.current)
+    if (some) scheduleSave(next.id)
+    show(next.id)
+    return { id: next.id, ...(t.kind === 'user' ? { said: { text: t.text, files: t.files ?? t.attached?.map(pictureAt) ?? [] } } : {}) }
+  }, [])
 
   /** Ask again what the person said that this reply was to (after signing back in, say). */
   const retry = useCallback((turnId: string) => {
     const ts = active()?.turns ?? []
     const at = ts.findIndex((t) => t.id === turnId)
     const asked = ts.slice(0, at < 0 ? ts.length : at).reverse().find((t) => t.kind === 'user')
-    if (asked?.kind === 'user') void sendInRef.current(activeRef.current, asked.text, 'text', asked.attached)
+    if (asked?.kind === 'user') void sendInRef.current(activeRef.current, asked.text, 'text', asked.files ?? asked.attached?.map(pictureAt))
   }, [])
 
   const c = convs[activeId] ?? Object.values(convs)[0]
@@ -800,11 +912,12 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
           const last = [...x.turns].reverse().find((t) => t.kind === 'agent')
           return {
             id: x.id,
-            title: x.turns.some((t) => t.kind === 'user') ? titleOf(x.turns) : 'New conversation',
+            title: x.named ?? (x.turns.some((t) => t.kind === 'user') ? titleOf(x.turns) : 'New conversation'),
             runId: x.runId,
             unread: x.unread,
             failed: last?.kind === 'agent' && last.state === 'error',
-            queued: !!x.queued,
+            queued: x.queue.length,
+            pinned: !!x.pinned,
             empty: x.turns.length === 0,
             harness: x.harness?.name,
             workdir: x.workdir,
@@ -819,8 +932,14 @@ export function useConversation(harness: HarnessInfo | undefined, workdir: strin
     turns,
     running: runId !== null,
     runningTools,
-    queued: c?.queued ?? null,
-    clearQueued,
+    /** What's waiting for the agent, in order. */
+    queue: c?.queue ?? [],
+    dropQueued,
+    moveQueued,
+    sendQueued,
+    label,
+    record,
+    branch,
     send,
     stop,
     stopTool,

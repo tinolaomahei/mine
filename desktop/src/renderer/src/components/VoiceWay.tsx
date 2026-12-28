@@ -1,5 +1,5 @@
 import type { RefObject } from 'react'
-import { ArrowRight, Mic, Square } from 'lucide-react'
+import { ArrowRight, Mic, Paperclip, Square } from 'lucide-react'
 import type { SpeechStatus } from '@shared/ipc'
 import { Rings } from '@/lib/rings'
 import type { Ears, MicLook } from '@/lib/useSpeech'
@@ -49,7 +49,10 @@ export function VoiceWay({
   onToggle,
   onStop,
   onSwitch,
+  onAttach,
 }: {
+  /** Choose files to go with the next message. */
+  onAttach: () => void
   voiceRef: RefObject<HTMLDivElement | null>
   status: SpeechStatus | null
   mic: MicLook
@@ -111,18 +114,28 @@ export function VoiceWay({
             <p className="text-[1.0625rem] font-semibold tracking-[-0.01em]">{text.main}</p>
           )}
           <p className="mt-0.5 font-mono text-[11px] leading-5 text-neutral">{note ?? text.sub}</p>
+          <div className="mt-2.5 flex items-center gap-1">
           <button
             type="button"
             role="switch"
             aria-checked={handsFree}
             onClick={() => onHandsFree(!handsFree)}
-            className="mt-2.5 flex h-7 items-center gap-2 rounded-full px-2.5 text-[0.8125rem] font-semibold text-muted-foreground transition-colors hover:bg-paper-2 hover:text-ink"
+            className="flex h-7 items-center gap-2 rounded-full px-2.5 text-[0.8125rem] font-semibold text-muted-foreground transition-colors hover:bg-paper-2 hover:text-ink"
           >
             <span aria-hidden="true" className={`relative h-4 w-7 rounded-full transition-colors ${handsFree ? 'bg-bloom-deep' : 'bg-paper-3'}`}>
               <span className={`absolute top-0.5 size-3 rounded-full bg-paper transition-[left] ${handsFree ? 'left-3.5' : 'left-0.5'}`} />
             </span>
             Always listening
           </button>
+          <button
+            type="button"
+            onClick={onAttach}
+            className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[0.8125rem] font-semibold text-muted-foreground transition-colors hover:bg-paper-2 hover:text-ink"
+          >
+            <Paperclip className="size-3.5" aria-hidden="true" />
+            Add files
+          </button>
+          </div>
           {running && (
             <button
               type="button"

@@ -32,6 +32,8 @@ import { forgetDecisionKeys, wireDecisions } from './decisions'
 import { wireVault } from './vault'
 import { wireShare } from './share'
 import { wireConversations } from './conversations'
+import { wireConversationExport } from './conversation-export'
+import { wireAttachments } from './attachments'
 import { wireFiles } from './files'
 import { stopTerminals, wireTerminal } from './terminal'
 import { wireScreenshot } from './screenshot'
@@ -559,6 +561,8 @@ app.whenReady().then(() => {
   wireIpc()
   wireDecisions()
   wireConversations()
+  wireConversationExport(() => win)
+  wireAttachments(() => win)
   createWindow()
 
   app.on('activate', () => {

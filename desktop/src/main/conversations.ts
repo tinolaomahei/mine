@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, ipcMain } from 'electron'
-import type { ConversationRecord, ConversationSummary } from '@shared/ipc'
+import type { ConversationHit, ConversationLabel, ConversationRecord, ConversationSummary } from '@shared/ipc'
 import { computerOf, isRemote } from '@shared/computers'
 import { getComputer } from './remote/computers'
 
@@ -25,6 +26,7 @@ const summarise = (r: ConversationRecord): ConversationSummary => ({
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
   messages: r.turns.filter((t) => (t as { kind?: string }).kind === 'user').length,
+  ...(r.pinned ? { pinned: true } : {}),
 })
 
 function read(file: string): ConversationRecord | null {
@@ -59,6 +61,8 @@ function save(r: ConversationRecord) {
     updatedAt: Number(r.updatedAt) || Date.now(),
     sessions: r.sessions ?? {},
     turns: r.turns,
+    ...(typeof r.named === 'string' && r.named.trim() ? { named: r.named.trim().slice(0, 200) } : {}),
+    ...(r.pinned === true ? { pinned: true } : {}),
     ...(typeof r.screen === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(r.screen) ? { screen: r.screen } : {}),
   }
   mkdirSync(dir(), { recursive: true })
@@ -77,6 +81,61 @@ export function restoreConversation(raw: unknown): boolean {
   return true
 }
 
+type Said = { kind?: string; text?: unknown }
+
+/** Rename or pin a saved conversation. When it was last used stays as it was, so it keeps its place in the list. */
+function label(id: string, l: ConversationLabel): boolean {
+  const r = read(fileOf(id))
+  if (!r) return false
+  if (l.title !== undefined) {
+    const named = String(l.title ?? '').trim()
+    const first = (r.turns as Said[]).find((t) => t.kind === 'user')?.text
+    r.named = named || undefined
+    r.title = named || String(first ?? 'Untitled').replace(/\s+/g, ' ').trim().slice(0, 80)
+  }
+  if (l.pinned !== undefined) r.pinned = l.pinned === true
+  save(r)
+  return true
+}
+
+// ---- looking through what was said ----
+
+/** What was said in each, read from disk once and again only when it changes. */
+const texts = new Map<string, { at: number; text: string }>()
+
+async function textOf(c: ConversationSummary): Promise<string> {
+  const had = texts.get(c.id)
+  if (had?.at === c.updatedAt) return had.text
+  let text = ''
+  try {
+    const r = JSON.parse(await readFile(fileOf(c.id), 'utf8')) as ConversationRecord
+    text = (r.turns as Said[])
+      .filter((t) => (t.kind === 'user' || t.kind === 'agent') && typeof t.text === 'string')
+      .map((t) => t.text)
+      .join('\n\n')
+  } catch {
+    /* gone or unreadable: nothing to find in it */
+  }
+  texts.set(c.id, { at: c.updatedAt, text })
+  return text
+}
+
+async function search(query: string): Promise<ConversationHit[]> {
+  const q = query.trim()
+  if (q.length < 2) return []
+  const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gi')
+  const out: ConversationHit[] = []
+  for (const c of [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    const text = await textOf(c)
+    const at = text.search(re)
+    if (at < 0) continue
+    const from = Math.max(0, at - 40)
+    const snippet = text.slice(from, at + q.length + 90).replace(/\s+/g, ' ').trim()
+    out.push({ id: c.id, snippet: (from ? '…' : '') + snippet, count: text.match(re)?.length ?? 1 })
+  }
+  return out
+}
+
 export function wireConversations() {
   ipcMain.handle('conversations:list', () => [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt))
   ipcMain.handle('conversations:get', (_e, id: string) => {
@@ -87,8 +146,11 @@ export function wireConversations() {
     return { record, workdirExists: there }
   })
   ipcMain.handle('conversations:save', (_e, r: ConversationRecord) => save(r))
+  ipcMain.handle('conversations:label', (_e, id: string, l: ConversationLabel) => label(String(id), l ?? {}))
+  ipcMain.handle('conversations:search', (_e, query: string) => search(String(query)))
   ipcMain.handle('conversations:delete', (_e, id: string) => {
     rmSync(fileOf(id), { force: true })
     load().delete(id)
+    texts.delete(id)
   })
 }

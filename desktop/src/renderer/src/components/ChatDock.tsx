@@ -1,6 +1,8 @@
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowUp, Maximize2, Mic, PanelRightClose, Square, X } from 'lucide-react'
 import type { Turn } from '@/lib/useConversation'
+import { pasteFiles, useFileDrop } from '@/lib/attachments'
+import { AttachButton, DropHint } from './Attachments'
 import type { MicLook } from '@/lib/useSpeech'
 import { calm, morphOrb, ORB } from '@/lib/orbMorph'
 import { keysFor } from '@/lib/shortcuts'
@@ -55,12 +57,15 @@ function peekOf(turns: Turn[], harness: string): { key: string; text: string; wh
   return null
 }
 
-/** A picture pasted into the message box goes with the message, rather than nowhere. */
-export function pastePicture(e: ClipboardEvent<HTMLTextAreaElement>, onPicture?: () => void) {
-  if (!onPicture || e.clipboardData.getData('text/plain')) return
-  if (![...e.clipboardData.items].some((i) => i.kind === 'file' && i.type.startsWith('image/'))) return
-  e.preventDefault()
-  onPicture()
+/** What goes with the message: the tray of it (PictureTray), and ways to add more. */
+export type Extras = {
+  tray: ReactNode
+  any: boolean
+  /** A picture on the clipboard was pasted. */
+  onPaste: () => void
+  onFiles: (files: File[]) => void
+  /** Choose files with the paperclip. */
+  onPick: () => void
 }
 
 export const DockComposer = forwardRef<
@@ -80,10 +85,11 @@ export const DockComposer = forwardRef<
     slash?: { menu: ReactNode; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean }
     /** How full the agent's context is. */
     meter?: ReactNode
-    /** Pictures going with the message, and one offered from the clipboard (PictureTray). */
-    pictures?: { tray: ReactNode; any: boolean; onPaste: () => void }
+    pictures?: Extras
+    /** Messages waiting for the agent (QueueStrip). */
+    queue?: ReactNode
   }
->(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter, pictures }, ref) {
+>(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter, pictures, queue }, ref) {
   const empty = !draft.trim() && !pictures?.any
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash?.onKeyDown(e)) return
@@ -109,6 +115,7 @@ export const DockComposer = forwardRef<
         </span>
         {meter}
       </p>
+      {queue}
       {pictures?.tray}
       <div className="composer relative flex items-end gap-1.5 !rounded-[1.375rem] p-1.5">
         {slash?.menu}
@@ -134,10 +141,11 @@ export const DockComposer = forwardRef<
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
-          onPaste={(e) => pastePicture(e, pictures?.onPaste)}
+          onPaste={(e) => pasteFiles(e, pictures)}
           placeholder={running ? 'What’s next' : 'Tell mine what you want'}
           className="max-h-32 min-h-9 flex-1 resize-none self-center bg-transparent px-1 py-[7px] font-serif text-[1rem] leading-[1.4] outline-none select-text [field-sizing:content] placeholder:text-neutral"
         />
+        {pictures && <AttachButton onClick={pictures.onPick} className="-ml-1.5" />}
         {running && empty ? (
           <button
             type="button"
@@ -179,7 +187,13 @@ export function ChatDock({
   voiceRef,
   conversation,
   composer,
+  onFiles,
+  menu,
 }: {
+  /** Files dropped on the panel, or on the button. */
+  onFiles: (files: File[]) => void
+  /** The "…" for this conversation. */
+  menu?: ReactNode
   state: DockState
   onState: (s: DockState) => void
   /** The panel's width, in pixels; dragging its edge changes it. */
@@ -198,6 +212,7 @@ export function ChatDock({
   composer: ReactNode
 }) {
   const peek = peekOf(turns, harness)
+  const drop = useFileDrop(onFiles)
 
   // the window got narrower: the panel keeps half of it for the screen
   useEffect(() => {
@@ -347,7 +362,8 @@ export function ChatDock({
         )}
         <div
           ref={voiceRef}
-          className="dock-orb"
+          {...drop.zone}
+          className={cn('dock-orb rounded-full transition-shadow', drop.over && 'shadow-[0_0_0_6px_var(--bloom)]')}
           data-state={listening ? 'listening' : running ? 'working' : mic === 'ambient' ? 'ambient' : 'idle'}
           style={{ viewTransitionName: 'mine-chat' }}
         >
@@ -387,13 +403,16 @@ export function ChatDock({
       />
       <section
         ref={boxRef}
+        {...drop.zone}
         aria-label="Conversation"
         className="dock-panel relative flex h-full flex-col overflow-hidden border-l border-rule bg-paper"
         style={{ viewTransitionName: 'mine-chat' }}
       >
+        {drop.over && <DropHint />}
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-rule/70 pr-1.5 pl-4">
           <span className={cn('size-1.5 shrink-0 rounded-full bg-bloom-deep', running && 'animate-pulse')} aria-hidden="true" />
           <p className="min-w-0 flex-1 truncate text-[0.875rem] font-semibold">{title}</p>
+          {menu}
           <button
             type="button"
             onClick={onFull}

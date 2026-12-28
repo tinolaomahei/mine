@@ -6,7 +6,7 @@
 const AREAS: [string, RegExp][] = [
   ['Screens', /\b(screens?|dock|menu-icon|group)\b/],
   ['Widgets', /\b(widgets?|marketplace|arrange)\b/],
-  ['Conversations', /\b(conversations?|agents?|history|compact)\b/],
+  ['Conversations', /\b(conversations?|agents?|history|compact|message|queue|queued|quote|reply|replies|code|latest|reading)\b/],
   ['Look', /\b(themes?|appearance|dark|light)\b/],
   ['Files and folders', /\b(folders?|files?|explorer|markdown)\b/],
   ['Other computers', /\b(computers?|kit|alone)\b/],
