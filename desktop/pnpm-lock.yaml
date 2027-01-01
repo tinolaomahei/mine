@@ -214,8 +214,8 @@ importers:
         specifier: ^5.3.0
         version: 5.3.0
       '@fontsource-variable/martian-mono':
-        specifier: ^5.3.0
-        version: 5.3.0
+        specifier: ^6.0.0
+        version: 6.0.0
       '@fontsource-variable/newsreader':
         specifier: ^5.3.0
         version: 5.3.0
@@ -547,8 +547,8 @@ packages:
   '@fontsource-variable/familjen-grotesk@5.3.0':
     resolution: {integrity: sha512-R9W0xEZRIHUV658cuOGRMAIcqX1QJ8p5/W6Boooa6zAw1BAozU//mr8C0VNggSE26/VHPwj2XNyMAG6yUJmjxA==}
 
-  '@fontsource-variable/martian-mono@5.3.0':
-    resolution: {integrity: sha512-0wVODx9ILwNnaYC4XCuSaFRYtj1Prd89MRVaSuv2ng6zLiQkS4SepaWEPefs7vqCZS8sbEOA8jb/4F5KNMnGdg==}
+  '@fontsource-variable/martian-mono@6.0.0':
+    resolution: {integrity: sha512-7ceLF9LUp3h1gBft7Ic2mD59zzB/k6sDSg/5+0yY8Z0oZdAisJeZAqGcdOdfwK3sLw8YAFHgoFyNPROQMR54fA==}
 
   '@fontsource-variable/newsreader@5.3.0':
     resolution: {integrity: sha512-rrzYi43qMpbzwuFtf9OkWH8sxAPVPcQQQEwXpPtwaKYeJ8yVg5aLs5kawmo1f2Q1t1M38TLmEKCkGVDsYwgdFw==}
@@ -3961,7 +3961,7 @@ snapshots:
 
   '@fontsource-variable/familjen-grotesk@5.3.0': {}
 
-  '@fontsource-variable/martian-mono@5.3.0': {}
+  '@fontsource-variable/martian-mono@6.0.0': {}
 
   '@fontsource-variable/newsreader@5.3.0': {}
 
