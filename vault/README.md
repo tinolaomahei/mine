@@ -42,16 +42,22 @@ From then on, connections you set up in mine keep their secrets in the vault. Yo
 
 The full protocol is in [`spec/mine-vault.md`](../spec/mine-vault.md), so you can run a different vault if you'd rather. This one is a starting point, not a requirement.
 
+## Keep files in it too
+
+The vault can also hold files you add in mine, in a private R2 bucket. In your copy of this folder, uncomment `r2_buckets` in `wrangler.jsonc` and push. Cloudflare makes the bucket when it deploys, and there are no keys to set up. R2 has to be turned on in your account first.
+
+Only computers you've paired can add, read or delete files. Files aren't locked with `VAULT_KEY`: Cloudflare encrypts them where they're stored. To keep them somewhere else, like AWS S3, the vault can sign links to a bucket there instead.
+
 ## Running it locally
 
 ```
 cd vault
-npm install
+pnpm install
 cp .dev.vars.example .dev.vars
-npm run dev
+pnpm run dev
 ```
 
-Then open http://localhost:8787. `npm test` runs the tests, and `npm run typecheck` checks the types.
+Then open http://localhost:8787. `pnpm test` runs the tests, and `pnpm run typecheck` checks the types.
 
 ## What's in here
 
@@ -60,6 +66,8 @@ Then open http://localhost:8787. `npm test` runs the tests, and `npm run typeche
 | `src/index.ts` | The routes |
 | `src/owner.ts`, `src/pair.ts` | Passkey sign-in, and pairing computers |
 | `src/connections.ts`, `src/call.ts`, `src/oauth.ts` | Connections, calls (and file uploads, streamed through `/call/upload`) and OAuth sign-ins |
+| `src/files.ts` | Files, in the vault's own R2 bucket |
+| `src/sign.ts`, `src/s3.ts` | Links to files in S3 storage, signed here and good for a few minutes |
 | `src/crypto.ts`, `src/db.ts` | Locking secrets with `VAULT_KEY`, and the D1 tables |
 | `src/ui.ts`, `src/pages.ts` | The pages you see, in mine's own look |
 | `public/fonts/` | mine's fonts, under the SIL Open Font License |

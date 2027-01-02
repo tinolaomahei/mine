@@ -67,6 +67,7 @@ function changes(cur: Def, next: Def) {
     out.push(`How its secrets are sent: ${Object.entries(next.headers).map(([k, v]) => `<code>${esc(k)}: ${esc(v)}</code>`).join(' ') || 'no headers'}`)
   if (cur.auth !== next.auth) out.push(`How it signs in: ${cur.auth === 'oauth' ? 'sign-in' : 'typed details'} becomes ${next.auth === 'oauth' ? 'sign-in' : 'typed details'}`)
   if (JSON.stringify(cur.oauth ?? null) !== JSON.stringify(next.oauth ?? null)) out.push(`Its sign-in: ${next.oauth?.mcp ? 'found from the service' : `<code>${esc(next.oauth?.authorize ?? '')}</code>`}`)
+  if (JSON.stringify(cur.sign ?? null) !== JSON.stringify(next.sign ?? null)) out.push(`Signing links to files: ${next.sign ? `on, in the region <code>${esc(next.sign.region)}</code>` : 'off'}`)
   const fk = (d: Def) => JSON.stringify(d.fields.map((f) => [f.key, !!f.secret]).sort())
   if (fk(cur) !== fk(next)) out.push(`Its details: ${next.fields.map((f) => `${esc(f.label)}${f.secret ? ' (secret)' : ''}`).join(', ') || 'none'}`)
   return out
@@ -189,7 +190,7 @@ export async function connectPage(env: Env, r: Row, csrf: string, held: Set<stri
         if (f.secret)
           return `<label for="f-${esc(f.key)}">${esc(f.label)}</label><input type="password" id="f-${esc(f.key)}" name="f.${esc(f.key)}" autocomplete="off" spellcheck="false" placeholder="${isSet ? 'Saved. Leave empty to keep it' : esc(f.placeholder ?? '')}">${f.help ? `<p class="small soft">${esc(f.help)}</p>` : ''}`
         const value = pinnedNow[f.key] ?? prefill.get(f.key) ?? ''
-        return `<label for="f-${esc(f.key)}">${esc(f.label)}</label><input type="${f.url ? 'url' : 'text'}" id="f-${esc(f.key)}" name="f.${esc(f.key)}" value="${esc(value)}" spellcheck="false" placeholder="${esc(f.placeholder ?? '')}"><p class="small soft">${f.help ? esc(f.help) + ' ' : ''}This decides where its secrets go, so the vault keeps it.</p>`
+        return `<label for="f-${esc(f.key)}">${esc(f.label)}</label><input type="${f.url ? 'url' : 'text'}" id="f-${esc(f.key)}" name="f.${esc(f.key)}" value="${esc(value)}" spellcheck="false" placeholder="${esc(f.placeholder ?? '')}"><p class="small soft">${f.help ? esc(f.help) + ' ' : ''}${f.key === d.sign?.access ? 'It goes with the secret key, and shows in the links the vault signs.' : 'This decides where its secrets go, so the vault keeps it.'}</p>`
       })
       .join('')
     html += form(`/connections/${r.id}/connect`, csrf, `${inputs}<p><button>Save</button></p>`)

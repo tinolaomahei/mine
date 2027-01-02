@@ -4,7 +4,9 @@ import type { Attachment } from '@shared/ipc'
 import type { CommandView as View } from '@shared/commands'
 import { needsSignIn } from '@shared/ipc'
 import { undoOf, type ToolCall, type Turn } from '@/lib/useConversation'
+import { MINE } from '@shared/team'
 import { Approval } from './Approval'
+import { Avatar, YourAvatar } from './Avatar'
 import { CommandView } from './CommandView'
 import { Markdown } from './Markdown'
 import { ArrowDown, Check, Copy, GitBranch, Pencil, Quote, RotateCcw, Square, Volume2, Zap } from 'lucide-react'
@@ -208,7 +210,6 @@ function MessageActions({
   onRetry,
   onBranch,
   readId,
-  end,
   keep,
 }: {
   text: string
@@ -217,7 +218,6 @@ function MessageActions({
   onBranch?: () => void
   /** It's a reply that can be read out: its id. */
   readId?: string
-  end?: boolean
   keep?: boolean
 }) {
   const [copied, setCopied] = useState(false)
@@ -231,7 +231,6 @@ function MessageActions({
     <div
       className={cn(
         'mt-1 flex items-center gap-0.5 transition-opacity',
-        end && 'justify-end',
         // the latest reply keeps its buttons showing; the rest show on hover or focus
         !keep && !reading && 'opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100',
       )}
@@ -273,6 +272,19 @@ function MessageActions({
         </button>
       )}
     </div>
+  )
+}
+
+/** When something was said: the time, with the day in front unless it was today. */
+function When({ at }: { at?: number }) {
+  if (!at) return null
+  const d = new Date(at)
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const today = d.toDateString() === new Date().toDateString()
+  return (
+    <time dateTime={d.toISOString()} title={d.toLocaleString()} className="text-[0.75rem] font-normal text-neutral">
+      {today ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`}
+    </time>
   )
 }
 
@@ -404,10 +416,13 @@ export function Conversation({
     >
       <ol
         ref={list}
-        className={cn('flex flex-col', compact ? 'gap-6 px-4 pt-4 pb-4' : 'mx-auto max-w-[42rem] gap-8 px-6 pt-8 pb-6')}
+        className={cn('flex flex-col', compact ? 'gap-3 px-3.5 pt-4 pb-3' : 'max-w-[62rem] gap-4 px-5 pt-6 pb-4')}
         aria-label="Conversation"
       >
         {turns.map((t, at) => {
+          const pic = compact ? 'size-7 text-[0.6875rem]' : undefined
+          const inset = compact ? 'pl-[2.375rem]' : 'pl-12'
+          const row = cn('group/msg flex', compact ? 'gap-2.5' : 'gap-3')
           if (t.kind === 'note')
             return (
               <li key={t.id} className="flex items-center gap-3 font-mono text-[10.5px] text-neutral uppercase">
@@ -418,22 +433,28 @@ export function Conversation({
             )
           if (t.kind === 'approval')
             return (
-              <li key={t.id}>
+              <li key={t.id} className={inset}>
                 <Approval item={t.item} name={t.name} />
               </li>
             )
           if (t.kind === 'view')
             return (
-              <li key={t.id}>
+              <li key={t.id} className={inset}>
                 <CommandView view={t.view} onChange={(v) => onSetView?.(t.id, v)} />
               </li>
             )
           if (t.kind === 'action')
             return (
-              <li key={t.id}>
-                <p className="mb-2 flex items-center gap-2 font-mono text-[10.5px] text-neutral uppercase">
-                  <Zap className="size-3 text-bloom-deep" aria-hidden="true" />
-                  mine <span aria-hidden="true">·</span> <span className="normal-case">{t.meta}</span>
+              <li key={t.id} className={row}>
+                <Avatar id={MINE} name="mine" hue={0} className={pic} />
+                <div className="min-w-0 flex-1">
+                <p className="mb-1 flex min-w-0 items-baseline gap-2 text-[0.9375rem] leading-tight font-bold">
+                  mine
+                  <When at={t.at} />
+                  <span className="flex min-w-0 items-center gap-1 font-mono text-[10.5px] font-normal text-neutral">
+                    <Zap className="size-3 shrink-0 text-bloom-deep" aria-hidden="true" />
+                    <span className="truncate">{t.meta}</span>
+                  </span>
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <p className={cn('text-[1.0625rem] font-semibold', t.state !== 'done' && 'text-neutral line-through decoration-1')}>
@@ -472,34 +493,49 @@ export function Conversation({
                     <CommandView view={t.view} onChange={(v) => onSetView?.(t.id, v)} />
                   </div>
                 )}
+                </div>
               </li>
             )
           if (t.kind === 'user')
             return (
-              <li key={t.id} className="group/msg self-end max-w-[85%]">
-                <p className="mb-1.5 text-right font-mono text-[10.5px] text-neutral uppercase">
-                  you {t.via === 'voice' ? 'said' : 'typed'}
+              <li key={t.id} className={row}>
+                <YourAvatar className={pic} />
+                <div className="min-w-0 flex-1">
+                <p className="mb-1 flex items-baseline gap-2 text-[0.9375rem] leading-tight font-bold">
+                  You
+                  <When at={t.at} />
                 </p>
-                <div data-said className="said rounded-[1.25rem] rounded-br-md bg-solid px-4 py-2.5 text-[1.0625rem] leading-snug text-on-solid">
+                {/* something said is a recording in its own bubble; something typed is just its words */}
+                <div
+                  data-said
+                  className={
+                    t.via === 'voice'
+                      ? 'said w-fit max-w-full rounded-[1.25rem] rounded-tl-md bg-solid px-4 py-2 text-[1.0625rem] leading-snug text-on-solid'
+                      : 'prose-agent'
+                  }
+                >
                   <SaidText id={t.id} text={t.text} voice={t.via === 'voice'} reveal={!!find} />
                 </div>
-                {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2 justify-end" />}
+                {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2" />}
                 {t.files && <SentFiles files={t.files.filter((f) => f.kind !== 'image')} onOpen={onOpenFile} />}
                 {t.text.trim() && (
                   <MessageActions
-                    end
                     text={t.text}
                     onEdit={onEdit && (() => onEdit(t.text, t.files ?? t.attached?.map(pictureAt)))}
                     onBranch={onBranch && (() => onBranch(t.id))}
                   />
                 )}
+                </div>
               </li>
             )
           return (
-            <li key={t.id} className="group/msg">
-              <p className="mb-2 flex items-center gap-2 font-mono text-[10.5px] text-neutral uppercase">
-                <span className="size-1.5 rounded-full bg-bloom-deep" aria-hidden="true" />
-                {t.harness}
+            <li key={t.id} className={row}>
+              <Avatar id={t.who?.id ?? MINE} name={t.who?.name ?? 'mine'} hue={t.who?.hue ?? 0} className={pic} />
+              <div className="min-w-0 flex-1">
+              <p className="mb-1 flex min-w-0 items-baseline gap-2 text-[0.9375rem] leading-tight font-bold">
+                <span className="truncate">{t.who?.name ?? 'mine'}</span>
+                <When at={t.at} />
+                <span className="shrink-0 font-mono text-[10.5px] font-normal text-neutral">{t.harness}</span>
               </p>
               {t.compacted?.map((k, i) => (
                 <p key={i} className="mb-3 flex items-center gap-3 font-mono text-[10.5px] text-neutral uppercase">
@@ -587,6 +623,7 @@ export function Conversation({
                   onRetry={onRetry && t.id === lastReply && !busy ? () => onRetry(t.id) : undefined}
                 />
               )}
+              </div>
             </li>
           )
         })}

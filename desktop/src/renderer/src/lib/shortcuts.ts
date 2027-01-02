@@ -43,16 +43,16 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
   {
     title: 'Conversation',
     items: [
-      { id: 'new-conversation', label: 'New conversation', combo: { key: 'n', mod: true } },
+      { id: 'new-conversation', label: 'New chat', combo: { key: 'n', mod: true } },
       { id: 'latest-conversation', label: 'Open the latest conversation', combo: { key: 't', mod: true, shift: true } },
       { id: 'past-conversations', label: 'Past conversations', combo: { win: { key: 'h', mod: true }, mac: { key: 'y', mod: true } } },
       { id: 'type', label: 'Type to mine', combo: { key: 'k', mod: true } },
       { id: 'attach', label: 'Add files to your message', combo: { key: 'u', mod: true } },
       { id: 'find', label: 'Find in the conversation', combo: { key: 'f', mod: true } },
-      { id: 'toggle-conversation', label: 'Show or hide the conversation', combo: { key: 'j', mod: true } },
+      { id: 'toggle-conversation', label: 'Go between the board and the conversation', combo: { key: 'j', mod: true } },
       { id: 'full-conversation', label: 'Conversation full screen, or back', combo: { key: 'j', mod: true, shift: true } },
       { label: 'Talk, or stop talking', shown: { win: 'Space', mac: 'Space' } },
-      { label: 'Stop the agent, or make the conversation smaller', shown: { win: 'Esc', mac: 'Esc' } },
+      { label: 'Stop the agent, or tuck the panel away', shown: { win: 'Esc', mac: 'Esc' } },
     ],
   },
   {
@@ -60,8 +60,8 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
     items: [
       { id: 'back', label: 'Back', combo: { win: { key: 'ArrowLeft', alt: true }, mac: { key: '[', mod: true } } },
       { id: 'forward', label: 'Forward', combo: { win: { key: 'ArrowRight', alt: true }, mac: { key: ']', mod: true } } },
-      { label: 'Go to screen 1 to 9', shown: { win: 'Ctrl+1 … 9', mac: '⌘1 … 9' } },
-      { id: 'new-screen', label: 'New screen', combo: { key: 't', mod: true } },
+      { label: 'Go to workspace 1 to 9', shown: { win: 'Ctrl+1 … 9', mac: '⌘1 … 9' } },
+      { id: 'new-screen', label: 'New workspace', combo: { key: 't', mod: true } },
       { id: 'marketplace', label: 'Marketplace', combo: { key: 'm', mod: true, shift: true } },
       { id: 'settings', label: 'Settings', combo: { key: ',', mod: true } },
       { id: 'shortcuts', label: 'These shortcuts', combo: { key: '/', mod: true } },
@@ -83,7 +83,7 @@ export const SHORTCUT_GROUPS: { title: string; items: Entry[] }[] = [
     ],
   },
   {
-    title: 'On a screen',
+    title: 'On a board',
     items: [{ label: 'Take the selected widget off', shown: { win: 'Delete', mac: 'Delete' } }],
   },
 ]

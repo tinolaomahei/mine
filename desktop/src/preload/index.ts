@@ -152,6 +152,11 @@ const api: MineApi = {
     saveMenu: (menu) => ipcRenderer.invoke('screens:saveMenu', menu),
     select: (screen, item) => ipcRenderer.invoke('screens:select', screen, item),
   },
+  team: {
+    get: () => ipcRenderer.invoke('team:get'),
+    save: (team) => ipcRenderer.invoke('team:save', team),
+    onChange: (cb) => listen('team:changed', cb),
+  },
   computers: {
     list: () => ipcRenderer.invoke('computers:list'),
     add: (input) => ipcRenderer.invoke('computers:add', input),

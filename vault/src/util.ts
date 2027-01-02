@@ -2,6 +2,8 @@
 
 export type Env = {
   DB: D1Database
+  /** Where files go (files.ts). Left out of a vault that only keeps secrets. */
+  FILES?: R2Bucket
   /** 32 random bytes, base64. A Worker secret, so it never sits in D1 with the data it locks. */
   VAULT_KEY?: string
   VAULT_NAME?: string

@@ -15,6 +15,7 @@ import { filesDir } from './data-files'
 import { COLLECTION, data, dataDir } from './data-store'
 import { looksSecret } from './leaks'
 import { cleanScreens } from './screens'
+import { loadTeam, restoreTeam } from './team'
 import { listThemes, packTheme, unpackTheme } from './themes'
 import { packWidget, reloadWidgets, unpackWidget, widgets } from './widgets'
 import { readZip, writeZip, type ZipEntry } from './zip'
@@ -80,6 +81,8 @@ function* entriesOut(screens: Screen[], menu: MenuNode[], counts: BackupCounts, 
   counts.screens = screens.length
   counts.groups = countGroups(menu)
   yield { name: 'screens.json', data: json({ screens, menu }) }
+  // the person's agents, and each workspace's channels
+  yield { name: 'team.json', data: json(loadTeam()) }
 
   const yours = widgets().filter((w) => w.source === 'yours')
   for (const w of yours) {
@@ -375,6 +378,8 @@ async function importAll(rawScreens: unknown, rawMenu: unknown): Promise<BackupI
   const connectionIds = connectionsIn(u, screenIds)
   dataIn(u)
   conversationsIn(u)
+  const team = parse(files, 'team.json')
+  if (team) restoreTeam(team, screenIds)
   u.result.counts.collections = restoreCollections(parse(files, 'collections.json'), { widget: u.widgetIds, theme: u.themeIds, connection: connectionIds })
   return u.result
 }

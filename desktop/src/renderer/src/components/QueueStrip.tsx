@@ -44,6 +44,8 @@ export function QueueStrip({
         {queue.map((q, i) => (
           <li key={q.id} className="group/q flex items-center gap-0.5 text-sm">
             <span className="min-w-0 flex-1 truncate py-0.5" title={q.text}>
+              {/* said already, to several agents: this is the next one's turn */}
+              {q.relay !== undefined && <span className="font-semibold">{q.relay?.name ?? 'mine'} answers: </span>}
               {q.text}
             </span>
             {!!q.files?.length && (
@@ -62,9 +64,11 @@ export function QueueStrip({
                 </button>
               </>
             )}
-            <button type="button" onClick={() => onEdit(q.id)} aria-label="Put this back in the message box" title="Edit" className={BUTTON}>
-              <Pencil className="size-3" />
-            </button>
+            {q.relay === undefined && (
+              <button type="button" onClick={() => onEdit(q.id)} aria-label="Put this back in the message box" title="Edit" className={BUTTON}>
+                <Pencil className="size-3" />
+              </button>
+            )}
             <button type="button" onClick={() => onDrop(q.id)} aria-label="Drop this message" title="Drop it" className={BUTTON}>
               <X className="size-3" strokeWidth={2.5} />
             </button>

@@ -4,7 +4,8 @@
 // "set-screen-theme" is about a screen, "screen-settings" too.
 
 const AREAS: [string, RegExp][] = [
-  ['Screens', /\b(screens?|dock|menu-icon|group)\b/],
+  ['Channels and agents', /\b(channels?|(create|edit|delete|message)-agent)\b/],
+  ['Workspaces', /\b(screens?|workspaces?|board|dock|menu-icon|group)\b/],
   ['Widgets', /\b(widgets?|marketplace|arrange)\b/],
   ['Conversations', /\b(conversations?|agents?|history|compact|message|queue|queued|quote|reply|replies|code|latest|reading)\b/],
   ['Look', /\b(themes?|appearance|dark|light)\b/],

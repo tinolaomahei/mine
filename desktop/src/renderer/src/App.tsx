@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { LayoutDashboard, PanelLeftOpen, Plug, Plus, Store, X } from 'lucide-react'
-import { arrangeMenu, canDrop, groupsOf } from '@shared/menu'
+import { arrangeMenu, canDrop, groupsOf, screenOrder, spacesOf, without, type Space } from '@shared/menu'
 import type { CommandListItem, CommandParam, CommandsState, Place as InView } from '@shared/commands'
 import { decisionProvider, type RouteResult } from '@shared/decisions'
 import { speechEdits, tidySpeech } from '@shared/speech-tidy'
@@ -9,13 +9,14 @@ import { rememberEdits } from '@/lib/spokenEdits'
 import { useVault } from './lib/useVault'
 import { canSignIn, type Attachment, type ClipboardImage, type ConversationLabel, type ConversationSummary, type HarnessId, type HarnessInfo, type Settings, type SignInState, type SpeechModel, type ThemePref } from '@shared/ipc'
 import { ALL, describeRule, sameFolder, type PermissionAsk, type PermissionRule } from '@shared/permissions'
-import { GRID, isMenuIcon, MENU_ICONS, type Screen, type ScreenItem, type WidgetInfo } from '@shared/widgets'
+import { GRID, isMenuIcon, kindOf, MENU_ICONS, type MenuGroup, type MenuNode, type Screen, type ScreenKind, type ScreenItem, type WidgetInfo } from '@shared/widgets'
 import type { Collection, CollectionKind, ImportResult } from '@shared/collections'
 import type { BackupCounts } from '@shared/backup'
 import { grantLabel, type Connection, type GrantsState } from '@shared/connections'
 import { computerOf, isRemote, showLocation, type ComputerInfo, type ComputersState } from '@shared/computers'
 import type { KitMode, KitsState } from '@shared/kits'
 import { FINISHED, ITEM_ENDED, jobStateText, type JobAction, type JobSettings, type JobView } from '@shared/jobs'
+import { calledIn, LIMITS, MINE, MINE_AGENT, type Channel, type TeamAgent } from '@shared/team'
 import type { Theme } from '@shared/theme'
 import { sameLook, themeOf, type ThemeInfo } from '@shared/themes'
 import { ChatDock, clampPanel, DockComposer, PANEL, type DockState } from '@/components/ChatDock'
@@ -37,7 +38,7 @@ import { useCollections } from '@/lib/useCollections'
 import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
 import { scopeTo, setupLeft, useConnections } from '@/lib/useConnections'
 import { useNavigation, type Place } from '@/lib/useNavigation'
-import { keysFor, shortcutOf, type ShortcutId } from '@/lib/shortcuts'
+import { keysFor, MAC, shortcutOf, type ShortcutId } from '@/lib/shortcuts'
 import { ScreenGrid } from '@/components/ScreenGrid'
 import { SETTINGS_SECTIONS, SettingsPage, type SettingsSection } from '@/components/Settings'
 import { ScreenSettings } from '@/components/ScreenSettings'
@@ -56,30 +57,29 @@ import { guessHarness, HarnessPicker } from '@/components/HarnessPicker'
 import { PermissionPrompt } from '@/components/PermissionPrompt'
 import { ApprovalsTray, type AskGroup } from '@/components/ApprovalsTray'
 import { History } from '@/components/History'
-import { Conversations } from '@/components/Conversations'
+import { activityOf, type Activity } from '@/components/Conversations'
+import { AgentDialog, ChannelDialog, WorkspaceDialog } from '@/components/TeamDialogs'
+import { PlaceHeader, PlaceIntro, WorkspaceRail, WorkspaceSidebar, type ChatRow } from '@/components/Workspace'
 import { ThemeWatch } from '@/components/ThemeWatch'
 import { announce, useStatus } from '@/lib/status'
 import { fileQueryFrom } from '@/lib/findQuery'
 import { baseName } from '@/components/FilePreview'
 import { TitleBar } from '@/components/TitleBar'
 import { FolderBar } from '@/components/FolderBar'
-import { TypeWay } from '@/components/TypeWay'
 import { PictureTray } from '@/components/PictureTray'
 import { SignInCard } from '@/components/SignIn'
 import { ContextMeter, useSlashMenu, type Slash } from '@/components/SlashMenu'
 import { findMentions, isQuoting, pointsAtFile } from '@/lib/mentions'
-import { VoiceWay } from '@/components/VoiceWay'
 import { areaOf, WIDGET_AREA } from '@/lib/commandAreas'
 import { AbilitiesContext, CommandShelfContext, hushed, useAppCommands, type Abilities, type AppCommand, type AppOutcome, type PutCommands, type RunFrom } from '@/lib/abilities'
 import { stopIntent } from '@/lib/intent'
-import { useConversation } from '@/lib/useConversation'
+import { useConversation, type Cast } from '@/lib/useConversation'
+import { useTeam, type AgentFields, type ChannelFields } from '@/lib/useTeam'
 import { useSpeech } from '@/lib/useSpeech'
 import { languageName, useSpeechModels } from '@/lib/useSpeechModels'
 import { useUpdates } from '@/lib/useUpdates'
 import { useUsageEvents } from '@/lib/useUsageEvents'
 import { setAllSaid } from '@/lib/saidOpen'
-
-type Mode = 'voice' | 'type'
 
 function typingInto(target: EventTarget | null) {
   const el = target as HTMLElement | null
@@ -94,7 +94,7 @@ const FIRST_TRIES = ['What can you do?', 'Give mine a warmer look', 'Make me a w
 type ChatState = 'full' | DockState
 
 /** What the tab strip calls whatever is behind the files. */
-const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Screen', 'screen-settings': 'Screen settings', market: 'Marketplace', setup: 'Your tools', settings: 'Settings' }
+const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Board', 'screen-settings': 'Workspace settings', market: 'Marketplace', setup: 'Your tools', settings: 'Settings' }
 
 /** A remembered conversation state, read safely. The panel was once a window in the corner. */
 const asChat = (v: string): ChatState => (v === 'full' || v === 'button' ? v : v === 'panel' || v === 'window' ? 'panel' : 'full')
@@ -168,7 +168,7 @@ const many = (k: number, one: string) => (k ? `${k} ${one}${k === 1 ? '' : 's'}`
 /** What a backup holds, as words: "4 screens in 2 groups, 7 widgets". */
 function backupParts(c: BackupCounts): string[] {
   return [
-    c.screens ? `${many(c.screens, 'screen')}${c.groups ? ` in ${many(c.groups, 'group')}` : ''}` : many(c.groups, 'group'),
+    c.screens ? `${many(c.screens, 'workspace')}${c.groups ? ` in ${many(c.groups, 'group')}` : ''}` : many(c.groups, 'group'),
     many(c.widgets, 'widget'),
     many(c.commands, 'command'),
     many(c.themes, 'theme'),
@@ -201,7 +201,6 @@ function needsYou(w: ImportResult['waiting']) {
 export default function App() {
   const [harnesses, setHarnesses] = useState<HarnessInfo[] | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
-  const [mode, setMode] = useState<Mode>('voice')
   // what's being written in each conversation, by its id: the words and what's going with them
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => remembered<Record<string, Draft>>('mine.drafts', {}))
   const draftsRef = useRef(drafts)
@@ -232,7 +231,15 @@ export default function App() {
   const found = useMemo(() => (harnesses ?? []).filter((h) => h.found), [harnesses])
   // the screen a new conversation belongs to: the one in use (kept current below, once screens are known)
   const screenNow = useRef<string | null>(null)
-  const convo = useConversation(harness, settings?.workdir, screenNow, drafted)
+  // the workspace a screen is in (kept current below, once screens are known)
+  const spaceIdOf = useRef((screen: string) => screen)
+  // the person's agents, and each workspace's channels
+  const team = useTeam(spaceIdOf)
+  // who answers a message in a conversation (kept current below, once workspaces are known)
+  const castFor = useRef((_id: string, _text: string): (Cast | null)[] => [])
+  const convo = useConversation(harness, settings?.workdir, screenNow, drafted, castFor)
+  // the conversation the person was last in is up, so what mine has to say can go in it
+  const [arrived, setArrived] = useState(false)
   draftFor.current = convo.id
   const { text: draft, files } = drafts[convo.id] ?? NO_DRAFT
   // finding words in a conversation: which one, and what to look for to begin with
@@ -262,12 +269,12 @@ export default function App() {
   const vault = useVault()
   const vaultUrl = vault?.paired?.url
   useEffect(() => {
-    if (!vaultUrl || !decisionsOn) return
+    if (!vaultUrl || !decisionsOn || !arrived) return
     void window.mine.decisions.status().then((s) => {
       const p = s.settings?.provider
       if (p && p !== 'off' && !s.keys[p]) warnDecisions(`your ${decisionProvider(p).name} key isn’t in your vault yet`)
     })
-  }, [vaultUrl, decisionsOn])
+  }, [vaultUrl, decisionsOn, arrived])
   const setAndKeep = async (patch: Partial<Settings>) => setSettings(await window.mine.settings.set(patch))
   const [cameras, setCameras] = useState<string[]>([])
   const [microphones, setMicrophones] = useState<string[]>([])
@@ -312,8 +319,9 @@ export default function App() {
   fixWidgetRef.current = fixWidget
   // a command an agent made and that isn't approved yet gets a card in the conversation
   useEffect(() => {
+    if (!arrived) return
     for (const p of commands?.pending ?? []) convo.askApproval('command', p.name)
-  }, [commands, convo.askApproval])
+  }, [commands, convo.askApproval, arrived])
   // (widgets ask where they're shown, in place of the widget)
 
   // ---- past conversations ------------------------------------------------------
@@ -567,18 +575,40 @@ export default function App() {
       }),
     [],
   )
-  // ---- screens, the marketplace, and where the conversation sits ---------------
-  // A screen is a page of widgets. When one is showing, the conversation
-  // steps aside: a panel down the right side, or just a button in the corner.
+  // ---- workspaces, the marketplace, and where the conversation sits ---------------
+  // A workspace is a group of Screens (spacesOf in shared/menu.ts), and each
+  // screen is a channel of it: a conversation with a board of widgets, a folder,
+  // a theme and connections. The conversation fills the window; when the board
+  // shows, it steps aside: a panel down the right side, or a button in the corner.
 
   const screensApi = useScreens()
   const screens = useMemo(() => screensApi.screens ?? [], [screensApi.screens])
   const menuGroups = useMemo(() => groupsOf(screensApi.menu), [screensApi.menu])
-  // the panel used to be a window in the corner; a remembered 'window' is the panel now
-  const [chat, setChatState] = useState<ChatState>(() => asChat(remembered<string>('mine.chat', 'full')))
+  const spacesSeen = useRef<{ screens: Screen[] | null; menu: MenuNode[] | null; spaces: Space[] }>({ screens: null, menu: null, spaces: [] })
+  /** Every workspace as it is now, even between renders. */
+  const spacesNow = () => {
+    const [all, menu] = [screensApi.latest.current, screensApi.latestMenu.current]
+    if (spacesSeen.current.screens !== all || spacesSeen.current.menu !== menu) spacesSeen.current = { screens: all, menu, spaces: spacesOf(all, menu) }
+    return spacesSeen.current.spaces
+  }
+  const spaceWith = (screen: string | null | undefined) => (screen ? spacesNow().find((w) => w.screens.includes(screen)) : undefined)
+  spaceIdOf.current = (screen) => spaceWith(screen)?.id ?? screen
+  const spaces = spacesNow()
+  /** A screen by name, and the workspace it's a channel of: two workspaces can each have a "General". */
+  const nameIn = (s: Screen) => {
+    const w = spaceWith(s.id)
+    return w?.group ? `${s.name} in ${w.name}` : s.name
+  }
+  const screenOptions = screens.map((s) => ({ value: s.id, description: nameIn(s) }))
+  const [chat, setChatState] = useState<ChatState>(() => asChat(remembered<string>('mine.chat.v2', 'full')))
   const [panelWidth, setPanelWidth] = useState(() => clampPanel(remembered<number>('mine.panel', PANEL.width)))
   useEffect(() => remember('mine.panel', panelWidth), [panelWidth])
-  const [stage, setStage] = useState<Stage | null>(() => remembered<Stage | null>('mine.stage', null))
+  // mine opens in the workspace it was last in, whatever page was over it
+  const [stage, setStage] = useState<Stage | null>(() => {
+    const was = remembered<Stage | null>('mine.stage', null)
+    const id = was?.kind === 'screen' || was?.kind === 'screen-settings' ? was.id : remembered<string | null>('mine.workspace', null)
+    return id ? { kind: 'screen', id } : null
+  })
   const [market, setMarket] = useState<MarketFilter>('all')
   const [marketKind, setMarketKind] = useState<MarketKind>('widgets')
   // the glass dock along the bottom of a screen, and whether it's tucked away
@@ -696,25 +726,36 @@ export default function App() {
   // "Later" on a screen's setup notice, until something new needs doing
   const [later, setLater] = useState(false)
   const startRef = useRef<HTMLTextAreaElement>(null)
-  const docked = useRef<DockState>(asChat(remembered<string>('mine.dock', 'button')) === 'panel' ? 'panel' : 'button')
+  const docked = useRef<DockState>(remembered<string>('mine.dock.v2', 'panel') === 'button' ? 'button' : 'panel')
   const chatRef = useRef(chat)
   chatRef.current = chat
   const lastScreen = useRef<string | null>(stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? stage.id : null)
   const dockInputRef = useRef<HTMLTextAreaElement>(null)
+  /** The person was talking when they opened a page like Settings, so leaving it goes back to that. */
+  const fromTalk = useRef(false)
+  const stageRef = useRef(stage)
+  stageRef.current = stage
 
-  useEffect(() => remember('mine.chat', chat), [chat])
+  useEffect(() => remember('mine.chat.v2', chat), [chat])
   // a new picture on the clipboard: bring the message box up to offer it
   const offerArrived = useRef<(img: ClipboardImage) => void>(() => {})
   offerArrived.current = (img) => {
     setOffer(img)
     if (chatRef.current === 'button') setChat('panel')
-    else if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
   }
   useEffect(() => window.mine.context.onClipboardImage((img) => offerArrived.current(img)), [])
   useEffect(() => {
     remember('mine.stage', stage)
-    if (stage?.kind === 'screen' || stage?.kind === 'screen-settings') lastScreen.current = stage.id
+    if (stage?.kind === 'screen' || stage?.kind === 'screen-settings') {
+      lastScreen.current = stage.id
+      remember('mine.workspace', stage.id)
+      visited.current = [stage.id, ...visited.current.filter((id) => id !== stage.id)].slice(0, 100)
+      remember('mine.visited', visited.current)
+    }
   }, [stage])
+  // the screens the person's been on, latest first: going to a workspace goes to the one they were last on there
+  const visited = useRef<string[]>(remembered('mine.visited', []))
+  const latestOf = (ids: string[]) => visited.current.find((id) => ids.includes(id)) ?? ids[0]
 
   // each screen has its own connections: the ones in view are the screen in use's
   const here = stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? stage.id : (lastScreen.current ?? screens[0]?.id ?? null)
@@ -737,7 +778,7 @@ export default function App() {
     if (to === chatRef.current) return
     if (to !== 'full') {
       docked.current = to
-      remember('mine.dock', to)
+      remember('mine.dock.v2', to)
       // something has to show behind it
       setStage((s) => s ?? (lastScreen.current ? { kind: 'screen', id: lastScreen.current } : null))
     }
@@ -804,6 +845,9 @@ export default function App() {
   const showStage = useCallback(
     // keepFiles: mine brought it up rather than the person, so files they're in stay in front
     (to: Stage, keepFiles = false) => {
+      if (to.kind === 'screen') fromTalk.current = false
+      else if (chatRef.current === 'full') fromTalk.current = true
+      else if (stageRef.current?.kind === 'screen') fromTalk.current = false
       setStage(to)
       if (!keepFiles || chatRef.current === 'full') hideFiles()
       if (chatRef.current === 'full') setChat(docked.current)
@@ -811,22 +855,79 @@ export default function App() {
     [setChat],
   )
   const openScreen = useCallback((id: string, keepFiles = false) => showStage({ kind: 'screen', id }, keepFiles), [showStage])
-  /**
-   * The person going to a screen. A full conversation stays full and becomes
-   * that screen's own (conversationFor); picking the screen they're already on
-   * moves it aside, to see the screen. Showing something on a screen (a widget
-   * just added, a new screen) is openScreen.
-   */
-  const switchScreen = useCallback(
+  /** To a screen's conversation, filling the window (conversationFor says which). Its board is openScreen; goToScreen picks by what kind of channel it is. */
+  const openWorkspace = useCallback(
     (id: string) => {
-      if (chatRef.current !== 'full' || id === screenNow.current) return openScreen(id)
-      // no screen has shown since mine started: this still counts as a switch, so the conversation follows
-      appliedFor.current ??= screenNow.current ?? ''
+      fromTalk.current = false
       hideFiles()
       setStage({ kind: 'screen', id })
+      setChat('full')
     },
-    [openScreen],
+    [hideFiles, setChat],
   )
+  /** The person going to a channel: to its board or its conversation, whichever it is. */
+  const goToScreen = (id: string) => {
+    const s = screensApi.latest.current.find((x) => x.id === id)
+    if (s && kindOf(s) === 'board') openScreen(id)
+    else openWorkspace(id)
+  }
+  /** The person going to a workspace: to the channel they were last in there. */
+  const openSpace = (id: string) => {
+    const w = spacesNow().find((x) => x.id === id)
+    if (w) goToScreen(latestOf(w.screens))
+  }
+  /** Asked for by name: the channel, or its other side when they're already in it. */
+  const switchScreen = (id: string) => (chatRef.current === 'full' && id === screenNow.current ? openScreen(id) : goToScreen(id))
+  /** The conversation, filling the window, in the workspace the person's in. */
+  const showChat = () => {
+    hideFiles()
+    if (screenNow.current) setStage({ kind: 'screen', id: screenNow.current })
+    setChat('full')
+  }
+  /** The board of the channel the person's in. beside: keep the conversation open next to it. */
+  const showBoard = (beside = false) => {
+    if (!screenNow.current) return
+    if (beside) docked.current = 'panel'
+    openScreen(screenNow.current)
+  }
+  /** Make a workspace, with a first channel to talk in, and go to it. */
+  const makeWorkspace = (name: string, icon?: string | null) => {
+    const g = screensApi.newGroup(name)
+    if (icon) screensApi.setGroup(g.id, { icon })
+    const s = screensApi.create('General')
+    screensApi.moveInMenu(s.id, { target: g.id, where: 'into' })
+    screensApi.setKind(s.id, 'talk')
+    openWorkspace(s.id)
+    return g
+  }
+  const newWorkspace = () => setEditing({ kind: 'workspace' })
+  /**
+   * Make a channel in the workspace the person's in: a screen of its own, which
+   * starts with the folder, theme and connections of the one they're on. A
+   * workspace that was a lone screen becomes a group of the two.
+   */
+  const makeChannel = (name: string, fields: ChannelFields = {}, kind: ScreenKind = 'talk') => {
+    const before = screensApi.menu
+    const from = screensApi.latest.current.find((s) => s.id === hereRef.current)
+    const w = spaceWith(from?.id)
+    const s = screensApi.create(name)
+    screensApi.setKind(s.id, kind)
+    if (from) {
+      screensApi.setDefaults(s.id, { folder: from.folder, theme: from.theme })
+      for (const c of allConns?.connections ?? []) if (c.screens.includes(from.id)) void window.mine.connections.attach(c.id, s.id)
+      if (w) screensApi.moveInMenu(s.id, { target: w.id, where: 'into' }, from.name)
+    }
+    const c = team.ensure(s.id, s.name)
+    team.setChannel(c.id, { topic: fields.topic, agents: fields.agents })
+    const undo = () => {
+      if (hereRef.current === s.id && from) goToScreen(from.id)
+      screensApi.remove(s.id)
+      team.dropScreen(s.id, from?.id)
+      void window.mine.connections.forgetScreen(s.id)
+      screensApi.setMenu(before)
+    }
+    return { c, undo }
+  }
   const openScreenSettings = (id: string) => showStage({ kind: 'screen-settings', id })
 
   // a usage event when a screen comes into view: only how many widgets it has
@@ -840,7 +941,7 @@ export default function App() {
   const place = useMemo(() => (stage ? { stage, market: marketKind } : null), [stage, marketKind])
   const goTo = (p: Place) => {
     if (p.stage.kind === 'market') setMarketKind(p.market)
-    if (p.stage.kind === 'screen') switchScreen(p.stage.id)
+    if (p.stage.kind === 'screen') goToScreen(p.stage.id)
     else showStage(p.stage)
   }
   const stillThere = (p: Place) => (p.stage.kind === 'screen' || p.stage.kind === 'screen-settings' ? screens.some((s) => s.id === (p.stage as { id: string }).id) : true)
@@ -862,7 +963,7 @@ export default function App() {
   /** Where a widget goes when no screen is named: the one showing, else the last one used. */
   const targetScreen = () => currentScreen ?? screens.find((s) => s.id === lastScreen.current) ?? screens[0] ?? null
   // the conversation open belongs to another screen than the one in view (and that screen's still there)
-  const convoElsewhere = currentScreen && convo.screen && convo.screen !== currentScreen.id ? screens.find((s) => s.id === convo.screen) : undefined
+  const convoElsewhere = currentScreen && convo.screen && convo.screen !== currentScreen.id && !team.placeOf(convo.id) ? screens.find((s) => s.id === convo.screen) : undefined
   /** Move the open conversation to the screen in view. Only the person's choice: it changes which tools its agent has. */
   const moveConvoHere = () => {
     if (!currentScreen) throw new Error('Open the screen to move it to first.')
@@ -991,38 +1092,80 @@ export default function App() {
     return yes ? removeFromScreen(screenId, itemId) : null
   }
 
-  const screenAsk = (s: Screen): ConfirmAsk => ({
-    title: `Delete ${s.name}?`,
+  const screenAsk = (s: Screen, last = ''): ConfirmAsk => ({
+    title: `Delete #${s.name}?`,
     body: !s.items.length
-      ? 'It’s empty, so nothing else goes with it.'
+      ? `What was said in it stays in past conversations.${last}`
       : s.items.length === 1
-        ? 'The widget on it comes off with it. Its data stays.'
-        : `The ${s.items.length} widgets on it come off with it. Their data stays.`,
+        ? `The widget on its board goes with it. Its data stays, and so does what was said, in past conversations.${last}`
+        : `The ${s.items.length} widgets on its board go with it. Their data stays, and so does what was said, in past conversations.${last}`,
     yes: 'Delete',
   })
+
+  /** Take a screen away, and everything that's on it. heir: the screen that keeps its agents. Returns a way to put it back. */
+  const dropScreen = (s: Screen, heir?: string) => {
+    const on = (allConns?.connections ?? []).filter((c) => c.screens.includes(s.id)).map((c) => c.id)
+    const back = screensApi.remove(s.id)
+    const regroup = team.dropScreen(s.id, heir)
+    void window.mine.connections.forgetScreen(s.id)
+    forgetIn('screen', s.id)
+    return () => {
+      back()
+      regroup()
+      for (const id of on) void window.mine.connections.attach(id, s.id)
+    }
+  }
 
   /** Delete a screen, once the person says so. null if they kept it. */
   const deleteScreen = async (id: string, from?: RunFrom) => {
     const s = screens.find((x) => x.id === id)
-    if (!s) throw new Error('There’s no screen like that.')
-    if (!(await sure(screenAsk(s), from))) return null
-    const on = (allConns?.connections ?? []).filter((c) => c.screens.includes(s.id)).map((c) => c.id)
-    const back = screensApi.remove(s.id)
-    void window.mine.connections.forgetScreen(s.id)
-    forgetIn('screen', s.id)
+    if (!s) throw new Error('There’s no channel like that.')
+    const others = (spaceWith(s.id)?.screens ?? []).filter((x) => x !== s.id)
+    if (!(await sure(screenAsk(s, others.length ? '' : ' It’s the only channel in its workspace, so the agents only in there go too.'), from))) return null
+    const before = screensApi.latestMenu.current
+    const heir = others.length ? latestOf(others) : undefined
+    // stay in the workspace
+    if (hereRef.current === s.id && heir) goToScreen(heir)
+    const back = dropScreen(s, heir)
     const undo = () => {
       back()
-      for (const id of on) void window.mine.connections.attach(id, s.id)
+      screensApi.setMenu(before)
     }
     return { s, undo }
+  }
+
+  /** Delete a workspace and every channel in it, once the person says so. null if they kept it. */
+  const deleteSpace = async (id: string, from?: RunFrom) => {
+    const w = spacesNow().find((x) => x.id === id)
+    if (!w) throw new Error('There’s no workspace like that.')
+    const gone = w.screens.flatMap((x) => screensApi.latest.current.find((s) => s.id === x) ?? [])
+    const yes = await sure(
+      {
+        title: `Delete ${w.name}?`,
+        body: `${gone.length === 1 ? `Its channel, #${gone[0].name},` : `All ${gone.length} of its channels (${gone.map((s) => `#${s.name}`).join(', ')}),`} with their boards, and the agents only in it, go with it. Widgets’ data stays, and so does what was said, in past conversations.`,
+        yes: 'Delete it all',
+      },
+      from,
+    )
+    if (!yes) return null
+    const before = screensApi.latestMenu.current
+    const next = spacesNow().find((x) => x.id !== id)
+    if (w.screens.includes(hereRef.current ?? '') && next) goToScreen(latestOf(next.screens))
+    const backs = gone.map((s, i) => dropScreen(s, gone[i + 1]?.id))
+    screensApi.setMenu(without(screensApi.latestMenu.current, id))
+    const undo = () => {
+      for (const back of backs.reverse()) back()
+      screensApi.setMenu(before)
+    }
+    return { w, undo }
   }
 
   /** A copy of a screen, with the same connections so its widgets show the same data, opened. */
   const duplicateScreen = (id: string) => {
     const copy = screensApi.duplicate(id)
-    if (!copy) throw new Error('There’s no screen like that.')
+    if (!copy) throw new Error('There’s no channel like that.')
     for (const c of allConns?.connections ?? []) if (c.screens.includes(id)) void window.mine.connections.attach(c.id, copy.id)
-    openScreen(copy.id)
+    goToScreen(copy.id)
     const undo = () => {
       screensApi.remove(copy.id)
       void window.mine.connections.forgetScreen(copy.id)
@@ -1048,35 +1191,167 @@ export default function App() {
     const notes = [s.folder && (await goToFolder(s.name, s.folder)), s.theme && (await switchTheme(s.name, s.theme))].filter(Boolean)
     if (notes.length) say(notes.join(' '))
   }
-  // each screen keeps its own conversation: the one last had there, by screen id
-  // (only when the conversation changes, not the screen, so a switch never claims the one being left)
+  // each workspace remembers the conversation the person was last in there, by its id
+  // (only when the conversation changes, not the workspace, so a switch never claims the one being left)
   const screenConvs = useRef<Record<string, string>>(remembered('mine.screenConvs', {}))
   const hereRef = useRef(here)
   hereRef.current = here
+  const claim = (workspace: string, id: string) => {
+    if (screenConvs.current[workspace] === id) return
+    screenConvs.current = { ...screenConvs.current, [workspace]: id }
+    remember('mine.screenConvs', screenConvs.current)
+  }
   useEffect(() => {
     const at = hereRef.current
-    if (!at || !convo.id || !convo.turns.length || screenConvs.current[at] === convo.id) return
-    // a conversation in another folder isn't this screen's, even when it's carried on here
+    if (!at || !convo.id || !convo.turns.length || (convo.screen && convo.screen !== at)) return
+    // a conversation in another folder isn't this workspace's, even when it's carried on here
     const folder = screens.find((s) => s.id === at)?.folder
     if (folder && settings?.workdir && !sameFolder(folder, settings.workdir)) return
-    screenConvs.current = { ...screenConvs.current, [at]: convo.id }
-    remember('mine.screenConvs', screenConvs.current)
+    claim(at, convo.id)
   }, [convo.id, convo.turns.length])
 
   /**
-   * Moving to another screen moves to its conversation: the one last had there
-   * if it's still around, else a new one in the screen's folder. The one left
-   * keeps going in the background.
+   * Put a channel or direct messages on screen, beginning it if nothing has
+   * been said there yet. False when it's empty, so it takes the workspace's folder.
+   */
+  const enter = async (id: string, named: string, s: Screen) => {
+    claim(s.id, id)
+    if (id === convo.at()) return true
+    const there = convo.has(id) || !!(await window.mine.conversations.get(id))
+    // they've gone to another workspace meanwhile
+    if (hereRef.current !== s.id) return true
+    if (there) return openConversation(id, s.id)
+    convo.start({ id, named, screen: s.id })
+    return false
+  }
+
+  /**
+   * Going to a screen goes to its conversation: the one last had there if it's
+   * still around, else its own channel. The one left keeps going in the
+   * background.
    */
   const conversationFor = async (s: Screen) => {
+    const first = team.ensure(s.id, s.name)
     const had = screenConvs.current[s.id]
-    const known = had ? (convo.live.find((c) => c.id === had) ?? recent.find((c) => c.id === had)) : undefined
-    // one that works in another folder than the screen's isn't picked up: the screen's folder wins
-    const fits = !!known && (!s.folder || !known.workdir || sameFolder(s.folder, known.workdir))
-    if (had && had === convo.id && (fits || !known)) return true
-    if (known && fits && (await openConversation(known.id))) return true
+    const spot = had ? team.placeOf(had) : null
+    if (had && spot?.workspace === s.id) return enter(had, spot.name, s)
+    if (had && !spot) {
+      const known = convo.live.find((c) => c.id === had) ?? (past.length ? past : await window.mine.conversations.list()).find((c) => c.id === had)
+      // one that works in another folder than the workspace's isn't picked up, nor one that belongs to another
+      const fits = !!known && (!s.folder || !known.workdir || sameFolder(s.folder, known.workdir)) && (!known.screen || known.screen === s.id)
+      if (hereRef.current !== s.id) return true
+      if (fits && (await openConversation(had, s.id))) return true
+    }
+    return enter(first.conversation, `#${first.name}`, s)
+  }
+
+  /** Go to a channel or someone's direct messages in the workspace the person's in. */
+  const visit = async (id: string, named: string) => {
+    const s = screensApi.latest.current.find((x) => x.id === hereRef.current)
+    if (!s) return
+    if (!(await enter(id, named, s)) && s.folder) {
+      const problem = await goToFolder(s.name, s.folder)
+      if (problem) say(problem)
+    }
+  }
+  const openChannel = (c: Channel) => {
+    if (c.workspace !== hereRef.current) {
+      claim(c.workspace, c.conversation)
+      return openWorkspace(c.workspace)
+    }
+    showChat()
+    void visit(c.conversation, `#${c.name}`)
+  }
+  /** Go to a screen's own conversation, whatever was last open there. */
+  const openTalk = (screen: string) => {
+    const s = screensApi.latest.current.find((x) => x.id === screen)
+    if (s) openChannel(team.ensure(s.id, s.name))
+  }
+  /** Go to a channel: its board with its own conversation beside it, or just the conversation. */
+  const openHome = (screen: string) => {
+    const s = screensApi.latest.current.find((x) => x.id === screen)
+    if (!s) return
+    if (kindOf(s) === 'talk') return openTalk(s.id)
+    const c = team.ensure(s.id, s.name)
+    if (s.id === hereRef.current) void visit(c.conversation, `#${c.name}`)
+    else claim(s.id, c.conversation)
+    openScreen(s.id)
+  }
+  /** Make a channel a board or a conversation, and show it that way if it's the one they're in. Nothing on it is lost. */
+  const changeKind = (id: string, kind: ScreenKind, show = true) => {
+    const s = screensApi.latest.current.find((x) => x.id === id)
+    if (!s) throw new Error('There’s no channel like that.')
+    screensApi.setKind(id, kind)
+    if (show && id === hereRef.current) openHome(id)
+    return () => screensApi.setKind(id, s.kind)
+  }
+  const openAgent = (a: TeamAgent) => {
+    if (!hereRef.current) return
+    const d = team.dmWith(hereRef.current, a.id)
+    // they're with one of the workspace's screens, and work there
+    if (d.workspace !== hereRef.current) {
+      claim(d.workspace, d.conversation)
+      return openWorkspace(d.workspace)
+    }
+    showChat()
+    void visit(d.conversation, a.name)
+  }
+  /** What was on screen is gone: to the channel it was in. */
+  const land = async () => {
+    const s = screensApi.latest.current.find((x) => x.id === hereRef.current)
+    if (!s) return false
+    const c = team.ensure(s.id, s.name)
+    await visit(c.conversation, `#${c.name}`)
+    return true
+  }
+  const newChat = () => {
+    showChat()
     convo.reset()
-    return false
+    focusTextBox()
+  }
+
+  /** A conversation that belongs to another screen takes the person there. */
+  const goHome = (id: string, workspace?: string | null) => {
+    const to = team.placeOf(id)?.workspace ?? workspace
+    const s = to && to !== hereRef.current ? screensApi.latest.current.find((x) => x.id === to) : undefined
+    if (!s) return
+    claim(s.id, id)
+    team.ensure(s.id, s.name)
+    appliedFor.current = s.id
+    hereRef.current = s.id
+    setStage({ kind: 'screen', id: s.id })
+    if (s.theme) void applyScreen({ name: s.name, theme: s.theme })
+  }
+
+  // who answers a message: the agents it names, else whoever's direct messages these are, else the channel's first
+  castFor.current = (id, text) => {
+    const spot = team.placeOf(id)
+    const at = spot?.workspace ?? convo.live.find((c) => c.id === id)?.screen ?? hereRef.current
+    if (!at) return []
+    const around = team.agentsOf(at)
+    const called = calledIn(text, [MINE_AGENT, ...around])
+    const usual = spot?.agent ?? around.find((a) => a.id === spot?.channel?.agents.find((x) => around.some((y) => y.id === x)))
+    return (called.length ? called : usual ? [usual] : []).map((a) => (a.id === MINE ? null : castOf(a, id, at)))
+  }
+  const castOf = (a: TeamAgent, conversation: string, workspace: string): Cast => {
+    const spot = team.placeOf(conversation)
+    const runs = a.harness && harnesses?.find((h) => h.id === a.harness && h.found)
+    const others = team.agentsOf(workspace).filter((x) => x.id !== a.id)
+    const where = spot?.channel ? `the channel #${spot.channel.name}${spot.channel.topic ? ` (${spot.channel.topic})` : ''}` : spot?.agent?.id === a.id ? 'direct messages with the person' : 'a chat'
+    return {
+      id: a.id,
+      name: a.name,
+      hue: a.hue,
+      ...(runs ? { harness: { id: runs.id, name: runs.name } } : {}),
+      updatedAt: a.updatedAt,
+      brief: [
+        `You are ${a.name}, one of the person's own agents in mine, their desktop app.${a.role ? ` Your role: ${a.role}.` : ''} You're in ${where}, in their workspace "${spaceWith(workspace)?.name ?? ''}". Speak as ${a.name}, without introducing yourself.`,
+        others.length ? `Also there: mine, ${others.map((x) => `${x.name}${x.role ? ` (${x.role})` : ''}`).join(', ')}. Only the person can bring one of them in, by writing @ and their name; suggest it when it would help.` : '',
+        a.instructions ? `How the person wants you to work:\n${a.instructions}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    }
   }
 
   /**
@@ -1096,26 +1371,25 @@ export default function App() {
       yes: 'Move it',
       no: 'Keep its folder',
     })
-    if (yes && convoIdRef.current === c.id && hereRef.current === s.id) await applyScreen({ name: s.name, folder: s.folder })
+    if (yes && convo.at() === c.id && hereRef.current === s.id) await applyScreen({ name: s.name, folder: s.folder })
   }
-  const convoIdRef = useRef(convo.id)
-  convoIdRef.current = convo.id
-
   const appliedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (stage?.kind !== 'screen' || !settings || !look || !themesReady.current || appliedFor.current === stage.id) return
+    if ((stage?.kind !== 'screen' && stage?.kind !== 'screen-settings') || !settings || !harnesses || !team.team || !look || !themesReady.current || appliedFor.current === stage.id) return
     const s = screens.find((x) => x.id === stage.id)
     if (!s) return
-    const switched = appliedFor.current !== null
     appliedFor.current = s.id
     void (async () => {
+      const was = convo.at()
       // a conversation picked up again carries on in its own folder
-      const resumed = switched && (await conversationFor(s))
+      const resumed = await conversationFor(s)
+      setArrived(true)
+      if (hereRef.current !== s.id) return
       await applyScreen(resumed ? { ...s, folder: undefined } : s)
-      // still the one on screen when it was already this screen's
-      if (resumed && convoIdRef.current === convo.id) void offerScreenFolder({ id: convo.id, workdir: convo.workdir, said: convo.turns.length > 0 })
+      // still the one on screen when it was already this workspace's
+      if (resumed && convo.at() === was) void offerScreenFolder({ id: convo.id, workdir: convo.workdir, said: convo.turns.length > 0 })
     })()
-  }, [stage, settings, look, themes, screens])
+  }, [stage, settings, harnesses, team.team, look, themes, screens])
 
   /** Set what a screen switches to, and switch now if it's the screen in use. */
   const setScreenFolder = async (s: Screen, folder: string | null) => {
@@ -1466,11 +1740,11 @@ export default function App() {
     }
     heard.current = next
   }, [convo.live, asking, convo.id])
-  // the list of conversations beside the full conversation, unless the person hid it
-  const [rail, setRailState] = useState(() => remembered<boolean>('mine.rail', true))
+  // the sidebar: the workspace's channels, agents and chats, unless the person hid it
+  const [rail, setRailState] = useState(() => remembered<boolean>('mine.sidebar', true))
   const setRail = (on: boolean) => {
     setRailState(on)
-    remember('mine.rail', on)
+    remember('mine.sidebar', on)
   }
   const [rules, setRules] = useState<PermissionRule[]>([])
   useEffect(() => {
@@ -1491,7 +1765,9 @@ export default function App() {
     say('Agents will ask again before doing things here.')
   }
 
-  const [recent, setRecent] = useState<ConversationSummary[]>([])
+  const [past, setPast] = useState<ConversationSummary[]>([])
+  // the ones a command can name
+  const recent = useMemo(() => past.filter((c, i) => i < 20 || c.pinned), [past])
   // goes up when one's renamed or pinned, so the lists look again
   const [labelled, setLabelled] = useState(0)
   const labelConversation = async (id: string, l: ConversationLabel) => {
@@ -1531,7 +1807,11 @@ export default function App() {
       pinned={!!c.pinned}
       className={className}
       acts={{
-        onRename: (name) => void labelConversation(c.id, { title: name }),
+        onRename: (name) => {
+          const channel = team.placeOf(c.id)?.channel
+          if (channel) changeChannel(channel.id, { name })
+          else void labelConversation(c.id, { title: name })
+        },
         onPin: (on) => void labelConversation(c.id, { pinned: on }),
         onExport: (format) =>
           void exportConversation(c.id, format).then(
@@ -1548,13 +1828,16 @@ export default function App() {
   // null until the list has loaded, so the first-run suggestions never flash for someone with history
   const [hasHistory, setHasHistory] = useState<boolean | null>(null)
   useEffect(() => {
-    void window.mine.conversations.list().then((l) => setHasHistory((h) => h || l.length > 0))
+    void window.mine.conversations.list().then((l) => {
+      setPast(l)
+      setHasHistory((h) => h || l.length > 0)
+    })
   }, [])
   useEffect(() => {
     const t = setTimeout(
       () =>
         void window.mine.conversations.list().then((l) => {
-          setRecent(l.filter((c, i) => i < 20 || c.pinned))
+          setPast(l)
           setHasHistory((h) => h || l.length > 0)
         }),
       1200,
@@ -1572,17 +1855,19 @@ export default function App() {
   }
 
   /** Reopen a conversation, back in its own folder with its own agent. Ones still open just come to the front. */
-  const openConversation = async (id: string) => {
+  const openConversation = async (id: string, /** Only while they're still in this workspace. */ still?: string) => {
     if (!settings) return false
-    if (id === convo.id) return true
+    if (id === convo.at()) return true
     const to = convo.switchTo(id)
     if (to) {
+      goHome(id, convo.live.find((c) => c.id === id)?.screen)
       await follow(to)
       setSetup((s) => (s === 'edit' ? null : s))
       void offerScreenFolder({ id, workdir: to.workdir, said: convo.live.some((c) => c.id === id && !c.empty) })
       return true
     }
     const got = await window.mine.conversations.get(id)
+    if (still && hereRef.current !== still) return true
     if (!got) {
       say('That conversation couldn’t be opened.')
       return false
@@ -1590,6 +1875,7 @@ export default function App() {
     const { record, workdirExists } = got
     const agent = harnesses?.find((h) => h.id === record.harness && h.found)
     convo.open(record, { workdirExists, agent: agent && { id: agent.id, name: agent.name } })
+    goHome(id, record.screen)
     await follow({ workdir: workdirExists ? record.workdir : undefined, harness: agent?.id })
     setSetup((s) => (s === 'edit' ? null : s))
     if (workdirExists) void offerScreenFolder({ id, workdir: record.workdir, said: record.turns.length > 0 })
@@ -1600,13 +1886,14 @@ export default function App() {
 
   /** Close an open conversation; it stays in past conversations. */
   const closeConversation = async (id: string) => {
+    const wasHere = id === convo.at()
     const r = convo.close(id)
     if (!r) {
       say('Its agent is still working. Stop it first.')
       return false
     }
     if (!convo.live.some((c) => c.id === id && !c.empty)) changeDraft(id, () => NO_DRAFT)
-    await follow(r.to)
+    if (!wasHere || !(await land())) await follow(r.to)
     return true
   }
 
@@ -1620,12 +1907,300 @@ export default function App() {
   }, [])
 
   // speech is created further down (it routes through the commands defined here)
-  const speechRef = useRef<{ cancel: () => Promise<void> | void } | null>(null)
-  const switchTo = useCallback((m: Mode) => {
-    setMode(m)
-    if (m === 'type') setTimeout(() => inputRef.current?.focus(), 80)
-    else void speechRef.current?.cancel()
-  }, [])
+  const speechRef = useRef<Pick<ReturnType<typeof useSpeech>, 'cancel' | 'toggle' | 'mic'> | null>(null)
+
+  // ---- channels and agents: the person's own, kept on this computer (lib/useTeam.ts) ----
+
+  // the dialog that's open. into: a channel the new agent joins
+  const [editing, setEditing] = useState<{ kind: 'agent' | 'channel' | 'workspace'; id?: string; into?: string } | null>(null)
+  const hereScreen = screens.find((s) => s.id === here)
+  const hereSpace = spaces.find((w) => !!here && w.screens.includes(here))
+  const screensHere = (hereSpace?.screens ?? []).flatMap((id) => screens.find((s) => s.id === id) ?? [])
+  /** Channels that were made on a screen before every screen was one. */
+  const extrasOn = (screen: string) => team.channelsOf(screen).filter((c) => !c.main)
+  const extras = screens.flatMap((s) => extrasOn(s.id).map((c) => ({ c, s })))
+  const agentsHere = here ? team.agentsOf(here) : []
+  const spot = team.placeOf(convo.id)
+  // who's in the channel that's open, the one who answers first
+  const members = (spot?.channel?.agents ?? []).flatMap((id) => agentsHere.find((a) => a.id === id) ?? [])
+  const answers = (spot?.agent ?? members[0])?.name ?? 'mine'
+
+  // a screen's own channel goes by the screen's name, wherever it's renamed
+  useEffect(() => {
+    for (const c of team.team?.channels ?? []) {
+      const name = c.main && screens.find((s) => s.id === c.workspace)?.name
+      if (!name || name === c.name) continue
+      team.nameMain(c.id, name)
+      void labelConversation(c.conversation, { title: `#${name}` })
+    }
+  }, [screens, team.team])
+
+  const changeChannel = (id: string, to: ChannelFields) => {
+    const was = team.channel(id)
+    if (was?.main && to.name?.trim()) screensApi.rename(was.workspace, to.name)
+    team.setChannel(id, to)
+    const now = team.channel(id)
+    if (was && now && was.name !== now.name) void labelConversation(now.conversation, { title: `#${now.name}` })
+  }
+  const changeAgent = (id: string, to: AgentFields) => {
+    const was = team.agent(id)
+    team.setAgent(id, to)
+    const now = team.agent(id)
+    if (was && now && was.name !== now.name)
+      for (const d of team.team?.dms ?? []) if (d.agent === id) void labelConversation(d.conversation, { title: now.name })
+  }
+  /** Delete a channel, once the person says so. null if they kept it. */
+  const deleteChannel = async (id: string, from?: RunFrom) => {
+    const c = team.channel(id)
+    if (!c) throw new Error('There’s no channel like that.')
+    if (c.main) {
+      const r = await deleteScreen(c.workspace, from)
+      return r && { c, undo: r.undo }
+    }
+    if (!(await sure({ title: `Delete #${c.name}?`, body: 'What was said in it stays in your past conversations.', yes: 'Delete' }, from))) return null
+    const undo = team.removeChannel(id)
+    if (convo.at() === c.conversation) await land()
+    return { c, undo }
+  }
+  /** Delete an agent, once the person says so. null if they kept them. */
+  const deleteAgent = async (id: string, from?: RunFrom) => {
+    const a = id === MINE ? undefined : team.agent(id)
+    if (!a) throw new Error('There’s no agent like that.')
+    if (!(await sure({ title: `Delete ${a.name}?`, body: 'They leave every channel. What they said stays in your past conversations.', yes: 'Delete' }, from))) return null
+    return { a, undo: team.removeAgent(id) }
+  }
+
+  const teamCommands = (): AppCommand[] => {
+    if (!here) return []
+    const clip = (s: string | undefined, n: number) => s?.trim().slice(0, n) || undefined
+    const which = (a: TeamAgent) => ({ value: a.id, description: `${a.name}${a.role ? `: ${a.role}` : ''}` })
+    const agentParam = { about: 'teammate' as const, description: 'Which of the person’s agents', required: true, options: agentsHere.map(which) }
+    // a screen stands for its own channel, which it may not have needed yet
+    const channelOptions = screensHere.flatMap((s) => {
+      const on = team.channelsOf(s.id)
+      const topic = on.find((c) => c.main)?.topic
+      return [
+        { value: s.id, description: `#${s.name}${topic ? `: ${topic}` : ''}` },
+        ...on.filter((c) => !c.main).map((c) => ({ value: c.id, description: `#${c.name}${c.topic ? `: ${c.topic}` : ''}` })),
+      ]
+    })
+    const channelParam = { about: 'channel' as const, description: 'Which channel (the one that’s open, if not said)', options: channelOptions }
+    const runsOn = { description: 'The agent CLI that runs them (whichever mine is using, if not said)', options: [{ value: 'any', description: 'Whichever mine is using' }, ...found.map((h) => ({ value: h.id, description: h.name }))] }
+    const agentOf = (id?: string) => {
+      const a = agentsHere.find((x) => x.id === id)
+      if (!a) throw new Error('There’s no agent like that here.')
+      return a
+    }
+    const channelOf = (id?: string) => {
+      const s = id ? screensHere.find((x) => x.id === id) : spot ? undefined : hereScreen
+      const c = s ? team.ensure(s.id, s.name) : id ? team.channel(id) : spot?.channel
+      if (!c) throw new Error('Say which channel.')
+      return c
+    }
+    const cli = (v: string | undefined) => (v && v !== 'any' ? found.find((h) => h.id === v)?.id : undefined)
+    return [
+      {
+        name: 'create-agent',
+        title: 'New agent',
+        description:
+          'Make a new agent of the person’s own in this workspace: a name, a role and how they should work. They can be messaged directly, put in channels, and called into any conversation with an @. Without a name, it opens the form to fill in.',
+        examples: ['make a new agent', 'create an agent called Nova who reviews my code', 'add an agent', 'I want a researcher agent'],
+        params: {
+          name: { description: 'What to call them', text: true },
+          role: { description: 'What they do, in a few words', text: true },
+          instructions: { description: 'How they should work and talk', text: true },
+          harness: runsOn,
+        },
+        canUndo: true,
+        run: ({ name, role, instructions, harness: on }: Record<string, string>, _said: string, from?: RunFrom) => {
+          const called = clip(name, LIMITS.name)
+          if (!called) {
+            if (from === 'agent') throw new Error('Say what to call them.')
+            setEditing({ kind: 'agent' })
+            return { quiet: true }
+          }
+          const a = team.createAgent({ name: called, role: clip(role, LIMITS.role), instructions: clip(instructions, LIMITS.instructions), harness: cli(on), workspace: here })
+          return { say: `Made ${a.name}. Call them in with @${a.handle}`, undo: () => void team.removeAgent(a.id) }
+        },
+      },
+      {
+        name: 'message-agent',
+        title: 'Message an agent',
+        description: 'Open the direct messages with mine or one of the person’s own agents in this workspace.',
+        examples: ['message Nova', 'open my DMs with the reviewer', 'talk to mine directly', 'go to the researcher'],
+        params: { agent: { ...agentParam, description: 'Who to message', options: [MINE_AGENT, ...agentsHere].map(which) } },
+        canUndo: false,
+        run: ({ agent }: Record<string, string>) => {
+          openAgent(agent === MINE ? MINE_AGENT : agentOf(agent))
+          return { quiet: true }
+        },
+      },
+      ...(agentsHere.length
+        ? [
+            {
+              name: 'edit-agent',
+              title: 'Change an agent',
+              description: 'Change one of the person’s own agents: their name, role, how they work, or what runs them. With only the agent, it opens the form.',
+              examples: ['edit Nova', 'change the reviewer’s instructions', 'rename Nova to Sol', 'run the writer on Codex'],
+              params: {
+                agent: agentParam,
+                name: { description: 'A new name', text: true },
+                role: { description: 'A new role, in a few words', text: true },
+                instructions: { description: 'New instructions, in place of the old ones', text: true },
+                harness: runsOn,
+              },
+              canUndo: true,
+              run: ({ agent, name, role, instructions, harness: on }: Record<string, string>, _said: string, from?: RunFrom) => {
+                const a = agentOf(agent)
+                const to: AgentFields = {
+                  ...(clip(name, LIMITS.name) ? { name: clip(name, LIMITS.name) } : {}),
+                  ...(clip(role, LIMITS.role) ? { role: clip(role, LIMITS.role) } : {}),
+                  ...(clip(instructions, LIMITS.instructions) ? { instructions: clip(instructions, LIMITS.instructions) } : {}),
+                  ...(on ? { harness: cli(on) } : {}),
+                }
+                if (!Object.keys(to).length) {
+                  if (from === 'agent') throw new Error('Say what to change about them.')
+                  setEditing({ kind: 'agent', id: a.id })
+                  return { quiet: true }
+                }
+                changeAgent(a.id, to)
+                return { say: `Changed ${to.name ?? a.name}`, undo: () => changeAgent(a.id, { name: a.name, role: a.role, instructions: a.instructions, harness: a.harness }) }
+              },
+            } satisfies AppCommand,
+            {
+              name: 'delete-agent',
+              title: 'Delete an agent',
+              description: 'Delete one of the person’s own agents, after they say yes to it. What the agent said stays in past conversations.',
+              examples: ['delete Nova', 'get rid of the writer agent', 'remove that agent'],
+              params: { agent: agentParam },
+              canUndo: true,
+              run: async ({ agent }: Record<string, string>, _said: string, from?: RunFrom) => {
+                const r = await deleteAgent(agentOf(agent).id, from)
+                return r ? { say: `Deleted ${r.a.name}`, undo: r.undo } : kept(agentOf(agent).name, from)
+              },
+            } satisfies AppCommand,
+            {
+              name: 'add-to-channel',
+              title: 'Add an agent to a channel',
+              description: 'Put one of the person’s own agents in a channel. The first one in it answers there unless someone else is @mentioned.',
+              examples: ['add Nova to this channel', 'put the reviewer in releases', 'bring the writer into general'],
+              params: { agent: agentParam, channel: channelParam },
+              canUndo: true,
+              run: ({ agent, channel }: Record<string, string>) => {
+                const a = agentOf(agent)
+                const c = channelOf(channel)
+                if (c.agents.includes(a.id)) return { say: `${a.name} is already in #${c.name}` }
+                changeChannel(c.id, { agents: [...c.agents, a.id] })
+                return { say: `${a.name} is in #${c.name}`, undo: () => changeChannel(c.id, { agents: c.agents }) }
+              },
+            } satisfies AppCommand,
+            {
+              name: 'remove-from-channel',
+              title: 'Take an agent out of a channel',
+              description: 'Take one of the person’s own agents out of a channel. They can still be called in with an @.',
+              examples: ['take Nova out of this channel', 'remove the reviewer from releases', 'kick the writer out of general'],
+              params: { agent: agentParam, channel: channelParam },
+              canUndo: true,
+              run: ({ agent, channel }: Record<string, string>) => {
+                const a = agentOf(agent)
+                const c = channelOf(channel)
+                if (!c.agents.includes(a.id)) return { say: `${a.name} isn’t in #${c.name}` }
+                changeChannel(c.id, { agents: c.agents.filter((x) => x !== a.id) })
+                return { say: `${a.name} is out of #${c.name}`, undo: () => changeChannel(c.id, { agents: c.agents }) }
+              },
+            } satisfies AppCommand,
+          ]
+        : []),
+      {
+        name: 'create-channel',
+        title: 'New channel',
+        description: 'Make a new channel in this workspace: a conversation about one thing, or a screen (a board of widgets with a conversation beside it). It starts with the folder, theme and connections of the channel the person is in. Without a name, it opens the form to fill in.',
+        examples: ['make a channel called releases', 'new channel', 'create a channel for bugs', 'new screen for my dashboard'],
+        params: {
+          name: { description: 'What to call it', text: true },
+          topic: { description: 'What it’s for (optional)', text: true },
+          kind: {
+            description: 'What it opens as (a conversation, if not said)',
+            options: [
+              { value: 'talk', description: 'A conversation' },
+              { value: 'board', description: 'A screen: a board of widgets, with the conversation beside it' },
+            ],
+          },
+          agent: { about: 'teammate', description: 'One of the person’s agents to put in it (optional)', options: agentsHere.map(which) },
+        },
+        canUndo: true,
+        run: ({ name, topic, kind, agent }: Record<string, string>, _said: string, from?: RunFrom) => {
+          const called = clip(name, LIMITS.name)
+          if (!called) {
+            if (from === 'agent') throw new Error('Say what to call it.')
+            setEditing({ kind: 'channel' })
+            return { quiet: true }
+          }
+          const { c, undo } = makeChannel(called, { topic: clip(topic, LIMITS.topic), agents: agentsHere.some((a) => a.id === agent) ? [agent] : [] }, kind === 'board' ? 'board' : 'talk')
+          // an agent making one doesn't take the person out of what they're reading
+          if (from !== 'agent') openHome(c.workspace)
+          return { say: `Made #${c.name}`, undo }
+        },
+      },
+      {
+        name: 'set-channel-kind',
+        title: 'Make a channel a board or a conversation',
+        description: 'Choose what a channel opens as: a screen (its board of widgets, with the conversation beside it) or a conversation. It keeps its widgets and what was said either way.',
+        examples: ['make this channel a board', 'turn this into a conversation channel', 'make releases a screen', 'switch this channel to a conversation'],
+        params: {
+          kind: {
+            description: 'What it opens as',
+            required: true,
+            options: [
+              { value: 'board', description: 'A screen: its board of widgets' },
+              { value: 'talk', description: 'A conversation' },
+            ],
+          },
+          channel: { ...channelParam, options: screensHere.map((s) => ({ value: s.id, description: `#${s.name}` })) },
+        },
+        canUndo: true,
+        run: ({ kind, channel }: Record<string, string>, _said: string, from?: RunFrom) => {
+          if (kind !== 'board' && kind !== 'talk') throw new Error('Say a board or a conversation.')
+          const s = channel ? screensHere.find((x) => x.id === channel) : hereScreen
+          if (!s) throw new Error('There’s no channel like that here.')
+          // an agent changing it doesn't move what the person is looking at
+          const undo = changeKind(s.id, kind, from !== 'agent')
+          return { say: `#${s.name} is a ${kind === 'board' ? 'board' : 'conversation'} now`, undo }
+        },
+      },
+      {
+        name: 'edit-channel',
+        title: 'Change what a channel is for',
+        description: 'Set what a channel is for. With only the channel, it opens the form, with its name and who’s in it.',
+        examples: ['edit this channel', 'set the channel’s topic', 'who’s in this channel', 'this channel is for release notes'],
+        params: { channel: channelParam, topic: { description: 'What it’s for', text: true } },
+        canUndo: true,
+        run: ({ channel, topic }: Record<string, string>, _said: string, from?: RunFrom) => {
+          const c = channelOf(channel)
+          const to = clip(topic, LIMITS.topic)
+          if (!to) {
+            if (from === 'agent') throw new Error('Say what it’s for.')
+            setEditing({ kind: 'channel', id: c.id })
+            return { quiet: true }
+          }
+          changeChannel(c.id, { topic: to })
+          return { say: `Changed #${c.name}`, undo: () => changeChannel(c.id, { topic: c.topic ?? '' }) }
+        },
+      },
+      {
+        name: 'show-board',
+        title: 'Show the board',
+        description: 'Show this channel’s board of widgets, with the conversation in a panel beside it.',
+        examples: ['show the board', 'show my widgets', 'open the board', 'go to this channel’s dashboard'],
+        params: {},
+        canUndo: false,
+        run: () => {
+          showBoard(true)
+          return { quiet: true }
+        },
+      },
+    ]
+  }
 
   // ---- mine's own features, as commands ----------------------------------------
   // Everything you can click in mine can also be said, and run by an agent.
@@ -1646,16 +2221,24 @@ export default function App() {
   )
 
   /** Every conversation a command can name: the open ones, then the latest past ones. */
+  const titled = (c: { id: string; title: string }) => {
+    const p = team.placeOf(c.id)
+    const s = p && p.workspace !== here ? screens.find((x) => x.id === p.workspace) : undefined
+    // a screen's own channel already goes by its name
+    const name = s && (p?.channel?.main ? spaceWith(s.id)?.name : nameIn(s))
+    return name ? `${c.title} in ${name}` : c.title
+  }
   const conversationOptions = [
-    ...convo.live.filter((c) => !c.empty).map((c) => ({ value: c.id, description: c.id === convo.id ? `${c.title} (this one)` : c.title })),
-    ...recent.filter((c) => !convo.live.some((l) => l.id === c.id)).map((c) => ({ value: c.id, description: c.title })),
+    ...convo.live.filter((c) => !c.empty).map((c) => ({ value: c.id, description: c.id === convo.id ? `${c.title} (this one)` : titled(c) })),
+    ...recent.filter((c) => !convo.live.some((l) => l.id === c.id)).map((c) => ({ value: c.id, description: titled(c) })),
   ]
 
   const appCommands: AppCommand[] = [
+    ...teamCommands(),
     {
       name: 'new-conversation',
       title: 'New conversation',
-      description: 'Start a new, empty conversation. The current one stays open in the conversation list and keeps going if its agent is working.',
+      description: 'Start a new, empty chat in this channel. The current one stays in the sidebar and keeps going if its agent is working.',
       examples: ['new conversation', 'start over', 'start a fresh chat', 'clear this'],
       params: {},
       canUndo: false,
@@ -2186,15 +2769,13 @@ export default function App() {
       : []),
     {
       name: 'show-conversation-list',
-      where: ['conversation'],
-      title: 'Show the conversation list',
-      description: 'Show or hide the list of conversations beside the full-screen conversation, with what each agent is doing.',
-      examples: ['show my conversations list', 'hide the conversation list', 'show the sidebar of chats'],
+      title: 'Show or hide the sidebar',
+      description: 'Show or hide the sidebar: this workspace’s channels, agents and chats, with what each agent is doing.',
+      examples: ['show the sidebar', 'hide the sidebar', 'show my channels', 'hide the list of chats'],
       params: { show: { description: 'Show it or hide it', options: [{ value: 'show', description: 'Show it' }, { value: 'hide', description: 'Hide it' }] } },
       canUndo: false,
       run: ({ show }: Record<string, string>) => {
-        setRail(show !== 'hide')
-        if (show !== 'hide') setChat('full')
+        setRail(show ? show !== 'hide' : !rail)
         return { quiet: true }
       },
     },
@@ -2220,7 +2801,7 @@ export default function App() {
             params: {
               conversation: { about: 'conversation',
                 description: 'Which past conversation',
-                options: recent.filter((c) => c.id !== convo.id).map((c) => ({ value: c.id, description: c.title })),
+                options: recent.filter((c) => c.id !== convo.id).map((c) => ({ value: c.id, description: titled(c) })),
               },
             },
             canUndo: false,
@@ -2563,7 +3144,11 @@ export default function App() {
       },
       canUndo: false,
       run: ({ way }) => {
-        switchTo(way === 'type' ? 'type' : 'voice')
+        const s = speechRef.current
+        if (way === 'type') {
+          if (s?.mic === 'listening' && !settings?.handsFree) void s.cancel()
+          typeToMine()
+        } else if (!settings?.handsFree && s?.mic !== 'listening') void s?.toggle()
         return { quiet: true }
       },
     },
@@ -3153,28 +3738,40 @@ export default function App() {
       ? [
           {
             name: 'open-screen',
-            title: 'Open a screen',
+            title: 'Open a channel or workspace',
             description:
-              'Go to one of the person’s screens: pages of widgets they’ve arranged. A full-screen conversation stays full screen and changes to that screen’s own; opening the screen they’re already on shows its widgets.',
-            examples: [`open ${screens[0].name.toLowerCase()}`, 'go to my work screen', 'show my screen'],
-            params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+              'Go to one of the person’s channels (also called screens), or to one of their workspaces, at the channel they were last in there. Asked for the channel they’re already in, it shows its board of widgets.',
+            examples: [`open ${screens[0].name.toLowerCase()}`, 'go to my work workspace', 'switch workspace', 'open the releases channel'],
+            params: {
+              screen: {
+                about: 'screen',
+                description: 'Which channel or workspace',
+                required: true,
+                options: [
+                  ...screenOptions,
+                  ...spaces.filter((w) => w.group).map((w) => ({ value: w.id, description: `The workspace ${w.name}` })),
+                  ...extras.map(({ c, s }) => ({ value: c.id, description: `#${c.name}, on ${nameIn(s)}` })),
+                ],
+              },
+            },
             canUndo: false,
             run: ({ screen }: Record<string, string>) => {
-              const s = screens.find((x) => x.id === screen)
-              if (!s) throw new Error('There’s no screen like that.')
-              switchScreen(s.id)
+              const c = extras.find((x) => x.c.id === screen)?.c
+              if (c) openChannel(c)
+              else if (spaces.some((w) => w.group && w.id === screen)) openSpace(screen)
+              else if (screens.some((x) => x.id === screen)) switchScreen(screen)
+              else throw new Error('There’s no channel or workspace like that.')
               return { quiet: true }
             },
           } satisfies AppCommand,
           {
             name: 'rename-screen',
-            where: ['screen', 'screen-settings'],
-            title: 'Rename a screen',
-            description: 'Give a screen a new name.',
-            examples: ['rename this screen to Work', 'call this screen Mornings'],
+            title: 'Rename a channel',
+            description: 'Give a channel (a screen) a new name.',
+            examples: ['rename this channel to Work', 'call this channel Mornings'],
             params: {
               name: { description: 'The new name', text: true, required: true },
-              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions },
             },
             canUndo: true,
             run: ({ name, screen }: Record<string, string>) => {
@@ -3188,15 +3785,14 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'screen-settings',
-            where: ['screen', 'screen-settings'],
-            title: 'Screen settings',
-            description: 'Open one screen’s settings: its name, and the working folder and theme mine switches to when it opens.',
-            examples: ['open this screen’s settings', 'screen settings', 'set up the work screen', 'change this screen’s defaults'],
-            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            title: 'Channel settings',
+            description: 'Open one channel’s settings: its name, its connections, and the working folder and theme mine switches to when it opens.',
+            examples: ['open this channel’s settings', 'channel settings', 'set up the work screen', 'change this screen’s defaults'],
+            params: { screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions } },
             canUndo: false,
             run: ({ screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no channel like that.')
               openScreenSettings(s.id)
               return { quiet: true }
             },
@@ -3204,8 +3800,8 @@ export default function App() {
           {
             name: 'set-screen-folder',
             where: ['screen', 'screen-settings'],
-            title: 'Set a screen’s folder',
-            description: 'Choose the working folder mine switches to whenever a screen opens, or clear it so the screen keeps whatever folder mine is in.',
+            title: 'Set a channel’s folder',
+            description: 'Choose the working folder mine switches to whenever a channel (a screen) opens, or clear it so it keeps whatever folder mine is in.',
             examples: ['work in this folder whenever I open this screen', 'pick a folder for the work screen', 'this screen doesn’t need a folder', 'set the screen’s working directory'],
             params: {
               folder: {
@@ -3217,12 +3813,12 @@ export default function App() {
                   { value: 'none', description: 'None: opening the screen keeps whatever folder mine is in' },
                 ],
               },
-              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions },
             },
             canUndo: true,
             run: async ({ folder, screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no channel like that.')
               const undo = () => screensApi.setDefaults(s.id, { folder: s.folder ?? null })
               if (folder === 'none') return (await setScreenFolder(s, null), { say: `${s.name} keeps whatever folder mine is in`, undo })
               const to = folder === 'choose' ? await chooseScreenFolder(s) : settings?.workdir
@@ -3234,8 +3830,8 @@ export default function App() {
           {
             name: 'set-screen-theme',
             where: ['screen', 'screen-settings'],
-            title: 'Set a screen’s theme',
-            description: 'Choose the theme mine switches to whenever a screen opens, or none so the screen keeps the current theme.',
+            title: 'Set a channel’s theme',
+            description: 'Choose the theme mine switches to whenever a channel (a screen) opens, or none so it keeps the current theme.',
             examples: ['use harbour on this screen', 'give the work screen its own theme', 'this screen doesn’t need a theme', 'set the screen’s theme'],
             params: {
               theme: {
@@ -3246,12 +3842,12 @@ export default function App() {
                   ...themes.filter((t) => !t.error).map((t) => ({ value: t.id, description: t.name })),
                 ],
               },
-              screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) },
+              screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions },
             },
             canUndo: true,
             run: async ({ theme, screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no channel like that.')
               const t = themes.find((x) => x.id === theme && !x.error)
               if (theme !== 'none' && !t) throw new Error('There’s no theme like that.')
               await setScreenTheme(s, t?.id ?? null)
@@ -3263,7 +3859,7 @@ export default function App() {
                 {
                   name: 'move-conversation-here',
                   where: ['screen'],
-                  title: 'Move this conversation to this screen',
+                  title: 'Move this conversation to this channel',
                   description: `Make the open conversation, which belongs to ${convoElsewhere.name}, work on the screen in view instead: from its next message its agent uses this screen's connections, and what it makes goes here. Only the person can move a conversation.`,
                   examples: ['move this conversation here', 'use this screen for this conversation', 'make this conversation work on this screen', 'switch the chat to this screen'],
                   params: {},
@@ -3278,30 +3874,50 @@ export default function App() {
             : []),
           {
             name: 'duplicate-screen',
-            title: 'Duplicate a screen',
+            title: 'Duplicate a channel',
             description:
-              'Make a copy of a screen beside it in the menu, with the same widgets in the same places, the same connections, folder, theme and icon, and open it. Widgets that keep their own state (a note) start fresh on the copy.',
-            examples: ['duplicate this screen', 'make a copy of the work screen', 'clone this screen', 'copy this screen'],
-            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+              'Make a copy of a channel (a screen) beside it, with the same widgets in the same places, the same connections, folder, theme and icon, and open it. Widgets that keep their own state (a note) start fresh on the copy.',
+            examples: ['duplicate this channel', 'make a copy of the work channel', 'clone this screen', 'copy this screen'],
+            params: { screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions } },
             canUndo: true,
             run: ({ screen }: Record<string, string>) => {
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no channel like that.')
               const { copy, undo } = duplicateScreen(s.id)
               return { say: `Made ${copy.name}`, undo }
             },
           } satisfies AppCommand,
           {
             name: 'delete-screen',
-            title: 'Delete a screen',
-            description: 'Delete one of the person’s screens and the widgets placed on it, after they say yes to it. Their data stays.',
-            examples: ['delete this screen', 'get rid of the work screen', 'remove that screen'],
-            params: { screen: { about: 'screen', description: 'Which screen', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            title: 'Delete a channel',
+            description: 'Delete one of the person’s channels (screens), with its board, after they say yes to it. Data and past conversations stay.',
+            examples: ['delete this channel', 'get rid of the bugs channel', 'remove that screen'],
+            params: {
+              screen: { about: 'screen', description: 'Which channel (the one that’s open, if not said)', options: [...screenOptions, ...extras.map(({ c, s }) => ({ value: c.id, description: `#${c.name}, on ${nameIn(s)}` }))] },
+            },
             canUndo: true,
             run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
-              const r = await deleteScreen(screen, from)
-              if (!r) return kept(screens.find((x) => x.id === screen)?.name ?? 'the screen', from)
-              return { say: `Deleted ${r.s.name}`, undo: r.undo }
+              const c = extras.find((x) => x.c.id === (screen ?? spot?.channel?.id))?.c
+              if (c) {
+                const r = await deleteChannel(c.id, from)
+                return r ? { say: `Deleted #${c.name}`, undo: r.undo } : kept(`#${c.name}`, from)
+              }
+              const id = screen ?? here ?? ''
+              const r = await deleteScreen(id, from)
+              if (!r) return kept(screens.find((x) => x.id === id)?.name ?? 'the channel', from)
+              return { say: `Deleted #${r.s.name}`, undo: r.undo }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'delete-workspace',
+            title: 'Delete a workspace',
+            description: 'Delete a whole workspace: every channel in it, their boards, and the agents only in it, after the person says yes to it. Data and past conversations stay.',
+            examples: ['delete this workspace', 'get rid of the whole Work workspace', 'remove that workspace and everything in it'],
+            params: { workspace: { description: 'Which workspace', required: true, options: spaces.map((w) => ({ value: w.id, description: w.name })) } },
+            canUndo: true,
+            run: async ({ workspace }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const r = await deleteSpace(workspace, from)
+              return r ? { say: `Deleted ${r.w.name}`, undo: r.undo } : kept(spaces.find((w) => w.id === workspace)?.name ?? 'the workspace', from)
             },
           } satisfies AppCommand,
           {
@@ -3311,12 +3927,12 @@ export default function App() {
             description:
               'Show what would go up to the person’s share for one screen (its widgets, the collections they show with document counts, and their files), so they can share a frozen copy of it at a link. Nothing goes up until the person clicks Share. Only the person can share a screen.',
             examples: ['share this screen', 'send the work screen to my share', 'make a link to this screen', 'update the shared copy of this screen'],
-            params: { screen: { about: 'screen', description: 'Which screen (the one showing, if not said)', options: screens.map((s) => ({ value: s.id, description: s.name })) } },
+            params: { screen: { about: 'screen', description: 'Which channel (the one showing, if not said)', options: screenOptions } },
             canUndo: false,
             run: async ({ screen }: Record<string, string>, _said: string, from?: RunFrom) => {
               if (from === 'agent') throw new Error('Only the person can share a screen. Suggest it to them instead.')
               const s = screens.find((x) => x.id === screen) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no channel like that.')
               return (await shareScreen(s.id)) ? { quiet: true } : { say: 'Pair a share first, in Settings.' }
             },
           } satisfies AppCommand,
@@ -3325,26 +3941,29 @@ export default function App() {
       : []),
     {
       name: 'new-screen',
-      title: 'New screen',
-      description: 'Make a new, blank screen (a page to put widgets on and arrange) and go to it.',
-      examples: ['make a new screen', 'new blank screen', 'create a screen', 'start a new page for widgets'],
+      title: 'New workspace',
+      description: 'Make a new workspace: a place for one part of the person’s work, with channels and agents of its own. It starts with one channel, and they go to it. Without a name, it opens the form to fill in.',
+      examples: ['make a new workspace', 'create a workspace called Work', 'start a new workspace', 'I need a workspace for my music'],
       params: { name: { description: 'What to call it (optional)', text: true } },
       canUndo: false,
-      run: ({ name }) => {
-        const s = screensApi.create(name)
-        openScreen(s.id)
-        return { say: `Made ${s.name}`, quiet: true }
+      run: ({ name }: Record<string, string>, _said: string, from?: RunFrom) => {
+        if (!name?.trim()) {
+          if (from === 'agent') throw new Error('Say what to call it.')
+          newWorkspace()
+          return { quiet: true }
+        }
+        return { say: `Made ${makeWorkspace(name).name}`, quiet: true }
       },
     },
     {
       name: 'new-screen-group',
-      title: 'New group of screens',
-      description: 'Make a named group in the screens menu, to keep screens (and other groups) together. It can start with a screen in it.',
-      examples: ['make a group called Work', 'group my screens', 'new folder in the screens menu', 'put this screen in a new group'],
+      title: 'New group of channels',
+      description: 'Make a named group of channels (screens). Inside a workspace it’s a section of its sidebar; at the top level it’s a workspace itself. It can start with a channel in it.',
+      examples: ['make a group called Clients', 'group these channels', 'new section in this workspace', 'put this channel in a new group'],
       params: {
         name: { description: 'What to call it', text: true },
-        screen: { about: 'screen', description: 'A screen to put in it (optional)', options: [{ value: 'this', description: 'The screen showing now' }, ...screens.map((s) => ({ value: s.id, description: s.name }))] },
-        inside: { description: 'A group to make it in (optional; the top of the menu if not said)', options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) },
+        screen: { about: 'screen', description: 'A channel to put in it (optional)', options: [{ value: 'this', description: 'The channel showing now' }, ...screenOptions] },
+        inside: { description: 'The workspace or group to make it in (optional; the top level if not said)', options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) },
       },
       canUndo: true,
       run: ({ name, screen, inside }: Record<string, string>) => {
@@ -3359,16 +3978,16 @@ export default function App() {
       ? [
           {
             name: 'move-to-group',
-            title: 'Move into a group',
-            description: 'Put a screen, or a whole group, into one of the groups in the screens menu, or back out at the top level.',
-            examples: ['put this screen in the Work group', 'move the journal screen into Personal', 'take this screen out of its group', 'put the clients group inside Work'],
+            title: 'Move a channel to another workspace',
+            description: 'Move a channel (a screen), or a whole group of them, into another workspace or group, or out to the top level as a workspace of its own. Its conversation, board and connections go with it.',
+            examples: ['move this channel to the Work workspace', 'put the journal channel in Personal', 'make this channel its own workspace', 'put the clients group inside Work'],
             params: {
               item: {
                 description: 'What to move',
                 required: true,
                 options: [
-                  { value: 'this', description: 'The screen showing now' },
-                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  { value: 'this', description: 'The channel showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The channel ${nameIn(s)}` })),
                   ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
                 ],
               },
@@ -3394,9 +4013,9 @@ export default function App() {
           } satisfies AppCommand,
           {
             name: 'rename-screen-group',
-            title: 'Rename a group of screens',
-            description: 'Give one of the groups in the screens menu a new name.',
-            examples: ['rename the Work group to Clients', 'call that group Personal', 'rename the group'],
+            title: 'Rename a workspace',
+            description: 'Give a workspace, or a group of channels inside one, a new name.',
+            examples: ['rename the Work workspace to Clients', 'call this workspace Personal', 'rename the group'],
             params: {
               group: { about: 'group', description: 'Which group', required: true, options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) },
               name: { description: 'The new name', text: true, required: true },
@@ -3413,8 +4032,8 @@ export default function App() {
           {
             name: 'ungroup-screens',
             title: 'Ungroup',
-            description: 'Take a group away from the screens menu. The screens and groups in it stay, where the group was.',
-            examples: ['ungroup Work', 'remove the Personal group', 'get rid of that folder in the screens menu'],
+            description: 'Take a group away and leave its channels where it was. Ungrouping a whole workspace makes each of its channels a workspace of its own.',
+            examples: ['ungroup Work', 'remove the Personal group but keep its channels', 'split this workspace up'],
             params: { group: { about: 'group', description: 'Which group', required: true, options: menuGroups.map(({ group }) => ({ value: group.id, description: group.name })) } },
             canUndo: true,
             run: ({ group }: Record<string, string>) => {
@@ -3426,7 +4045,7 @@ export default function App() {
           {
             name: 'open-screen-group',
             title: 'Open or close a group',
-            description: 'Show or hide what’s in one of the groups in the screens menu.',
+            description: 'Show or hide the channels in one of the groups, in the sidebar and the list of all workspaces.',
             examples: ['collapse the Work group', 'expand Personal', 'close all the groups'],
             params: {
               group: { about: 'group', description: 'Which group', required: true, options: [{ value: 'all', description: 'Every group' }, ...menuGroups.map(({ group }) => ({ value: group.id, description: group.name }))] },
@@ -3446,16 +4065,16 @@ export default function App() {
       ? [
           {
             name: 'reorder-screens',
-            title: 'Move in the screens menu',
-            description: 'Move a screen or a group up or down among its neighbours in the screens menu, or to the top or bottom of them.',
-            examples: ['move this screen up', 'put the Work group at the top', 'move journal to the bottom', 'move this screen down one'],
+            title: 'Move a channel or workspace up or down',
+            description: 'Move a channel, a group or a workspace up or down among its neighbours, or to the top or bottom of them.',
+            examples: ['move this channel up', 'put the Work workspace at the top', 'move journal to the bottom', 'move this channel down one'],
             params: {
               item: {
                 description: 'What to move',
                 required: true,
                 options: [
-                  { value: 'this', description: 'The screen showing now' },
-                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  { value: 'this', description: 'The channel showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The channel ${nameIn(s)}` })),
                   ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
                 ],
               },
@@ -3487,15 +4106,15 @@ export default function App() {
       ? [
           {
             name: 'set-menu-icon',
-            title: 'Change an icon in the screens menu',
-            description: 'Choose the icon a screen or a group wears in the screens menu, or go back to the plain one.',
-            examples: ['give this screen a rocket icon', 'use a briefcase for the Work group', 'change the icon', 'put a calendar icon on my planning screen'],
+            title: 'Change a channel’s or workspace’s icon',
+            description: 'Choose the icon a channel, a group or a workspace wears, or go back to the plain one.',
+            examples: ['give this channel a rocket icon', 'use a briefcase for the Work workspace', 'change the icon', 'put a calendar icon on my planning channel'],
             params: {
               item: {
-                description: 'Which screen or group',
+                description: 'Which channel, group or workspace',
                 options: [
-                  { value: 'this', description: 'The screen showing now' },
-                  ...screens.map((s) => ({ value: s.id, description: `The screen ${s.name}` })),
+                  { value: 'this', description: 'The channel showing now' },
+                  ...screens.map((s) => ({ value: s.id, description: `The channel ${nameIn(s)}` })),
                   ...menuGroups.map(({ group }) => ({ value: group.id, description: `The group ${group.name}` })),
                 ],
               },
@@ -3515,7 +4134,7 @@ export default function App() {
                 return { say: `${g.name} wears ${to ? ICON_NAMES[to] : 'the plain icon'}`, undo: () => screensApi.setGroup(g.id, { icon: g.icon ?? null }) }
               }
               const s = screens.find((x) => x.id === item) ?? targetScreen()
-              if (!s) throw new Error('There’s no screen like that.')
+              if (!s) throw new Error('There’s no workspace like that.')
               screensApi.setIcon(s.id, to)
               return { say: `${s.name} wears ${to ? ICON_NAMES[to] : 'the plain icon'}`, undo: () => screensApi.setIcon(s.id, s.icon ?? null) }
             },
@@ -4454,6 +5073,7 @@ export default function App() {
   // Everything said or typed goes through the fast intent layer first.
   // "Stop" is caught on the spot; commands and widgets run instantly through the
   // decisions model; everything else goes to the agent (or waits its turn).
+  const callsAgent = (text: string) => /(?:^|[\s(])@mine\b/i.test(text) || calledIn(text, agentsHere).length > 0
   const route = async (raw: string, via: 'voice' | 'text') => {
     const text = raw.trim()
     const added = draftsRef.current[draftFor.current]?.files ?? []
@@ -4487,8 +5107,8 @@ export default function App() {
       if (convo.running) say('Got it. That’s next.')
       return void convo.send(text, via)
     }
-    // a message that @mentions context or a file is for the agent
-    if (decisionsOn && settings && harness && !findMentions(text).length && !pointsAtFile(text)) {
+    // a message that @mentions context, a file or one of their agents is for the agent
+    if (decisionsOn && settings && harness && !findMentions(text).length && !pointsAtFile(text) && !callsAgent(text)) {
       const r = await window.mine.decisions.route(text, {
         workdir: settings.workdir,
         appearance: settings.theme,
@@ -4534,6 +5154,12 @@ export default function App() {
     stopReading()
     // the person's fixes for misheard words, and the ums out, before anything sees it
     const tidy = tidySpeech(text, { words: settings?.speechWords, dropFillers: settings?.dropFillers })
+    // tapped to talk with something already typed: it's one message, as it read in the box
+    const typed = tidy && !settings?.handsFree ? (draftsRef.current[draftFor.current]?.text.trim() ?? '') : ''
+    if (typed) {
+      setDraft('')
+      return void route(`${typed} ${tidy}`, 'voice')
+    }
     // the message shows these edits happening as it lands
     rememberEdits(tidy, tidy ? speechEdits(text, tidy) : null)
     if (tidy) void route(tidy, 'voice')
@@ -4553,7 +5179,8 @@ export default function App() {
     ],
     [harness?.id],
   )
-  const slashMenu = useSlashMenu({ draft, setDraft, agentCommands: convo.commands, ours: slashOurs, run: (t) => void route(t, 'text'), folder: convo.workdir ?? settings?.workdir })
+  const people: Slash[] = [MINE_AGENT, ...agentsHere].map((a) => ({ name: a.handle, about: [a.name.toLowerCase() === a.handle ? '' : a.name, a.role].filter(Boolean).join(': ') || 'Agent' }))
+  const slashMenu = useSlashMenu({ people, draft, setDraft, agentCommands: convo.commands, ours: slashOurs, run: (t) => void route(t, 'text'), folder: convo.workdir ?? settings?.workdir })
   const meter = <ContextMeter context={convo.context} compacting={convo.compacting} />
 
   // commands and agents asking the window to do things
@@ -4577,6 +5204,8 @@ export default function App() {
       if (!widgetById(name)) return true
       try {
         const { screen } = addToScreen(name, undefined, undefined, true)
+        // the conversation stays beside it
+        if (chatRef.current === 'full') docked.current = 'panel'
         openScreen(screen.id, true)
       } catch {
         // gone again before it landed
@@ -4599,6 +5228,7 @@ export default function App() {
   addRef.current = (widget, props) => {
     try {
       const { screen, widget: w } = addToScreen(widget, undefined, props)
+      if (chatRef.current === 'full') docked.current = 'panel'
       openScreen(screen.id)
       say(`Added ${w.title} to ${screen.name}.`)
     } catch (err) {
@@ -4675,7 +5305,6 @@ export default function App() {
   const addTo = (id: string, got: { files: Attachment[]; error?: string }) => {
     if (got.files.length) {
       setFiles((fs) => [...fs, ...got.files.filter((f) => !fs.some((x) => x.path === f.path))], id)
-      if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
       typeToMine()
     }
     if (got.error) say(got.error)
@@ -4701,7 +5330,6 @@ export default function App() {
   const quote = (text: string) => {
     const lines = text.split(/\r?\n/).map((l) => `> ${l}`.trimEnd())
     setDraft((d) => `${d.trim() ? `${d.trimEnd()}\n\n` : ''}${lines.join('\n')}\n\n`)
-    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
     typeToMine()
   }
   /** Carry on from a message in a new conversation. */
@@ -4709,7 +5337,6 @@ export default function App() {
     const b = convo.branch(turnId)
     if (!b) return false
     if (b.said) changeDraft(b.id, () => b.said!)
-    if (chatRef.current === 'full' && mode === 'voice' && b.said) switchTo('type')
     typeToMine()
     return true
   }
@@ -4719,7 +5346,6 @@ export default function App() {
     if (!q) return
     convo.dropQueued(id)
     changeDraft(draftFor.current, (d) => ({ text: d.text.trim() ? `${q.text}\n\n${d.text}` : q.text, files: [...(q.files ?? []), ...d.files] }))
-    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
     typeToMine()
   }
   const queueStrip = (className?: string) =>
@@ -4761,7 +5387,6 @@ export default function App() {
   /** Put something the person said back in the message box, to change and send again. */
   const editMessage = (text: string, had: Attachment[] = []) => {
     changeDraft(draftFor.current, () => ({ text, files: had }))
-    if (chatRef.current === 'full' && mode === 'voice') switchTo('type')
     typeToMine()
   }
   const openLatest = async () => {
@@ -4772,7 +5397,7 @@ export default function App() {
   }
   const shortcutRef = useRef((_hit: ShortcutId | number) => {})
   shortcutRef.current = (hit) => {
-    if (typeof hit === 'number') return screens[hit - 1] && switchScreen(screens[hit - 1].id)
+    if (typeof hit === 'number') return spaces[hit - 1] && openSpace(spaces[hit - 1].id)
     const c = chatRef.current
     const acts: Record<ShortcutId, () => unknown> = {
       'new-conversation': () => (convo.reset(), typeToMine()),
@@ -4791,7 +5416,7 @@ export default function App() {
       },
       back: goBack,
       forward: () => navRef.current.forward(),
-      'new-screen': () => openScreen(screensApi.create().id),
+      'new-screen': newWorkspace,
       marketplace: () => showStage({ kind: 'market' }),
       settings: () => openSettingsRef.current(),
       shortcuts: () => openSettingsRef.current('shortcuts'),
@@ -4807,12 +5432,14 @@ export default function App() {
   }
 
   // Space talks, Esc stops (listening first, then whatever's running, from
-  // anywhere, even mid-typing), and any letter typed while on the mic slides
-  // over to the text box and keeps going.
+  // anywhere, even mid-typing), and any letter typed outside a text box goes
+  // into the message.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // a question about deleting something has the keys to itself
       if (confirmShowing()) return
+      // and so does the form for an agent or a channel
+      if (editing) return
       // a shell has the keys to itself: Esc, Space, Ctrl+K and the rest are its own
       if ((e.target as HTMLElement | null)?.closest?.('[data-terminal-pane]')) return
       // a menu or popover closing on Esc has already used it
@@ -4827,13 +5454,11 @@ export default function App() {
           convo.stop()
           say('Stopped.')
         } else if (inAppRef.current && !explorerKeys()) {
-          // nothing to stop: the conversation steps down, full screen to window to the orb
-          const c = chatRef.current
-          if (c === 'button') return
+          // nothing to stop: the panel tucks away. Filling the window, the conversation stays
+          if (chatRef.current !== 'panel') return
           e.preventDefault()
-          setChat(c === 'full' ? 'panel' : 'button')
-          if (c === 'full') setTimeout(() => dockInputRef.current?.focus(), 60)
-          else (document.activeElement as HTMLElement | null)?.blur()
+          setChat('button')
+          ;(document.activeElement as HTMLElement | null)?.blur()
         } else if (explorerKeys() && !(e.target as HTMLElement | null)?.closest?.('.cm-editor')) {
           // in the files but not in the text: back to the screen
           e.preventDefault()
@@ -4857,38 +5482,31 @@ export default function App() {
       if (inFiles) return
       if (typingInto(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
       const onButton = (e.target as HTMLElement | null)?.closest('button, [role="combobox"], [role="radio"]')
-      // over a screen: Space still talks, and typing opens the window to type into
-      if (chatRef.current !== 'full') {
-        if (e.key === ' ' && !onButton) {
-          e.preventDefault()
-          void speech.toggle()
-        } else if (e.key.length === 1 && e.key !== ' ' && speech.mic !== 'listening') {
-          e.preventDefault()
-          setDraft((d) => d + e.key)
-          if (chatRef.current === 'button') setChat('panel')
-          setTimeout(() => dockInputRef.current?.focus(), 60)
-        }
-        return
-      }
-      if (mode !== 'voice') return
       if (e.key === ' ' && !onButton) {
+        e.preventDefault()
+        void speech.toggle()
+      } else if (e.key === 'Enter' && !onButton && speech.mic === 'listening') {
         e.preventDefault()
         void speech.toggle()
       } else if (e.key.length === 1 && e.key !== ' ' && speech.mic !== 'listening') {
         e.preventDefault()
         setDraft((d) => d + e.key)
-        switchTo('type')
+        typeToMine()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [harness, setup, mode, speech, switchTo, setChat, convo.running, convo.stop, convo.turns.length])
+  }, [harness, setup, speech, editing, setChat, convo.running, convo.stop, convo.turns.length])
 
   const ready = harnesses !== null && settings !== null
   const empty = convo.turns.length === 0
-  // the list is worth showing once there's more than this one conversation
-  const listable = convo.live.length > 1 || recent.some((c) => c.id !== convo.id)
-  const inApp = ready && !!harness && !setup && screensApi.screens !== null
+  const inApp = ready && !!harness && !setup && screensApi.screens !== null && team.team !== null
+  // there's always a workspace to be in
+  useEffect(() => {
+    if (!inApp || stage) return
+    const all = screensApi.latest.current
+    setStage({ kind: 'screen', id: (all.find((s) => s.id === lastScreen.current) ?? all[0] ?? screensApi.create('Home')).id })
+  }, [inApp, stage])
   const inAppRef = useRef(inApp)
   // the folder bar only shows in the app; before that (setting up), messages stay by the composer
   const flash = !inApp && status ? status.text : null
@@ -4909,11 +5527,62 @@ export default function App() {
     if (chat === 'panel') out.push('conversation')
     return out
   }
-  const chatTitle = thisConversation && !thisConversation.empty ? thisConversation.title : 'Conversation'
-  const note = speech.note ?? flash
+  const chatTitle = spot?.name ?? (thisConversation && !thisConversation.empty ? thisConversation.title : 'New chat')
+  const voiceNeeds = () => {
+    const v = speech.status
+    if (!v || v.state === 'ready' || convo.running) return null
+    if (v.state === 'downloading') return `Getting your voice ready (${v.model}) · ${Math.floor((v.received / v.bytes) * 100)}%`
+    if (v.state === 'error') return `${v.message} Tap the mic to try again.`
+    return `Tap the mic to set up your voice: ${v.model} downloads once (${Math.round(v.bytes / 1e6)} MB) and runs on this computer`
+  }
+  const note = speech.note ?? flash ?? voiceNeeds()
+  // whose name is by the message box: whoever's speaking, else whoever answers here
+  const speaking = convo.turns.find((t) => t.kind === 'agent' && t.state === 'running')
+  const answering = (speaking?.kind === 'agent' ? speaking.who?.name : (spot?.agent ?? members[0])?.id === MINE ? undefined : (spot?.agent ?? members[0])?.name) ?? harness?.name ?? 'mine'
+
+  // ---- the workspaces down the side, and what's in this one ----
+  const activityIn = (id: string): Activity => {
+    const c = convo.live.find((x) => x.id === id)
+    return c ? activityOf(c, asking) : 'idle'
+  }
+  /** The most pressing thing going on in some screens' conversations. */
+  const activityOn = (ids: string[]): Activity => {
+    const all = convo.live.filter((c) => ids.includes(team.placeOf(c.id)?.workspace ?? c.screen ?? '')).map((c) => activityOf(c, asking))
+    return (['needs-you', 'failed', 'working', 'done'] as const).find((a) => all.includes(a)) ?? 'idle'
+  }
+  // this workspace's chats: everything said here that isn't in a channel or direct messages
+  const chats = (): ChatRow[] => {
+    const inHere = (screen?: string | null) => !!screen && !!hereSpace?.screens.includes(screen)
+    const open = new Set(convo.live.map((c) => c.id))
+    const rows = [
+      ...convo.live
+        .filter((c) => inHere(c.screen ?? here) && (!c.empty || c.id === convo.id || !!drafts[c.id]))
+        .map((c) => ({ id: c.id, title: c.empty ? 'New chat' : c.title, pinned: c.pinned, empty: c.empty, at: past.find((p) => p.id === c.id)?.updatedAt ?? c.createdAt })),
+      ...past.filter((c) => !open.has(c.id) && inHere(c.screen)).map((c) => ({ id: c.id, title: c.title, pinned: !!c.pinned, empty: false, at: c.updatedAt })),
+    ].filter((c) => !team.placeOf(c.id))
+    return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.at - a.at).filter((c, i) => i < 15 || c.id === convo.id)
+  }
+  const openTab = (kind: MarketKind) => {
+    setMarketKind(kind)
+    showStage({ kind: 'market' })
+  }
+  const editPlace = spot?.channel
+    ? () => setEditing({ kind: 'channel', id: spot.channel!.id })
+    : spot?.agent && spot.agent.id !== MINE
+      ? () => setEditing({ kind: 'agent', id: spot.agent!.id })
+      : undefined
+  const editedAgent = editing?.kind === 'agent' && editing.id ? team.agent(editing.id) : undefined
+  const editedSpace = editing?.kind === 'workspace' && editing.id ? menuGroups.find((x) => x.group.id === editing.id)?.group : undefined
+  const editedChannel = editing?.kind === 'channel' && editing.id ? team.channel(editing.id) : undefined
+
+  // one from before every screen was a channel is only ever a conversation
+  const editedOn = editedChannel?.main ? screens.find((s) => s.id === editedChannel.workspace) : undefined
+  const editedKind = editedOn && kindOf(editedOn)
 
   // what sits behind the conversation: a screen, the marketplace, or a way to start
   const backTo = screens.find((s) => s.id === lastScreen.current) ?? screens[0]
+  /** Out of a page like Settings, back to the workspace: to the conversation, if that's where they came from. */
+  const leave = (id = backTo?.id) => (!id ? setStage(null) : fromTalk.current ? openWorkspace(id) : openScreen(id))
   const editingScreen = stage?.kind === 'screen-settings' ? screens.find((s) => s.id === stage.id) : undefined
   const stageView =
     editingScreen && settings ? (
@@ -4921,7 +5590,7 @@ export default function App() {
         screen={editingScreen}
         themes={themes}
         workdir={settings.workdir}
-        onBack={() => openScreen(editingScreen.id)}
+        onBack={() => leave(editingScreen.id)}
         onRename={(name) => screensApi.rename(editingScreen.id, name)}
         onChooseFolder={() => void chooseScreenFolder(editingScreen)}
         onFolder={(folder) => void setScreenFolder(editingScreen, folder)}
@@ -4944,7 +5613,7 @@ export default function App() {
       <SettingsPage
         at={settingsAt}
         backTo={backTo?.name ?? null}
-        onBack={() => (backTo ? openScreen(backTo.id) : setStage(null))}
+        onBack={() => leave()}
         harnesses={harnesses ?? []}
         harness={settings.harness}
         workdir={settings.workdir}
@@ -5012,10 +5681,10 @@ export default function App() {
       </ScopeContext.Provider>
     ) : stage?.kind === 'setup' ? (
       <ScreenStart
-        name={backTo?.name ?? 'your screen'}
+        name={backTo?.name ?? 'your workspace'}
         state={conns}
         onTell={tellMine}
-        onBack={() => (backTo ? openScreen(backTo.id) : setStage(null))}
+        onBack={() => leave()}
         onBrowse={() => {
           setMarketKind('widgets')
           showStage({ kind: 'market' })
@@ -5123,18 +5792,18 @@ export default function App() {
       <div className="grid h-full place-items-center px-6">
         <div className="flex max-w-[28rem] flex-col items-center text-center">
           <LayoutDashboard className="size-7 text-bloom-deep" strokeWidth={1.5} aria-hidden="true" />
-          <h2 className="mt-4 font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.03em]">No screens yet.</h2>
+          <h2 className="mt-4 font-display text-[1.75rem] leading-tight font-semibold tracking-[-0.03em]">No workspaces yet.</h2>
           <p className="mt-2 font-serif text-[1.0625rem] text-muted-foreground">
-            A screen is a blank page for widgets. Put the ones you use on it and arrange them however you like.
+            A workspace is one part of your work, with its own channels and agents.
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-2">
             <button
               type="button"
-              onClick={() => openScreen(screensApi.create().id)}
+              onClick={newWorkspace}
               className="flex h-10 items-center gap-2 rounded-full bg-solid px-4 text-sm font-semibold text-on-solid transition-colors hover:bg-solid-hover"
             >
               <Plus className="size-4" />
-              New screen
+              New workspace
             </button>
             <button
               type="button"
@@ -5157,6 +5826,82 @@ export default function App() {
         <ThemeWatch />
         <ConfirmHost />
         <ShareHost />
+        {editing?.kind === 'agent' && hereScreen && harness && (
+          <AgentDialog
+            key={editing.id ?? 'new'}
+            agent={editedAgent}
+            workspace={{ id: hereScreen.id, name: hereSpace?.name ?? hereScreen.name }}
+            harnesses={found}
+            current={harness.name}
+            onSave={(fields) => {
+              setEditing(null)
+              if (editedAgent) return changeAgent(editedAgent.id, fields)
+              const a = team.createAgent(fields)
+              const into = editing.into && team.channel(editing.into)
+              if (!into) return openAgent(a)
+              // made from a channel: they join it, and the person stays there
+              changeChannel(into.id, { agents: [...into.agents, a.id] })
+              say(`${a.name} is in #${into.name}.`)
+            }}
+            onDelete={
+              editedAgent &&
+              (() => {
+                setEditing(null)
+                void deleteAgent(editedAgent.id).then((r) => r && say(`Deleted ${r.a.name}.`))
+              })
+            }
+            onClose={() => setEditing(null)}
+          />
+        )}
+        {editing?.kind === 'channel' && here && (
+          <ChannelDialog
+            key={editing.id ?? 'new'}
+            channel={editedChannel}
+            agents={agentsHere}
+            onSave={(fields, kind) => {
+              setEditing(null)
+              if (!editedChannel) return openHome(makeChannel(fields.name, fields, kind).c.workspace)
+              changeChannel(editedChannel.id, fields)
+              if (editedKind && kind !== editedKind) changeKind(editedChannel.workspace, kind)
+            }}
+            kind={editedChannel ? editedKind : 'talk'}
+            onSettings={
+              editedChannel?.main &&
+              (() => {
+                setEditing(null)
+                openScreenSettings(editedChannel.workspace)
+              })
+            }
+            onDelete={
+              editedChannel &&
+              (() => {
+                setEditing(null)
+                void deleteChannel(editedChannel.id).then((r) => r && say(`Deleted #${r.c.name}.`))
+              })
+            }
+            onClose={() => setEditing(null)}
+          />
+        )}
+        {editing?.kind === 'workspace' && (
+          <WorkspaceDialog
+            key={editing.id ?? 'new'}
+            group={editedSpace}
+            onSave={(name, icon) => {
+              setEditing(null)
+              if (editedSpace) screensApi.setGroup(editedSpace.id, { name, icon })
+              else makeWorkspace(name, icon)
+            }}
+            onDelete={
+              editedSpace && spaces.some((w) => w.id === editedSpace.id)
+                ? () => {
+                    setEditing(null)
+                    void deleteSpace(editedSpace.id).then((r) => r && say(`Deleted ${r.w.name}.`))
+                  }
+                : undefined
+            }
+            onClose={() => setEditing(null)}
+          />
+        )}
         {quickOpen && settings && inApp && (
           <QuickOpen
             root={filesShown && explorer ? explorer.root : settings.workdir}
@@ -5166,15 +5911,13 @@ export default function App() {
           />
         )}
         <TitleBar
-          canReset={!empty}
           theme={settings?.theme ?? 'system'}
           onTheme={async (theme) => setSettings(await window.mine.settings.set({ theme }))}
           onSettings={
-            inApp ? () => (stage?.kind === 'settings' && !covered ? (backTo ? openScreen(backTo.id) : setStage(null)) : openSettings()) : undefined
+            inApp ? () => (stage?.kind === 'settings' && !covered ? leave() : openSettings()) : undefined
           }
           settingsOpen={stage?.kind === 'settings' && !covered}
           updateWaiting={updateWaiting}
-          onReset={() => (convo.reset(), typeToMine())}
           nav={inApp ? { canBack: nav.canBack || (filesShown && !full), canForward: nav.canForward, onBack: () => void goBack(), onForward: () => void nav.forward() } : undefined}
           folder={
             inApp && settings ? (
@@ -5195,57 +5938,7 @@ export default function App() {
               />
             ) : undefined
           }
-          screens={
-            inApp ? (
-              <ScreenSwitcher
-                screens={screens}
-                menu={screensApi.menu}
-                stage={stage}
-                showing={!full}
-                onOpen={switchScreen}
-                onCreate={() => openScreen(screensApi.create().id)}
-                onScreenSettings={openScreenSettings}
-                onDuplicate={(id) => duplicateScreen(id).copy.id}
-                onMarket={() => showStage({ kind: 'market' })}
-                onSettings={() => openSettings()}
-                onMove={screensApi.moveInMenu}
-                onShift={screensApi.shiftInMenu}
-                onNewGroup={() => screensApi.newGroup('New group').id}
-                onGroup={screensApi.setGroup}
-                onRemoveGroup={(id) => {
-                  const g = menuGroups.find((x) => x.group.id === id)?.group
-                  screensApi.removeGroup(id)
-                  if (g) say(`Ungrouped ${g.name}. Its screens stay.`)
-                }}
-                onIcon={screensApi.setIcon}
-                onRename={screensApi.rename}
-              />
-            ) : undefined
-          }
           approvals={inApp ? <ApprovalsTray groups={askGroups} open={trayOpen} onOpen={setTrayOpen} /> : undefined}
-          setup={
-            inApp && conns?.connections.length ? (
-              <button
-                type="button"
-                onClick={() => {
-                  // a second click goes back to the screen
-                  if (stage?.kind === 'setup' && !covered) return backTo ? openScreen(backTo.id) : undefined
-                  revealSetupRef.current(true)
-                }}
-                aria-pressed={stage?.kind === 'setup' && !covered}
-                aria-label={left.total ? `Your tools: ${left.total} ${left.total === 1 ? 'thing' : 'things'} to set up` : 'Your tools'}
-                title={left.total ? `${left.total} to set up` : 'Your tools'}
-                className={cn(
-                  'flex h-7 items-center gap-1 rounded-full px-2 font-mono text-[11px] font-semibold transition-colors',
-                  left.total ? 'bg-bloom-wash text-ink hover:bg-bloom-wash/70' : 'text-muted-foreground hover:bg-paper-2 hover:text-ink',
-                )}
-              >
-                <Plug className="size-3.5" />
-                {left.total ? left.total : null}
-              </button>
-            ) : undefined
-          }
-          onMinimise={inApp && chat === 'full' ? () => setChat(docked.current) : undefined}
           onNewFile={inApp ? () => void newFile() : undefined}
           onFiles={inApp ? toggleFiles : undefined}
           filesOpen={filesShown && !full}
@@ -5275,8 +5968,11 @@ export default function App() {
                   })
                 }
                 onDelete={(id) => {
-                  void convo.close(id)
+                  const wasHere = id === convo.at()
+                  void convo.close(id, true)
+                  setPast((l) => l.filter((c) => c.id !== id))
                   changeDraft(id, () => NO_DRAFT)
+                  if (wasHere) void land()
                 }}
               />
             ) : null
@@ -5302,7 +5998,110 @@ export default function App() {
             }}
           />
         ) : (
-          <div className="relative min-h-0 flex-1">
+          <div className="flex min-h-0 flex-1">
+            {inApp && (
+              <WorkspaceRail
+                spaces={spaces}
+                current={hereSpace?.id ?? null}
+                activity={(w) => activityOn(w.screens)}
+                keys={(n) => (n > 9 ? null : `${MAC ? '⌘' : 'Ctrl+'}${n}`)}
+                onOpen={openSpace}
+                onNew={newWorkspace}
+                all={
+                  <>
+                    {!rail && (
+                      <button
+                        type="button"
+                        onClick={() => setRail(true)}
+                        aria-label="Show the sidebar"
+                        title="Show the sidebar"
+                        className="mb-1 grid size-10 place-items-center rounded-xl text-muted-foreground transition-colors hover:bg-paper-3 hover:text-ink"
+                      >
+                        <PanelLeftOpen className="size-[1.125rem]" />
+                      </button>
+                    )}
+                    <ScreenSwitcher
+                      screens={screens}
+                      menu={screensApi.menu}
+                      stage={stage}
+                      showing={!full}
+                      onOpen={goToScreen}
+                      onCreate={newWorkspace}
+                      onScreenSettings={openScreenSettings}
+                      onDuplicate={(id) => duplicateScreen(id).copy.id}
+                      onMarket={() => showStage({ kind: 'market' })}
+                      onSettings={() => openSettings()}
+                      onMove={screensApi.moveInMenu}
+                      onShift={screensApi.shiftInMenu}
+                      onNewGroup={() => screensApi.newGroup('New group').id}
+                      onGroup={screensApi.setGroup}
+                      onRemoveGroup={(id) => {
+                        const g = menuGroups.find((x) => x.group.id === id)?.group
+                        screensApi.removeGroup(id)
+                        if (g) say(`Ungrouped ${g.name}. Its channels stay.`)
+                      }}
+                      onIcon={screensApi.setIcon}
+                      onRename={screensApi.rename}
+                    />
+                  </>
+                }
+              />
+            )}
+            {inApp && rail && hereScreen && hereSpace && (
+              <div className="hidden shrink-0 md:flex">
+                <WorkspaceSidebar
+                  key={hereSpace.id}
+                  workspace={hereSpace}
+                  here={hereScreen}
+                  screens={screens}
+                  view={full ? 'talk' : filesShown ? 'other' : stage?.kind === 'screen' ? 'board' : stage?.kind === 'setup' ? 'tools' : stage?.kind === 'market' ? 'market' : 'other'}
+                  current={convo.id}
+                  channelsOf={team.channelsOf}
+                  agents={agentsHere}
+                  dmOf={(agent) => team.dmIn(hereScreen.id, agent)?.conversation}
+                  chats={chats()}
+                  activity={activityIn}
+                  activityOn={activityOn}
+                  drafts={new Set(Object.keys(drafts))}
+                  toolsLeft={left.total}
+                  onKind={() => void changeKind(hereScreen.id, kindOf(hereScreen) === 'board' ? 'talk' : 'board')}
+                  onTools={() => (conns?.connections.length ? openTools() : openTab('connections'))}
+                  onMarket={() => openTab('widgets')}
+                  onPast={() => setHistoryOpen(true)}
+                  onChannel={openChannel}
+                  onScreen={openHome}
+                  onScreenBoard={openScreen}
+                  onScreenTalk={openTalk}
+                  onEditScreen={(s) => setEditing({ kind: 'channel', id: team.ensure(s.id, s.name).id })}
+                  onGroup={(g: MenuGroup) => {
+                    const inside = screenOrder(g.items)
+                    if (!inside.length || (hereScreen && inside.includes(hereScreen.id))) return screensApi.setGroup(g.id, { open: g.open === false })
+                    screensApi.setGroup(g.id, { open: true })
+                    goToScreen(latestOf(inside))
+                  }}
+                  onFold={(g: MenuGroup) => screensApi.setGroup(g.id, { open: g.open === false })}
+                  onEditGroup={(g: MenuGroup) => setEditing({ kind: 'workspace', id: g.id })}
+                  onEditSpace={() => setEditing(hereSpace.group ? { kind: 'workspace', id: hereSpace.id } : { kind: 'channel', id: team.ensure(hereScreen.id, hereScreen.name).id })}
+                  onNewChannel={() => setEditing({ kind: 'channel' })}
+                  onEditChannel={(c) => setEditing({ kind: 'channel', id: c.id })}
+                  onAgent={openAgent}
+                  onNewAgent={() => setEditing({ kind: 'agent' })}
+                  onEditAgent={(a) => setEditing({ kind: 'agent', id: a.id })}
+                  onChat={(id) => {
+                    showChat()
+                    void openConversation(id)
+                  }}
+                  onNewChat={newChat}
+                  onStop={convo.stopIn}
+                  onHide={() => setRail(false)}
+                  onSettings={() => openScreenSettings(hereScreen.id)}
+                  onDuplicate={() => void duplicateScreen(hereScreen.id)}
+                  onShare={sharing?.paired ? () => void shareScreen(hereScreen.id).catch((e: Error) => say(e.message)) : undefined}
+                  menu={(c) => conversationMenu(c, 'size-7')}
+                />
+              </div>
+            )}
+          <div className="relative min-h-0 min-w-0 flex-1">
             {/* the screen stays alive behind a full conversation, so widgets keep their state */}
             {(stage || !full) && inApp && (
               // with the panel open, the screen makes room for it rather than sitting under it
@@ -5466,7 +6265,7 @@ export default function App() {
                     {convoElsewhere && currentScreen && (
                       <div className="flex shrink-0 flex-col items-start gap-1.5 border-t border-rule/70 px-4 py-2.5 text-[0.8125rem] leading-snug text-muted-foreground">
                         <p className="min-w-0">
-                          This conversation belongs to <span className="font-medium text-ink">{convoElsewhere.name}</span>, so it works with that screen’s tools.
+                          This conversation belongs to <span className="font-medium text-ink">{convoElsewhere.name}</span>, so it works with that channel’s tools.
                         </p>
                         <button
                           type="button"
@@ -5485,9 +6284,12 @@ export default function App() {
                     draft={draft}
                     setDraft={setDraft}
                     running={convo.running}
-                    harness={harness.name}
+                    harness={answering}
                     mic={speech.look}
                     note={note}
+                    words={speech.words}
+                    onSaid={speech.mic === 'listening' ? () => void speech.toggle() : undefined}
+                    placeholder={spot ? `Message ${spot.name}` : undefined}
                     voiceRef={voiceRef}
                     onSend={sendDraft}
                     onStop={convo.stop}
@@ -5500,141 +6302,86 @@ export default function App() {
               />
             )}
             {full && (
-          <main {...fullDrop.zone} className="absolute inset-0 flex bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
-            {fullDrop.over && <DropHint />}
-            {listable && rail && (
-              <div className="hidden w-[15.5rem] shrink-0 md:block">
-                <Conversations
-                  live={convo.live}
-                  recent={recent}
-                  current={convo.id}
-                  asking={asking}
-                  onOpen={(id) => void openConversation(id)}
-                  onNew={() => (convo.reset(), focusTextBox())}
-                  onClose={(id) => void closeConversation(id)}
-                  onStop={convo.stopIn}
-                  onAll={() => setHistoryOpen(true)}
-                  onHide={() => setRail(false)}
-                  drafts={new Set(Object.keys(drafts))}
-                  menu={conversationMenu}
+              <main {...fullDrop.zone} className="absolute inset-0 flex min-w-0 flex-col bg-paper" style={{ viewTransitionName: 'mine-chat' }}>
+                {fullDrop.over && <DropHint />}
+                <PlaceHeader
+                  place={spot}
+                  title={chatTitle}
+                  workspace={hereSpace?.name ?? 'mine'}
+                  screen={hereScreen?.name ?? 'mine'}
+                  members={members}
+                  onEdit={editPlace}
+                  hasBoard={!!hereScreen && (kindOf(hereScreen) === 'board' || hereScreen.items.length > 0)}
+                  onBoard={() => {
+                    // a conversation with no widgets yet: asking for a board makes it one
+                    if (hereScreen && !hereScreen.items.length) screensApi.setKind(hereScreen.id, 'board')
+                    showBoard(true)
+                  }}
+                  menu={thisConversation && !empty ? conversationMenu(thisConversation, 'size-8') : undefined}
                 />
-              </div>
-            )}
-            <div className="relative flex min-w-0 flex-1 flex-col">
-            {listable && !rail && (
-              <button
-                type="button"
-                onClick={() => setRail(true)}
-                aria-label="Show the conversation list"
-                title="Show the conversation list"
-                className="absolute top-3 left-3 z-10 hidden size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-paper-2 hover:text-ink md:grid"
-              >
-                <PanelLeftOpen className="size-4" />
-              </button>
-            )}
-            {empty ? (
-              <div className="flex flex-1 flex-col items-center justify-end px-6 pb-2 text-center">
-                <h1 className="font-display text-[clamp(2.25rem,1.2rem+3vw,3.5rem)] leading-[0.98] font-semibold tracking-[-0.04em]">
-                  Start with nothing.
-                </h1>
-                <p className="mt-3 font-serif text-[1.125rem] text-muted-foreground">
-                  Say what you want, or type it. mine hands it to {harness.name}.
-                </p>
-                {hasHistory === false && (
-                  <div className="mt-6 flex flex-col items-center gap-2.5" aria-labelledby="try-title">
-                    <p id="try-title" className="font-mono text-[10.5px] text-neutral uppercase">
-                      Try one
-                    </p>
-                    <div className="flex max-w-[40rem] flex-wrap justify-center gap-2">
-                      {FIRST_TRIES.map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => void route(t, 'text')}
-                          className="h-9 rounded-full border-[1.5px] border-rule bg-surface px-4 text-[0.9375rem] transition-[border-color,box-shadow] duration-150 ease-out hover:border-neutral focus-visible:border-ink focus-visible:shadow-[0_0_0_3px_var(--bloom-wash)] focus-visible:outline-none"
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
+                {empty ? (
+                  <PlaceIntro
+                    place={spot}
+                    workspace={hereSpace?.name ?? 'mine'}
+                    answers={answers}
+                    tries={hasHistory === false ? FIRST_TRIES : []}
+                    onTry={(t) => void route(t, 'text')}
+                    onNewAgent={() => setEditing({ kind: 'agent', into: spot?.channel?.id })}
+                    onEdit={editPlace}
+                  />
+                ) : (
+                  <Conversation
+                    key={convo.id}
+                    turns={convo.turns}
+                    harness={harness.name}
+                    onStopTool={(id) => void convo.stopTool(id)}
+                    onUndo={(id) => void convo.undoLocal(id)}
+                    onHand={(id) => void convo.handToAgent(id)}
+                    onSetView={convo.setView}
+                    onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
+                    onSignIn={signInFrom}
+                    onEdit={editMessage}
+                    onRetry={convo.retry}
+                    onBranch={branchFrom}
+                    onQuote={quote}
+                    onOpenFile={openAttachment}
+                    find={find}
+                    onFindClose={() => setFinding(null)}
+                  />
+                )}
+                {(shownAsks.length > 0 || signInCard) && (
+                  <div className="scroll-soft flex max-h-[55%] w-full max-w-[62rem] shrink-0 flex-col gap-2 overflow-y-auto px-5 pb-2">
+                    {signInCard?.(false)}
+                    {shownAsks.map((a) => (
+                      <PermissionPrompt key={a.id} ask={a} />
+                    ))}
                   </div>
                 )}
-              </div>
-            ) : (
-              <Conversation
-                turns={convo.turns}
-                harness={harness.name}
-                onStopTool={(id) => void convo.stopTool(id)}
-                onUndo={(id) => void convo.undoLocal(id)}
-                onHand={(id) => void convo.handToAgent(id)}
-                onSetView={convo.setView}
-                onAlone={(on) => void keepGoingAlone(on).then(say, (e: Error) => say(e.message))}
-                onSignIn={signInFrom}
-                onEdit={editMessage}
-                onRetry={convo.retry}
-                onBranch={branchFrom}
-                onQuote={quote}
-                onOpenFile={openAttachment}
-                find={find}
-                onFindClose={() => setFinding(null)}
-              />
+                <DockComposer
+                  ref={inputRef}
+                  wide
+                  placeholder={`Message ${spot?.name ?? (answers === 'mine' ? 'mine' : answers)}`}
+                  slash={slashMenu}
+                  meter={meter}
+                  draft={draft}
+                  setDraft={setDraft}
+                  running={convo.running}
+                  harness={answering}
+                  mic={speech.look}
+                  note={note}
+                  words={speech.words}
+                  onSaid={speech.mic === 'listening' ? () => void speech.toggle() : undefined}
+                  voiceRef={voiceRef}
+                  onSend={sendDraft}
+                  onStop={convo.stop}
+                  onMic={() => void speech.toggle()}
+                  handsFree={{ on: !!settings?.handsFree, set: (on) => void setAndKeep({ handsFree: on }) }}
+                  pictures={pictureTray('px-0.5 pb-2')}
+                  queue={queueStrip('mb-2')}
+                />
+              </main>
             )}
-            {thisConversation && !empty && (
-              <div className="absolute top-3 right-3 z-20">{conversationMenu(thisConversation, 'size-8')}</div>
-            )}
-
-            <div className={empty ? 'flex flex-1 flex-col pt-6' :'shrink-0 border-t border-rule/70 bg-paper pt-3 pb-4'}>
-              {(shownAsks.length > 0 || signInCard) && (
-                <div className="scroll-soft mx-auto mb-3 flex max-h-[55vh] w-full max-w-[42rem] flex-col gap-2 overflow-y-auto px-6">
-                  {signInCard?.(false)}
-                  {shownAsks.map((a) => (
-                    <PermissionPrompt key={a.id} ask={a} />
-                  ))}
-                </div>
-              )}
-              {queueStrip('mx-auto mb-2 w-[min(36rem,calc(100%-2rem))]')}
-              <div className="ways" data-mode={mode}>
-                <div className="ways-track">
-                  <div className="way" inert={mode !== 'voice'}>
-                    <VoiceWay
-                      voiceRef={voiceRef}
-                      status={speech.status}
-                      mic={speech.look}
-                      note={speech.note ?? flash}
-                      running={convo.running}
-                      harness={harness.name}
-                      compact={!empty}
-                      ears={speech.ears}
-                      words={speech.words}
-                      handsFree={!!settings?.handsFree}
-                      onHandsFree={(on) => void setAndKeep({ handsFree: on })}
-                      onToggle={() => void speech.toggle()}
-                      onStop={convo.stop}
-                      onSwitch={() => switchTo('type')}
-                      onAttach={() => void pickFiles()}
-                    />
-                  </div>
-                  <div className="way" inert={mode !== 'type'}>
-                    <TypeWay
-                      ref={inputRef}
-                      draft={draft}
-                      setDraft={setDraft}
-                      running={convo.running}
-                      harness={harness.name}
-                      onSend={sendDraft}
-                      onStop={convo.stop}
-                      onSwitch={() => switchTo('voice')}
-                      slash={slashMenu}
-                      meter={meter}
-                      pictures={pictureTray('px-3 pt-3')}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-            </div>
-          </main>
-            )}
+          </div>
           </div>
         )}
       </div>

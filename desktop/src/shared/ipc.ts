@@ -17,6 +17,7 @@ import type { ComputersState, ComputerStatus } from './computers'
 import type { KitItem, KitMode, KitsState } from './kits'
 import type { JobAction, JobSettings, JobView } from './jobs'
 import type { SpeechWord } from './speech-tidy'
+import type { Team } from './team'
 import type { TerminalExit, TerminalsInfo, TerminalStarted } from './terminal'
 
 /** What a call that can fail answers. */
@@ -140,6 +141,8 @@ export type RunRequest = {
   conversationId?: string
   /** The screen the conversation belongs to: the run works with its connections, whichever screen is in view. */
   screen?: string | null
+  /** The name of the person's agent that's speaking, for when it asks them something. */
+  as?: string
   /** On another computer: allow what needs a yes without asking ("keep going on your own"). Only ever the person's choice. */
   alone?: boolean
 }
@@ -209,8 +212,8 @@ export type ConversationRecord = {
   workdir: string
   createdAt: number
   updatedAt: number
-  /** Each harness's own session handle, so reopening continues the same thread. */
-  sessions: Partial<Record<HarnessId, string>>
+  /** Session handles, so reopening continues the same threads: by harness, or "<agent id>@<harness>" for one of the person's agents. */
+  sessions: Record<string, string>
   turns: unknown[]
   /** The person's own name for it. Without one, title is its first message. */
   named?: string
@@ -222,6 +225,8 @@ export type ConversationRecord = {
 export type ConversationSummary = Pick<ConversationRecord, 'id' | 'title' | 'harness' | 'workdir' | 'createdAt' | 'updatedAt'> & {
   messages: number
   pinned?: boolean
+  /** The workspace it belongs to. */
+  screen?: string
 }
 
 export type Unsubscribe = () => void
@@ -433,6 +438,14 @@ export interface MineApi {
     saveMenu(menu: MenuNode[]): Promise<MenuNode[]>
     /** The widget placement the person selected on a screen (null: none), so agents know what "this" is. */
     select(screen: string, item: string | null): Promise<void>
+  }
+  /** The person's agents, and each workspace's channels and direct messages. */
+  team: {
+    get(): Promise<Team>
+    /** Save all of it; returns what was kept. */
+    save(team: Team): Promise<Team>
+    /** It changed from outside the window (a backup came in). */
+    onChange(cb: (team: Team) => void): Unsubscribe
   }
   /** Other computers mine works on, over SSH. Trusting a host key is only ever a click. */
   computers: {

@@ -23,8 +23,10 @@ export type CommandParam = {
 /** Things in mine a command can act on, as the decisions model reads them. */
 export const THINGS = {
   conversation: 'the conversation',
-  screen: 'the screen',
-  group: 'the group in the screens menu',
+  screen: 'the channel',
+  channel: 'the channel',
+  teammate: 'the person’s agent called',
+  group: 'the workspace or group',
   widget: 'the widget',
   placed: 'the widget on this screen',
   connection: 'the connection to the person’s tool',
@@ -32,7 +34,7 @@ export const THINGS = {
   collection: 'the collection',
   theme: 'the theme',
   computer: 'the computer',
-  agent: 'the agent',
+  agent: 'the agent CLI',
   job: 'the job mine keeps going on its own',
 } as const
 
@@ -45,8 +47,8 @@ export type Place = 'conversation' | 'history' | 'screen' | 'screen-settings' | 
 export const PLACES: Record<Place, string> = {
   conversation: 'the conversation with the agent',
   history: 'the list of past conversations',
-  screen: 'a screen of widgets',
-  'screen-settings': 'a screen’s settings',
+  screen: 'a channel’s board of widgets',
+  'screen-settings': 'a channel’s settings',
   settings: 'Settings',
   market: 'the marketplace',
   setup: 'the tools page (connections)',

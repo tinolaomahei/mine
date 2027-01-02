@@ -35,7 +35,7 @@ export function FileLabel({ file }: { file: Attachment }) {
 export function SentFiles({ files, onOpen }: { files: Attachment[]; onOpen?: (f: Attachment) => void }) {
   if (!files.length) return null
   return (
-    <ul className="mt-2 flex flex-wrap justify-end gap-2" aria-label="Files on this message">
+    <ul className="mt-2 flex flex-wrap gap-2" aria-label="Files on this message">
       {files.map((f) => (
         <li key={f.path} className="max-w-full min-w-0">
           <button

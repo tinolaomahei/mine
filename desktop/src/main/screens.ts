@@ -11,7 +11,8 @@ import { GRID, isMenuIcon, type MenuNode, type Screen, type ScreenItem } from '@
 
 const file = () => join(app.getPath('userData'), 'screens.json')
 const ID = /^[A-Za-z0-9_-]{1,64}$/
-const MAX_SCREENS = 50
+// every channel is a screen, so there can be a lot of them
+const MAX_SCREENS = 500
 const MAX_ITEMS = 80
 
 const int = (v: unknown, min: number, max: number, d: number) => Math.max(min, Math.min(max, Math.round(Number(v)) || d))
@@ -53,6 +54,7 @@ export function cleanScreens(raw: unknown): Screen[] {
       ...(typeof s.folder === 'string' && s.folder.trim() && s.folder.length <= 1024 ? { folder: s.folder } : {}),
       ...(typeof s.theme === 'string' && THEME_ID.test(s.theme.replace(/\.native$/, '')) ? { theme: s.theme } : {}),
       ...(isMenuIcon(s.icon) ? { icon: s.icon } : {}),
+      ...(s.kind === 'board' || s.kind === 'talk' ? { kind: s.kind } : {}),
       createdAt: Number(s.createdAt) || Date.now(),
       updatedAt: Number(s.updatedAt) || Date.now(),
     })

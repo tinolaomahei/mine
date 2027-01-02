@@ -21,7 +21,7 @@ This document is the protocol, so you can run any vault you like. mine ships one
 1. The person enters the vault's address in mine (or follows a `mine://pair` link from the vault). mine reads `GET /.well-known/mine-vault`:
 
    ```json
-   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly", "upload"] }
+   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly", "upload", "sign-s3", "files"] }
    ```
 
 2. mine makes a random one-time `code` (32 bytes, base64url) and opens `{pair}?code=<code>&name=<computer name>` in the browser. The vault shows the first 6 characters of the code, which mine shows too. The owner signs in, checks they match, and approves. A code is good for 10 minutes.
@@ -95,6 +95,66 @@ A vault with the `upload` feature also takes files, for services that only take 
 - The body: the multipart/form-data to send, built by mine from the files on disk.
 
 The vault checks the call exactly as it checks `/call` (the connection, read only, the pinned hosts, its auth over the caller's headers) and streams the body through at its stated length, without holding it. The body is passed on untouched: nothing in it is filled. Since a stream can only be sent once, there's no retry after a 401; the vault refreshes a sign-in that's about to run out before it sends. An upload times out after 5 minutes. It's logged like any call, without the files.
+
+### Signed links
+
+S3 storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO) doesn't take a token in a header: each request is signed with a secret key. A vault with the `sign-s3` feature signs links, and mine sends or fetches the file itself. The file never passes through the vault, so its size limits don't apply.
+
+The connection's definition says how, with `auth: "fields"` and a `sign` block:
+
+```json
+{
+  "name": "Files",
+  "base": "https://<account>.r2.cloudflarestorage.com/my-files",
+  "hosts": ["<account>.r2.cloudflarestorage.com"],
+  "auth": "fields",
+  "fields": [
+    { "key": "access", "label": "Access key ID" },
+    { "key": "secret", "label": "Secret access key", "secret": true }
+  ],
+  "headers": {},
+  "sign": { "kind": "s3", "region": "auto", "access": "access", "secret": "secret" }
+}
+```
+
+- `base` is the bucket's full address, with no placeholders, and its host must be in `hosts`.
+- `access` and `secret` name the fields with the keys. The access key ID is a plain field, since every signed link shows it, but the vault keeps it and ignores a caller's value.
+- A change to `sign` waits for the owner, like one to `base`.
+
+`POST /sign`
+
+```json
+{ "connection": "files", "method": "PUT", "key": "2027/01/cat.png", "headers": { "content-type": "image/png", "content-length": "48213" }, "expires": 300 }
+```
+
+answers `{ "url": "…", "headers": { … }, "expires": 1798848000000 }`: a link (AWS Signature Version 4, in the query), the headers to send with it exactly, and when it stops working.
+
+- `method` is `GET`, `HEAD`, `PUT` or `DELETE`. `key` is one object's key, not encoded, with no empty, `.` or `..` segments.
+- With no `key`, a `GET` lists files, and `query` needs `list-type=2`.
+- `query` and `headers` only take what reading, writing and listing files needs. S3 chooses what a request does from them (`?policy`, `x-amz-copy-source`), so a vault refuses the rest.
+- `expires` is in seconds: 900 at most, 300 if it's left out. Anyone with a link can use it until then, and it can't be taken back.
+- Read only covers it: `GET` and `HEAD` only. Each link is logged when it's signed, not when it's used.
+
+### Files
+
+A vault with the `files` feature keeps files itself, so storage needs no keys at all. Only a paired computer can reach them, with its token.
+
+| Request | What it does |
+| --- | --- |
+| `GET /files?prefix=&cursor=` | `{ "files": [{ "key", "size", "type", "changed" }], "cursor"? }`. With a `cursor`, there's more |
+| `GET /files/object?key=` | The file. `HEAD` and `Range` work too |
+| `PUT /files/object?key=` | Adds one: the body is the file, with its `content-type` and `content-length` |
+| `DELETE /files/object?key=` | Deletes it |
+| `POST /files/upload?key=` | Starts a file in parts, with its `content-type`: `{ "upload": "…" }` |
+| `PUT /files/upload?key=&upload=&part=1` | Adds a part: `{ "part": 1, "etag": "…" }`. Every part but the last is the same size, 5 MB at least |
+| `POST /files/upload/finish?key=&upload=` | Puts them together: `{ "parts": [{ "part", "etag" }] }` |
+| `DELETE /files/upload?key=&upload=` | Gives up on it |
+
+- Keys follow the same rules as signed links.
+- A file is never replaced: adding one with a key that's taken is a 409.
+- A vault may limit the size of a request (the reference vault's is 100 MB) and answers 413 over it. Bigger files go in parts.
+- Files are served as downloads, sandboxed, since they share an address with the owner's sign-in.
+- Adding, reading, deleting and listing are logged, without the file's key.
 
 ## Rules a vault may add
 

@@ -122,12 +122,13 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
     const r = recorder.current
     if (!r) return
     recorder.current = null
-    setWords('')
+    // the words stay in the message box until the message itself takes over
     const samples = await r.stop()
     const stream = streamed.current
     streamed.current = false
     if (seconds(samples) < 0.35) {
       if (stream) void window.mine.speech.end().catch(() => {})
+      setWords('')
       setMic('idle')
       setNote('That was too short. Tap, talk, then tap again.')
       return
@@ -136,10 +137,12 @@ export function useSpeech(voiceRef: RefObject<HTMLElement | null>, onText: (text
     try {
       // a streaming model has had it all already, and only has the last words to let out
       const text = stream ? await window.mine.speech.end() : await window.mine.speech.transcribe(samples)
+      setWords('')
       setMic('idle')
       if (!text) setNote('I didn’t catch any words. Try again a little closer to the mic.')
       else onTextRef.current(text)
     } catch (err) {
+      setWords('')
       setMic('idle')
       setNote(plain(err))
     }

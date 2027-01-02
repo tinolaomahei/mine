@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, CopyPlus, FolderPlus, PencilLine, Plus, Settings, SlidersHorizontal, Store, X } from 'lucide-react'
-import { canDrop, findNode, pathTo, type Drop } from '@shared/menu'
+import { ChevronRight, CopyPlus, FolderPlus, LayoutGrid, PencilLine, Plus, Settings, SlidersHorizontal, Store, X } from 'lucide-react'
+import { canDrop, findNode, type Drop } from '@shared/menu'
 import type { MenuGroup, MenuNode, Screen } from '@shared/widgets'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ICON_NAMES, iconFor, MENU_ICONS } from '@/lib/menuIcons'
 import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
-// The way to every screen, from the title bar: open one, make one, duplicate
-// one, change its settings, or go to the widget marketplace. Deleting is in a
-// screen's settings, so it's never one stray click away. Screens sit in the
+// Every workspace and its channels, from the foot of the workspace rail: open
+// one, make one, duplicate one, change its settings, or go to the widget
+// marketplace. A group at the top level is a workspace, and a Screen is a channel. Deleting is in a screen's settings, so it's never one stray click away. Screens sit in the
 // person's own order, in groups they name. Drag a row to move it: between two
 // rows to reorder, onto a group to put it in, onto a screen to make a group of
 // the two. Groups go inside groups the same way. Alt+Up and Alt+Down move the
@@ -76,11 +76,6 @@ export function ScreenSwitcher({
   const byId = new Map(screens.map((s) => [s.id, s]))
 
   const current = stage?.kind === 'screen' || stage?.kind === 'screen-settings' ? byId.get(stage.id) : undefined
-  // a full conversation still belongs to a screen, so the button names it
-  const label = !showing ? (current?.name ?? 'Screens') : stage?.kind === 'market' ? 'Marketplace' : stage?.kind === 'setup' ? 'Your tools' : stage?.kind === 'settings' ? 'Settings' : (current?.name ?? 'Screens')
-  // the groups the screen showing sits in, so the button reads "Work / Clients / Acme"
-  const trail = current && label === current.name ? pathTo(menu, current.id) : []
-  const TriggerIcon = stage?.kind === 'market' && showing ? Store : iconFor(current?.icon, 'screen')
   const go = (fn: () => void) => {
     setOpen(false)
     fn()
@@ -204,7 +199,7 @@ export function ScreenSwitcher({
                 <div className="flex min-w-0 flex-1 items-center py-1 pr-1 pl-1.5">
                   <NameBox
                     value={s.name}
-                    label="Screen name"
+                    label="Channel name"
                     onDone={(name) => {
                       if (name) onRename(s.id, name)
                       setNaming(null)
@@ -307,7 +302,7 @@ export function ScreenSwitcher({
                 <button type="button" onClick={() => setNaming(g.id)} aria-label={`Rename ${g.name}`} className={iconBtn}>
                   <PencilLine className="size-3.5" />
                 </button>
-                <button type="button" onClick={() => onRemoveGroup(g.id)} aria-label={`Ungroup ${g.name}`} title="Ungroup (its screens stay)" className={iconBtn}>
+                <button type="button" onClick={() => onRemoveGroup(g.id)} aria-label={`Ungroup ${g.name}`} title="Ungroup (its channels stay)" className={iconBtn}>
                   <X className="size-3.5" strokeWidth={2.25} />
                 </button>
               </span>
@@ -325,7 +320,7 @@ export function ScreenSwitcher({
                 rows(g.items, depth + 1)
               ) : (
                 <li className="py-1 text-[0.8125rem] text-neutral" style={{ paddingLeft: 44 + (depth + 1) * INDENT }}>
-                  Empty. Drag screens here.
+                  Empty. Drag channels here.
                 </li>
               )}
               <span aria-hidden="true" className="pointer-events-none absolute top-0 bottom-1 w-px bg-rule" style={{ left: 18 + depth * INDENT }} />
@@ -340,22 +335,11 @@ export function ScreenSwitcher({
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={`Screens. ${showing ? `Showing ${[...trail, label].join(', ')}.` : `The conversation is full screen${current ? `, on ${[...trail, label].join(', ')}` : ''}.`}`}
-          className={cn(
-            'flex h-8 max-w-[min(26rem,40vw)] min-w-0 items-center gap-1.5 rounded-full border pr-2 pl-2.5 text-[0.875rem] font-medium transition-colors',
-            showing ? 'border-bloom-deep/40 bg-bloom-wash text-ink' : 'border-rule bg-surface text-muted-foreground hover:text-ink',
-          )}
+          aria-label="All workspaces"
+          title="All workspaces: move channels between them"
+          className="grid size-10 place-items-center rounded-xl text-muted-foreground transition-colors hover:bg-paper-3 hover:text-ink data-[state=open]:bg-paper-3 data-[state=open]:text-ink"
         >
-          <TriggerIcon className="size-3.5 shrink-0" />
-          {trail.length > 0 && (
-            // the groups give way first, so the screen's own name stays readable
-            <span className="flex min-w-0 shrink items-center gap-1 font-normal text-muted-foreground" aria-hidden="true">
-              <span className="truncate">{trail.join(' / ')}</span>
-              <span className="shrink-0 text-neutral">/</span>
-            </span>
-          )}
-          <span className="max-w-[12rem] shrink-0 truncate">{label}</span>
-          <ChevronDown className="size-3.5 shrink-0 text-neutral" />
+          <LayoutGrid className="size-[1.125rem]" />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -367,12 +351,13 @@ export function ScreenSwitcher({
             here.focus({ preventScroll: false })
           }
         }}
-        align="start"
-        sideOffset={6}
+        side="right"
+        align="end"
+        sideOffset={10}
         className="w-[min(19rem,calc(100vw-2rem))] rounded-xl border-rule bg-surface p-1.5 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.25)]"
       >
-        <p className="px-2.5 pt-1.5 pb-1 font-mono text-[10px] text-neutral uppercase">Screens</p>
-        {screens.length === 0 && <p className="px-2.5 py-2 text-[0.875rem] text-muted-foreground">None yet. A screen is a blank page for widgets.</p>}
+        <p className="px-2.5 pt-1.5 pb-1 font-mono text-[10px] text-neutral uppercase">Workspaces</p>
+        {screens.length === 0 && <p className="px-2.5 py-2 text-[0.875rem] text-muted-foreground">None yet.</p>}
         <div className="scroll-soft max-h-[min(30rem,calc(100vh-14rem))] overflow-x-hidden overflow-y-auto">
           <ul>{rows(menu, 0)}</ul>
           {drag && (
@@ -395,12 +380,12 @@ export function ScreenSwitcher({
           )}
         </div>
         {!drag && screens.length > 1 && (
-          <p className="px-2.5 pt-1 pb-0.5 text-[0.75rem] text-neutral">Drag to reorder. Drop on a screen to group.</p>
+          <p className="px-2.5 pt-1 pb-0.5 text-[0.75rem] text-neutral">The groups at the top are your workspaces. Drag a channel to move it.</p>
         )}
         <div className="grid grid-cols-2 gap-1">
           <button type="button" onClick={() => go(onCreate)} className={cn(row, 'text-muted-foreground hover:text-ink')}>
             <Plus className="size-3.5" />
-            New screen
+            New workspace
           </button>
           <button type="button" onClick={() => setNaming(onNewGroup())} className={cn(row, 'text-muted-foreground hover:text-ink')}>
             <FolderPlus className="size-3.5" />
@@ -418,14 +403,14 @@ export function ScreenSwitcher({
           <kbd className="font-mono text-[10px] text-neutral">{keysFor('settings')}</kbd>
         </button>
         <p className="px-2.5 pt-1.5 pb-1 font-mono text-[10px] text-neutral">
-          <kbd className="font-mono">{keysFor('toggle-conversation')}</kbd> shows or hides the conversation
+          <kbd className="font-mono">{keysFor('toggle-conversation')}</kbd> goes between the board and the conversation
         </p>
       </PopoverContent>
     </Popover>
   )
 }
 
-function IconPicker({ value, kind, onPick }: { value?: string; kind: 'screen' | 'group'; onPick: (icon: string | null) => void }) {
+export function IconPicker({ value, kind, onPick }: { value?: string; kind: 'screen' | 'group'; onPick: (icon: string | null) => void }) {
   return (
     <div role="listbox" aria-label="Choose an icon" className="mx-1 my-1 grid grid-cols-8 gap-0.5 rounded-lg bg-paper-2 p-1">
       {MENU_ICONS.filter((k) => k !== (kind === 'group' ? 'folder' : 'screen')).map((k) => {

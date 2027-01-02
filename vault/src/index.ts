@@ -2,9 +2,11 @@ import { call, upload } from './call'
 import { CONNECTION_ID, approve, forget, getRow, held, pinnedKeys, putConnection, reject, setHeld, setKeys, statusOf, type Def } from './connections'
 import { newKey, vaultKey } from './crypto'
 import { ensureSchema } from './db'
+import { files } from './files'
 import { finishSignIn, NeedsClient, OAUTH_COOKIE, saveOwnerClient, startSignIn } from './oauth'
 import { auth, checkCsrf, endSession, hasOwner, session, type Session } from './owner'
 import { CSS, JS, page } from './pages'
+import { sign } from './sign'
 import { claim, CODE, cleanName, decide, device, seen } from './pair'
 import { clientPage, connectPage, dashboard, keyPage, logPage, message, pairPage, setupPage, signInPage } from './ui'
 import { cookie, cookies, type Env, json, now, Refused, safeNext, vaultError } from './util'
@@ -35,14 +37,14 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const m = req.method
 
   // --- open to anyone --------------------------------------------------------------
-  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly', 'upload'] })
+  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly', 'upload', 'sign-s3', ...(env.FILES ? ['files'] : [])] })
   if (path === '/assets/vault.css') return new Response(CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=300' } })
   if (path === '/assets/vault.js') return new Response(JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' } })
   if (path === '/pair/claim' && m === 'POST') return claim(env, await body(req))
 
   // --- a paired computer -----------------------------------------------------------
   const cm = path.match(/^\/connections\/([^/]+)$/)
-  if (path === '/call' || path === '/call/upload' || cm) {
+  if (path === '/call' || path === '/call/upload' || path === '/sign' || path === '/files' || path.startsWith('/files/') || cm) {
     const dev = await device(env, req)
     if (!dev) return vaultError(401, 'This computer isn’t paired with the vault, or was removed.')
     // files, streamed through: the call is in the vault-call header (call.ts)
@@ -53,6 +55,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (path === '/call') {
       if (m !== 'POST') return vaultError(405, 'Use POST.')
       return call(env, ctx, dev.id, await body(req))
+    }
+    if (path === '/files' || path.startsWith('/files/')) return files(env, ctx, dev.id, req, url, () => body(req))
+    if (path === '/sign') {
+      if (m !== 'POST') return vaultError(405, 'Use POST.')
+      return sign(env, ctx, dev.id, await body(req))
     }
     const id = decodeURIComponent(cm![1])
     if (!CONNECTION_ID.test(id)) return vaultError(400, 'A connection id is lowercase letters, digits and dashes.')

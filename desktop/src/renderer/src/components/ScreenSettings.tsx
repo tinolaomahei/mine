@@ -59,7 +59,7 @@ function SharingRow({ screen, onShare, onPair }: { screen: Screen; onShare: () =
 
   if (!share?.paired)
     return shell(
-      <p className={muted}>Show this screen to someone at a link, without them installing anything. Pair a share of your own first.</p>,
+      <p className={muted}>Show this channel to someone at a link, without them installing anything. Pair a share of your own first.</p>,
       <button type="button" onClick={onPair} className={quiet}>
         Set up sharing
       </button>,
@@ -68,7 +68,7 @@ function SharingRow({ screen, onShare, onPair }: { screen: Screen; onShare: () =
   const s = share.screens.find((x) => x.screen === screen.id && x.on)
   if (!s)
     return shell(
-      <p className={muted}>Not shared. Sharing puts a copy of this screen and the data it shows on {share.paired.host}, at a link only you hand out.</p>,
+      <p className={muted}>Not shared. Sharing puts a copy of this channel and the data it shows on {share.paired.host}, at a link only you hand out.</p>,
       <button type="button" onClick={onShare} className={solid}>
         <Share2 className="size-3.5" />
         Share
@@ -81,12 +81,12 @@ function SharingRow({ screen, onShare, onPair }: { screen: Screen; onShare: () =
     <div className="rounded-xl border border-rule bg-surface px-4 py-3">
       <p className="text-[0.9375rem] font-semibold">Sharing</p>
       <p className={muted}>
-        A copy of this screen is at its link. Version {s.version}, updated {ago(s.pushedAt)}.
+        A copy of this channel is at its link. Version {s.version}, updated {ago(s.pushedAt)}.
       </p>
       <div className="mt-3 flex min-w-0 items-center gap-2 rounded-lg border border-rule bg-paper py-1 pr-1 pl-3">
         <Link2 className="size-3.5 shrink-0 text-neutral" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] select-text">{s.url.replace(/^https:\/\//, '')}</span>
-        <a href={s.url} target="_blank" rel="noreferrer" aria-label="Open the shared screen" className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink">
+        <a href={s.url} target="_blank" rel="noreferrer" aria-label="Open the shared channel" className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink">
           <ExternalLink className="size-3.5" />
         </a>
         <button type="button" disabled={busy} onClick={() => void act(() => window.mine.share.copy(screen.id))} aria-label="Copy the link" className="grid size-7 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-2 hover:text-ink">
@@ -109,7 +109,7 @@ function SharingRow({ screen, onShare, onPair }: { screen: Screen; onShare: () =
       <div className="mt-4 border-t border-rule pt-3">
         <p className="text-[0.875rem] font-semibold">Keep it up to date</p>
         <p className={muted}>
-          While mine is open, it checks this screen and pushes a new version when its data changes. Each update goes through the same check for tokens; anything it finds stops that update.
+          While mine is open, it checks this channel and pushes a new version when its data changes. Each update goes through the same check for tokens; anything it finds stops that update.
         </p>
         <div role="radiogroup" aria-label="How often the shared copy updates" className="mt-2.5 flex flex-wrap gap-1.5">
           {([null, ...(Object.keys(SHARE_EVERY) as ShareEvery[])] as const).map((k) => {
@@ -186,7 +186,7 @@ function FolderRow({ screen, workdir, onChoose, onFolder }: { screen: Screen; wo
         screen.folder ? (
           <span className="font-mono text-[11px]">{screen.folder}</span>
         ) : (
-          'None set. Opening this screen keeps whatever folder mine is working in.'
+          'None set. Opening this channel keeps whatever folder mine is working in.'
         )
       }
     >
@@ -247,9 +247,9 @@ function ThemeRow({ screen, themes, onTheme }: { screen: Screen; themes: ThemeIn
     <div className="rounded-xl border border-rule bg-surface px-4 py-3">
       <p className="text-[0.9375rem] font-semibold">Theme</p>
       <p className="mt-0.5 text-[0.8125rem] leading-snug text-muted-foreground">
-        {missing ? 'The theme this screen used isn’t in your themes any more.' : 'mine switches to this whenever you open the screen.'}
+        {missing ? 'The theme this channel used isn’t in your themes any more.' : 'mine switches to this whenever you open the screen.'}
       </p>
-      <div role="radiogroup" aria-label="Theme for this screen" className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-2">
+      <div role="radiogroup" aria-label="Theme for this channel" className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-2">
         <ThemeChoice on={!screen.theme || missing} onPick={() => onTheme(null)}>
           <span className="min-w-0 flex-1 truncate text-[0.9375rem]">Keep the current theme</span>
         </ThemeChoice>
@@ -273,7 +273,7 @@ function ReusePicker({ elsewhere, names, onAdd }: { elsewhere: Connection[]; nam
       <PopoverTrigger asChild>
         <button type="button" className={quiet}>
           <Plus className="size-3.5" />
-          Use one from another screen
+          Use one from another channel
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="w-[min(22rem,calc(100vw-2rem))] rounded-xl border-rule bg-surface p-1.5 shadow-[0_12px_32px_-12px_rgb(0_0_0/0.25)]">
@@ -289,7 +289,7 @@ function ReusePicker({ elsewhere, names, onAdd }: { elsewhere: Connection[]; nam
           >
             <span className="w-full truncate text-[0.9375rem]">{label(c)}</span>
             <span className="w-full truncate font-mono text-[10px] text-neutral uppercase">
-              {c.screens.length ? `On ${c.screens.map((s) => names[s] ?? 'a screen').join(', ')}` : 'Not on any screen'}
+              {c.screens.length ? `On ${c.screens.map((s) => names[s] ?? 'a channel').join(', ')}` : 'Not on any channel'}
               {c.status === 'connected' ? '' : ' · not connected yet'}
             </span>
           </button>
@@ -313,7 +313,7 @@ function ConnectionsRow(p: {
         <div className="min-w-0 flex-1 basis-[14rem]">
           <p className="text-[0.9375rem] font-semibold">Connections</p>
           <p className="mt-0.5 text-[0.8125rem] leading-snug text-muted-foreground">
-            The tools this screen pulls from, each signed in as its own account. Other screens don’t see them, and you don’t see theirs here.
+            The tools this channel pulls from, each signed in as its own account. Other channels don’t see them, and you don’t see theirs here.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -333,7 +333,7 @@ function ConnectionsRow(p: {
               <button
                 type="button"
                 onClick={() => p.onRemove(c)}
-                aria-label={c.screens.length > 1 ? `Take ${c.name} off this screen` : `Disconnect ${c.name}`}
+                aria-label={c.screens.length > 1 ? `Take ${c.name} off this channel` : `Disconnect ${c.name}`}
                 className="ml-0.5 grid size-6 shrink-0 place-items-center rounded-full text-neutral hover:bg-paper-3 hover:text-ink"
               >
                 <X className="size-3" strokeWidth={2.5} />
@@ -379,7 +379,7 @@ export function ScreenSettings(p: {
         </button>
         <h2 className="mt-3 truncate font-display text-[clamp(2rem,1.5rem+1.8vw,2.75rem)] leading-[1.02] font-semibold tracking-[-0.04em]">{p.screen.name}</h2>
         <p className="mt-2 max-w-[34rem] font-serif text-[1.0625rem] leading-snug text-muted-foreground">
-          Set a folder and a theme here and mine switches to them whenever you open this screen. Its connections are its own.
+          Set a folder and a theme here and mine switches to them whenever you open this channel. Its connections are its own.
         </p>
         <div className="mt-6 flex flex-col gap-3">
           <NameRow screen={p.screen} onRename={p.onRename} />
@@ -394,7 +394,7 @@ export function ScreenSettings(p: {
             onConnect={p.onConnect}
           />
           <SharingRow screen={p.screen} onShare={p.onShare} onPair={p.onPairShare} />
-          <Row label="Delete this screen" detail="Its widgets come off it. Your data stays.">
+          <Row label="Delete this channel" detail="Its widgets come off it. Your data stays.">
             <button type="button" onClick={p.onDelete} className={cn(quiet, 'text-signal hover:border-signal/50')}>
               <Trash2 className="size-3.5" />
               Delete

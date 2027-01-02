@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { arrangeMenu, canDrop, editGroup, findNode, moveNode, shiftNode, ungroup, type Drop } from '@shared/menu'
-import type { MenuGroup, MenuNode, Screen, ScreenItem, WidgetInfo } from '@shared/widgets'
+import type { MenuGroup, MenuNode, Screen, ScreenKind, ScreenItem, WidgetInfo } from '@shared/widgets'
 import { firstFree } from './grid'
 
 // The person's screens, kept in main (screens.json) and edited here, with the
@@ -126,7 +126,7 @@ export function useScreens() {
       let title = name?.trim().slice(0, 60) ?? ''
       if (!title) {
         title = taken('Home') ? '' : 'Home'
-        for (let k = latest.current.length + 1; !title; k++) if (!taken(`Screen ${k}`)) title = `Screen ${k}`
+        for (let k = latest.current.length + 1; !title; k++) if (!taken(`Workspace ${k}`)) title = `Workspace ${k}`
       }
       const s: Screen = {
         id: uid(),
@@ -207,6 +207,9 @@ export function useScreens() {
       ),
     [change],
   )
+
+  /** Make a screen's channel a board or a conversation. undefined: back to going by what's on it. */
+  const setKind = useCallback((id: string, kind: ScreenKind | undefined) => change((all) => all.map((s) => (s.id === id ? touch(s, { kind }) : s))), [change])
 
   /** Delete a screen; returns a way to put it back. */
   const remove = useCallback(
@@ -301,6 +304,7 @@ export function useScreens() {
     removeGroup,
     setMenu,
     setIcon,
+    setKind,
     create,
     duplicate,
     rename,

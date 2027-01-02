@@ -2,6 +2,7 @@
   "name": "mine-vault",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@11.29.1",
   "description": "A place for mine's secrets that isn't your computer. See ../spec/mine-vault.md.",
   "license": "MIT",
   "type": "module",

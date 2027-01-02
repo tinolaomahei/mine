@@ -27,6 +27,7 @@ const summarise = (r: ConversationRecord): ConversationSummary => ({
   updatedAt: r.updatedAt,
   messages: r.turns.filter((t) => (t as { kind?: string }).kind === 'user').length,
   ...(r.pinned ? { pinned: true } : {}),
+  ...(r.screen ? { screen: r.screen } : {}),
 })
 
 function read(file: string): ConversationRecord | null {

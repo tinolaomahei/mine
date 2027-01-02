@@ -92,7 +92,10 @@ export function useSlashMenu({
   ours,
   run,
   folder,
+  people,
 }: {
+  /** The agents "@" can call on here. */
+  people: Slash[]
   /** The working folder: "@" finds files in it. */
   folder?: string
   draft: string
@@ -118,6 +121,7 @@ export function useSlashMenu({
       ? []
       : mention
         ? [
+            ...matches(people, typed),
             ...matches(
               allMentions().map((m) => ({ name: m.name, about: m.examples?.length ? `${m.about} · @${m.name}-${m.examples[0]}` : m.about })),
               typed,
@@ -157,7 +161,7 @@ export function useSlashMenu({
   const menu = open ? (
     <ul
       role="listbox"
-      aria-label={mention ? 'Files and context to bring in' : 'Slash commands'}
+      aria-label={mention ? 'Agents, files and context to bring in' : 'Slash commands'}
       className="scroll-soft absolute right-0 bottom-full left-0 z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-rule bg-surface p-1 shadow-[0_12px_32px_-14px_rgb(0_0_0/0.3)]"
     >
       {list.map((c, i) => (

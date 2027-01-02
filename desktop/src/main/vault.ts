@@ -4,6 +4,7 @@ import { ipcMain, shell, type BrowserWindow } from 'electron'
 import type { VaultState } from '@shared/vault'
 import { deleteSecrets, getSecret, setSecret } from './secrets'
 import type { Outbound } from './connections/send'
+import type { SignedLink, SignRequest } from './storage/s3'
 
 // mine's side of a vault (spec/mine-vault.md): a service of the person's that
 // keeps their tokens and keys, so nothing on this computer, an agent included,
@@ -268,6 +269,32 @@ export async function vaultCall(id: string, definition: () => object, fields: Re
   const err = await vaultError(res)
   if (err) throw err
   return { res, url: new URL(res.headers.get('vault-url') ?? paired()!.url) }
+}
+
+/** A link to one file in S3 storage whose keys the vault holds. The file itself never goes through the vault. */
+export async function vaultSign(id: string, definition: () => object, request: SignRequest): Promise<SignedLink> {
+  const ask = () => vaultFetch('/sign', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connection: id, ...request }) })
+  // checked first: an older vault would take the definition but drop how it signs
+  if (!(await vaultFeatures()).includes('sign-s3')) throw new Error(`Your vault (${paired()?.name ?? 'the vault'}) can’t sign links to files yet. Update it to the latest mine vault, then try again.`)
+  let res = await ask()
+  if (res.status === 404 && res.headers.get('vault-error')) {
+    await registerInVault(id, definition())
+    res = await ask()
+  }
+  const err = await vaultError(res)
+  if (err) throw err
+  if (!res.ok) throw new Error(`Your vault answered ${res.status}.`)
+  return (await res.json()) as SignedLink
+}
+
+/** A request to the vault's own files (storage/vault-files.ts). Throws what the vault says if it refuses. */
+export async function vaultRequest(path: string, init: RequestInit & { timeout?: number } = {}) {
+  if (!(await vaultFeatures()).includes('files')) throw new Error(`Your vault (${paired()?.name ?? 'the vault'}) doesn’t keep files yet. Turn that on in its settings file, or update it to the latest mine vault.`)
+  const res = await vaultFetch(path, init)
+  const err = await vaultError(res)
+  if (err) throw err
+  if (!res.ok) throw new Error(`Your vault answered ${res.status}.`)
+  return res
 }
 
 // --- wiring ---------------------------------------------------------------------------------

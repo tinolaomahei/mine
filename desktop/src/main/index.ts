@@ -42,6 +42,7 @@ import { mediaAllowed, takeStill, wireCamera } from './camera'
 import { wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
+import { wireTeam } from './team'
 import { uiBrief, uiContext, widgetDetail, wireUi } from './ui-context'
 import { namesBrief } from './voice-names'
 import { listThemes, wireThemes } from './themes'
@@ -207,7 +208,9 @@ function launchRun(req: RunRequest, send: (ev: AgentEvent) => void, opts: { work
   const harness = req.harness && isHarness(req.harness) ? req.harness : settings.harness
   const workdir = req.workdir && (isFolder(req.workdir) || (isRemote(req.workdir) && !!getComputer(computerOf(req.workdir)!))) ? req.workdir : settings.workdir
   if (!harness) throw new Error('Pick a harness first.')
-  runs.set(req.runId, { folder: workdir, agent: opts.agent ?? adapter(harness).name })
+  // one of the person's own agents asks for things under its own name
+  const as = typeof req.as === 'string' && req.as.trim() ? `${req.as.trim().slice(0, 60)} (${adapter(harness).name})` : undefined
+  runs.set(req.runId, { folder: workdir, agent: opts.agent ?? as ?? adapter(harness).name })
   // it works on its conversation's screen, whichever one the person moves to
   const screen = pinRun(req.runId, req.screen)
   emit('agent.run', { harness, on: isRemote(workdir) ? 'ssh' : 'this' })
@@ -301,7 +304,7 @@ function wireIpc() {
   })
   ipcMain.handle('settings:pick-folder', async (_e, from?: string) => {
     const res = await dialog.showOpenDialog(win!, {
-      title: 'Which folder should this screen work in?',
+      title: 'Which folder should this channel work in?',
       defaultPath: typeof from === 'string' && from ? from : getSettings().workdir,
       properties: ['openDirectory', 'createDirectory'],
     })
@@ -427,6 +430,7 @@ app.whenReady().then(() => {
   wireCamera(() => win)
   wireWidgets(() => win)
   wireScreens(() => win)
+  wireTeam()
   wireUi()
   // a standing approval is only ever made from the person's click on an ask card
   wirePermissions(() => win, (offer, kind) =>

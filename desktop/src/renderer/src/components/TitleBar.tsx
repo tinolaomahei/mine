@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, FilePlus2, Files, Minimize2, Monitor, Moon, Settings as Cog, ShieldCheck, SquarePen, SquareTerminal, Sun } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FilePlus2, Files, Monitor, Moon, Settings as Cog, ShieldCheck, SquareTerminal, Sun } from 'lucide-react'
 import type { ThemePref } from '@shared/ipc'
 import { keysFor } from '@/lib/shortcuts'
 import { Button } from '@/components/ui/button'
@@ -62,18 +62,13 @@ function NavButtons({ canBack, canForward, onBack, onForward }: { canBack: boole
 }
 
 export function TitleBar({
-  canReset,
   theme,
   onTheme,
   onSettings,
   settingsOpen,
   updateWaiting,
-  onReset,
   history,
-  screens,
-  setup,
   approvals,
-  onMinimise,
   onStopAllowAll,
   folder,
   nav,
@@ -83,7 +78,6 @@ export function TitleBar({
   onTerminal,
   terminalOpen,
 }: {
-  canReset: boolean
   theme: ThemePref
   onTheme: (t: ThemePref) => void
   /** Opens settings; missing before mine is set up. */
@@ -91,17 +85,10 @@ export function TitleBar({
   settingsOpen?: boolean
   /** A new version is ready to install or download. */
   updateWaiting?: boolean
-  onReset: () => void
   /** The past-conversations button. */
   history?: ReactNode
-  /** The way to screens and the widget marketplace. */
-  screens?: ReactNode
-  /** How much of connecting the person's tools is left. */
-  setup?: ReactNode
   /** Everything waiting on the person's OK; renders nothing when there's none. */
   approvals?: ReactNode
-  /** Shown when the conversation is full screen and a screen could show instead. */
-  onMinimise?: () => void
   /** Set while agents may do anything in this folder without asking; turns it off. */
   onStopAllowAll?: () => void
   /** The working folder, centred like an address bar. */
@@ -132,9 +119,7 @@ export function TitleBar({
 
         {nav && <NavButtons {...nav} />}
 
-        {screens && <div className="ml-3 flex shrink-0 items-center">{screens}</div>}
-        {setup && <div className="-ml-1.5 flex shrink-0 items-center">{setup}</div>}
-        {approvals && <div className="-ml-1.5 flex shrink-0 items-center empty:hidden">{approvals}</div>}
+        {approvals && <div className="flex shrink-0 items-center empty:hidden">{approvals}</div>}
 
         {onStopAllowAll && (
           <Tooltip>
@@ -246,28 +231,6 @@ export function TitleBar({
               </Button>
             </TooltipTrigger>
             <TooltipContent>{`${updateWaiting ? 'A new version is ready. ' : ''}Settings (${keysFor('settings')})`}</TooltipContent>
-          </Tooltip>
-        )}
-
-        {onMinimise && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" onClick={onMinimise} aria-label="Minimise the conversation and show the screen" className="rounded-full">
-                <Minimize2 />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Show the screen ({keysFor('toggle-conversation')})</TooltipContent>
-          </Tooltip>
-        )}
-
-        {canReset && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" onClick={onReset} aria-label="New conversation" className="rounded-full">
-                <SquarePen />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>New conversation ({keysFor('new-conversation')})</TooltipContent>
           </Tooltip>
         )}
       </div>

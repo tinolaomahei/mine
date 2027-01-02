@@ -119,7 +119,7 @@ export function uiBrief(screenId: string | null, dataDir?: string, conversation:
   const screen = screenOf(screenId)
   if (!screen) return ''
   const away = elsewhere(screen, conversation)
-  const lines = [`What the person sees in mine: the screen "${screen.name}".${away ? ` ${away}` : ''}`]
+  const lines = [`What the person sees in mine: the screen "${screen.name}" (to them, a channel; its widgets are its board).${away ? ` ${away}` : ''}`]
   const paras: string[] = []
   if (screen.items.length) {
     lines.push(

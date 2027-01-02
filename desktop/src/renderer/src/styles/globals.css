@@ -321,35 +321,6 @@ html[data-platform='darwin'] .titlebar {
   transition: stroke-dashoffset 200ms linear;
 }
 
-/* ── the two ways in: slide between speaking and typing ────────────────── */
-
-.ways {
-  /* clip sideways for the slide; leave vertical room for the rings */
-  overflow-x: clip;
-  overflow-y: visible;
-  width: 100%;
-}
-
-.ways-track {
-  display: flex;
-  width: 200%;
-  transition: transform 520ms var(--ease-out);
-}
-
-.ways[data-mode='type'] .ways-track {
-  transform: translateX(-50%);
-}
-
-.way {
-  width: 50%;
-  flex: none;
-  transition: opacity 360ms var(--ease-out);
-}
-
-.way[inert] {
-  opacity: 0;
-}
-
 /* ── composer ──────────────────────────────────────────────────────────── */
 
 .composer {
@@ -896,10 +867,9 @@ html[data-platform='darwin'] .titlebar {
    and the lines glide up as a new one starts */
 .live-words {
   position: relative;
-  width: 26rem;
-  max-width: 100%;
+  width: 100%;
   overflow: hidden;
-  transition: height 320ms var(--ease-out);
+  transition: height 180ms var(--ease-out);
 }
 .live-words[data-clipped] {
   mask-image: linear-gradient(to bottom, transparent, black 1rem);

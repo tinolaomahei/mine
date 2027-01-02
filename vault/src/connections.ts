@@ -13,6 +13,8 @@ export const CONNECTION_ID = /^[a-z0-9][a-z0-9-]{0,47}$/
 
 export type Field = { key: string; label: string; secret?: boolean; url?: boolean; help?: string; placeholder?: string }
 export type OAuthDef = { mcp?: boolean; authorize?: string; token?: string; scopes?: string[]; extra?: Record<string, string> }
+/** S3 storage: which fields hold its keys, for signing links to its files (sign.ts). */
+export type SignDef = { kind: 's3'; region: string; access: string; secret: string }
 export type Def = {
   name: string
   base: string
@@ -21,6 +23,7 @@ export type Def = {
   fields: Field[]
   headers: Record<string, string>
   oauth?: OAuthDef
+  sign?: SignDef
 }
 
 export type Row = { id: string; def: string; pending: string | null; read_only: number; broken: string | null; created: number; updated: number }
@@ -70,7 +73,21 @@ export function parseDef(input: unknown): Def {
       oauth = { authorize: o!.authorize as string, token: o!.token as string, scopes, extra }
     }
   }
-  return { name: (d.name as string).trim(), base: d.base as string, hosts: d.hosts as string[], auth: d.auth as Def['auth'], fields, headers, oauth }
+  let sign: SignDef | undefined
+  if (d.sign != null) {
+    const g = d.sign as Record<string, unknown>
+    const field = (k: unknown, secret: boolean) => fields.some((f) => f.key === k && !!f.secret === secret)
+    if (g.kind !== 's3' || d.auth !== 'fields') bad('sign must be of kind “s3”, with auth “fields”.')
+    if (!str(g.region, 64) || !/^[a-z0-9-]+$/i.test(g.region as string)) bad('sign needs a region.')
+    // the access key ID is in every signed link, so it can't be a field that's meant to be secret
+    if (!field(g.access, false) || !field(g.secret, true)) bad('sign needs a plain field for its access key ID and a secret one for its secret key.')
+    // the bucket is in base, so no caller's value may be part of it
+    if (/\{\{|[?#]/.test(d.base as string) || !URL.canParse(d.base as string)) bad('with sign, base is the bucket’s full address.')
+    const host = new URL(d.base as string).host
+    if (!(d.hosts as string[]).includes(host)) bad(`with sign, hosts must have ${host}.`)
+    sign = { kind: 's3', region: g.region as string, access: g.access as string, secret: g.secret as string }
+  }
+  return { name: (d.name as string).trim(), base: d.base as string, hosts: d.hosts as string[], auth: d.auth as Def['auth'], fields, headers, oauth, ...(sign ? { sign } : {}) }
 }
 
 /** The parts that decide where secrets go and how they're used. A change to these waits for the owner. */
@@ -81,6 +98,7 @@ export function guarded(d: Def) {
     auth: d.auth,
     headers: Object.entries(d.headers).map(([k, v]) => [k.toLowerCase(), v]).sort(),
     oauth: d.oauth ?? null,
+    sign: d.sign ?? null,
     fields: d.fields.map((f) => [f.key, !!f.secret]).sort(),
   })
 }
@@ -89,11 +107,12 @@ export function guarded(d: Def) {
  * Plain fields that decide a host. mine sends plain fields with each call, but
  * one that picks where a request goes would let a caller send the secrets
  * anywhere, so the vault keeps these itself: the owner sets them alongside the
- * secrets, and a caller's value for them is ignored.
+ * secrets, and a caller's value for them is ignored. The access key ID that goes
+ * with a signing key is kept the same way, so the pair is entered together.
  */
 export function pinnedKeys(d: Def) {
   const inHosts = new Set(d.hosts.flatMap(keysIn))
-  return d.fields.filter((f) => !f.secret && inHosts.has(f.key)).map((f) => f.key)
+  return d.fields.filter((f) => !f.secret && (inHosts.has(f.key) || f.key === d.sign?.access)).map((f) => f.key)
 }
 
 /** What the vault itself must hold for a connection to work: secret fields and pinned ones. */

@@ -13,5 +13,8 @@
   },
   // Made for you on deploy (no database_id needed). The vault creates its tables itself.
   "d1_databases": [{ "binding": "DB", "database_name": "mine-vault" }]
+  // To keep files in the vault too, add a comma above and uncomment this. The bucket is made on
+  // deploy. It's off to start with because R2 has to be turned on in your account first.
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "mine-files" }]
   // VAULT_KEY is a secret, not a var: see .dev.vars.example and README.md.
 }

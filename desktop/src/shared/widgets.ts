@@ -109,6 +109,9 @@ export type ScreenItem = {
 }
 
 /** A blank page the person fills with widgets and arranges how they like. */
+/** What opening a screen's channel shows: its board of widgets, with the conversation beside it, or the conversation. */
+export type ScreenKind = 'board' | 'talk'
+
 export type Screen = {
   id: string
   name: string
@@ -119,9 +122,14 @@ export type Screen = {
   theme?: string
   /** Its icon in the screens menu, one of MENU_ICONS. Unset shows the plain screen icon. */
   icon?: string
+  /** Which one the person chose it to be. Unset: whatever it's been used for (kindOf). */
+  kind?: ScreenKind
   createdAt: number
   updatedAt: number
 }
+
+/** A screen nobody has chosen for is a board once it has widgets. Either way it has both, so changing loses nothing. */
+export const kindOf = (s: Screen): ScreenKind => s.kind ?? (s.items.length ? 'board' : 'talk')
 
 /** The icons a screen or a group can wear in the screens menu. The window maps each to a drawing. */
 export const MENU_ICONS = [

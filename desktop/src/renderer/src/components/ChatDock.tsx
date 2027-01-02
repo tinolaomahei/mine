@@ -1,8 +1,9 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { ArrowUp, Maximize2, Mic, PanelRightClose, Square, X } from 'lucide-react'
+import { ArrowUp, Ear, Maximize2, Mic, PanelRightClose, Square, X } from 'lucide-react'
 import type { Turn } from '@/lib/useConversation'
 import { pasteFiles, useFileDrop } from '@/lib/attachments'
 import { AttachButton, DropHint } from './Attachments'
+import { LiveWords } from './LiveWords'
 import type { MicLook } from '@/lib/useSpeech'
 import { calm, morphOrb, ORB } from '@/lib/orbMorph'
 import { keysFor } from '@/lib/shortcuts'
@@ -45,7 +46,7 @@ function peekOf(turns: Turn[], harness: string): { key: string; text: string; wh
     const tool = [...last.tools].reverse().find((t) => t.status === 'running')
     const doing = sub ? `Subagent: ${sub.task?.doing ?? sub.task?.about ?? sub.name}` : tool ? `Working: ${tool.name}` : 'Working on it…'
     const text = last.text ? tail(last.text) : working ? doing : (last.error ?? '')
-    return text ? { key: `${last.id}.${last.state}`, text, who: harness } : null
+    return text ? { key: `${last.id}.${last.state}`, text, who: last.who?.name ?? harness } : null
   }
   if (last.kind === 'action')
     return {
@@ -77,6 +78,10 @@ export const DockComposer = forwardRef<
     harness: string
     mic: MicLook
     note: string | null
+    /** What the person is saying, as they say it. It shows in the box, after anything they'd typed. */
+    words?: string
+    /** Set while they've tapped to talk: stop listening and send it. */
+    onSaid?: () => void
     voiceRef: RefObject<HTMLDivElement | null>
     onSend: () => void
     onStop: () => void
@@ -88,25 +93,36 @@ export const DockComposer = forwardRef<
     pictures?: Extras
     /** Messages waiting for the agent (QueueStrip). */
     queue?: ReactNode
+    /** What the empty box says: "Message #general". */
+    placeholder?: string
+    /** Filling the window rather than in the panel: room for always listening too. */
+    wide?: boolean
+    /** Always listening, and the switch for it. */
+    handsFree?: { on: boolean; set: (on: boolean) => void }
   }
->(function DockComposer({ draft, setDraft, running, harness, mic, note, voiceRef, onSend, onStop, onMic, slash, meter, pictures, queue }, ref) {
+>(function DockComposer({ draft, setDraft, running, harness, mic, note, words, onSaid, voiceRef, onSend, onStop, onMic, slash, meter, pictures, queue, placeholder, wide, handsFree }, ref) {
   const empty = !draft.trim() && !pictures?.any
+  // what they're saying takes the empty box's place; typed words keep theirs, above it
+  const over = !!words && !draft
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash?.onKeyDown(e)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
-      onSend()
+      if (onSaid) onSaid()
+      else onSend()
     }
   }
   return (
-    <div className="shrink-0 border-t border-rule/70 p-2.5">
+    <div className={cn('shrink-0', wide ? 'px-5 pt-1 pb-4' : 'border-t border-rule/70 p-2.5')}>
       <p className="flex min-w-0 items-center gap-2 px-1.5 pb-1.5 font-mono text-[10.5px] text-neutral">
         <span className="min-w-0 flex-1 truncate" aria-live="polite">
         {note ??
           (mic === 'ambient'
             ? 'Listening for your voice · tap the mic to pause'
             : mic === 'listening'
-            ? 'Listening. Tap the mic to send.'
+            ? onSaid
+              ? 'Listening · enter sends · esc throws it away'
+              : 'Listening'
             : mic === 'thinking'
               ? 'Writing down what you said'
               : running
@@ -134,6 +150,8 @@ export const DockComposer = forwardRef<
         <label htmlFor="dock-prompt" className="sr-only">
           Tell mine what you want
         </label>
+        {/* the words land where they'll be read: in the box. The text box stays underneath, so keys still reach it */}
+        <div className="relative flex min-h-9 min-w-0 flex-1 flex-col justify-center self-center">
         <textarea
           id="dock-prompt"
           ref={ref}
@@ -142,11 +160,35 @@ export const DockComposer = forwardRef<
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
           onPaste={(e) => pasteFiles(e, pictures)}
-          placeholder={running ? 'What’s next' : 'Tell mine what you want'}
-          className="max-h-32 min-h-9 flex-1 resize-none self-center bg-transparent px-1 py-[7px] font-serif text-[1rem] leading-[1.4] outline-none select-text [field-sizing:content] placeholder:text-neutral"
+          placeholder={
+            over ? '' : mic === 'listening' ? 'Say it…' : mic === 'thinking' ? 'Writing down what you said…' : running ? 'What’s next' : (placeholder ?? 'Tell mine what you want')
+          }
+          className={cn(
+            'max-h-48 min-h-9 w-full resize-none bg-transparent px-1 py-[7px] font-serif text-[1rem] leading-[1.4] outline-none select-text [field-sizing:content] placeholder:text-neutral',
+            over && 'absolute inset-0 h-full opacity-0',
+          )}
         />
-        {pictures && <AttachButton onClick={pictures.onPick} className="-ml-1.5" />}
-        {running && empty ? (
+        {words && (
+          <div aria-live="polite" className={cn('pointer-events-none px-1 pb-[7px] transition-opacity duration-150', over && 'pt-[7px]', mic === 'thinking' && 'opacity-60')}>
+            <LiveWords text={words} />
+          </div>
+        )}
+        </div>
+        {handsFree && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={handsFree.on}
+            aria-label="Always listening"
+            title={handsFree.on ? 'Always listening is on' : 'Always listening: just talk, no tapping'}
+            onClick={() => handsFree.set(!handsFree.on)}
+            className={cn('grid size-9 shrink-0 place-items-center rounded-full transition-colors hover:bg-paper-2', handsFree.on ? 'bg-bloom-wash text-bloom-deep' : 'text-neutral hover:text-ink')}
+          >
+            <Ear className="size-4" aria-hidden="true" />
+          </button>
+        )}
+        {pictures && <AttachButton onClick={pictures.onPick} className={wide ? undefined : '-ml-1.5'} />}
+        {running && empty && !onSaid ? (
           <button
             type="button"
             onClick={onStop}
@@ -159,9 +201,9 @@ export const DockComposer = forwardRef<
         ) : (
           <button
             type="button"
-            onClick={onSend}
-            disabled={empty}
-            aria-label={running ? 'Queue as next message' : 'Send'}
+            onClick={onSaid ?? onSend}
+            disabled={empty && !onSaid}
+            aria-label={onSaid ? 'Stop listening and send' : running ? 'Queue as next message' : 'Send'}
             className="grid size-9 shrink-0 place-items-center rounded-full bg-bloom text-on-bloom transition-colors hover:bg-solid hover:text-on-solid disabled:bg-paper-3 disabled:text-neutral"
           >
             <ArrowUp className="size-4" strokeWidth={2.2} />

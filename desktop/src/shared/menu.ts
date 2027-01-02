@@ -14,7 +14,7 @@ export function cleanMenu(raw: unknown): MenuNode[] {
   const walk = (list: unknown, depth: number): MenuNode[] => {
     if (!Array.isArray(list)) return []
     const out: MenuNode[] = []
-    for (const r of list.slice(0, 200)) {
+    for (const r of list.slice(0, 500)) {
       const n = (r ?? {}) as Record<string, unknown>
       if (typeof n.id !== 'string' || !ID.test(n.id) || seen.has(n.id)) continue
       if (n.kind === 'screen') {
@@ -196,6 +196,25 @@ export function pathTo(menu: MenuNode[], id: string): string[] {
     }
   }
   return []
+}
+
+/**
+ * A workspace, as the person sees it: a group at the top of the menu, whose
+ * screens (and the groups inside it) are its channels. A screen in no group is
+ * a workspace with just itself in it. Its id is the group's, or the screen's.
+ */
+export type Space = { id: string; name: string; icon?: string; group: boolean; nodes: MenuNode[]; screens: string[] }
+
+/** Every workspace, in the menu's order. A group with no screens in it has nowhere to go, so it isn't one yet. */
+export function spacesOf(screens: Screen[], menu: MenuNode[]): Space[] {
+  return arrangeMenu(screens, menu).flatMap((n): Space[] => {
+    if (n.kind === 'group') {
+      const inside = screenOrder(n.items)
+      return inside.length ? [{ id: n.id, name: n.name, icon: n.icon, group: true, nodes: n.items, screens: inside }] : []
+    }
+    const s = screens.find((x) => x.id === n.id)
+    return s ? [{ id: s.id, name: s.name, icon: s.icon, group: false, nodes: [n], screens: [s.id] }] : []
+  })
 }
 
 /** Screens in the order the menu shows them, top to bottom. */

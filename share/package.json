@@ -2,6 +2,7 @@
   "name": "mine-share",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@11.29.1",
   "description": "Frozen copies of your mine screens, each at a link. See ../spec/mine-share.md.",
   "license": "MIT",
   "type": "module",

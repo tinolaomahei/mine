@@ -1,0 +1,5 @@
+# Cloudflare's builds run pnpm through Corepack, and older Corepacks can't run pnpm 12, so
+# package.json pins pnpm 11. Before moving it up, check a deploy from the button still works.
+allowBuilds:
+  esbuild: true
+  workerd: true

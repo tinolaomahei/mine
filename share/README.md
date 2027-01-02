@@ -49,12 +49,12 @@ If you add a second domain to the Worker (under **Settings → Domains & Routes*
 
 ```
 cd share
-npm install
+pnpm install
 cp .dev.vars.example .dev.vars
-npm run dev
+pnpm run dev
 ```
 
-Then open http://localhost:8787. `npm test` runs the tests, and `npm run typecheck` checks the types.
+Then open http://localhost:8787. `pnpm test` runs the tests, and `pnpm run typecheck` checks the types.
 
 ## What's in here
 

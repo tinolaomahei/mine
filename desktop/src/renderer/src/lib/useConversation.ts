@@ -34,13 +34,31 @@ export type ToolCall = {
   task?: Task
 }
 
+/** Who's speaking: one of the person's agents (shared/team.ts), as they were when they said it. */
+export type Who = { id: string; name: string; hue: number }
+
+/** One of the person's agents, ready to answer a message. */
+export type Cast = Who & {
+  /** The agent CLI that runs them, when it isn't the conversation's. */
+  harness?: { id: HarnessId; name: string }
+  /** Who they are, where they are and how to behave. */
+  brief: string
+  /** When they last changed, so they're told again. */
+  updatedAt: number
+}
+
 export type Turn =
   /** images: what its @mentions brought in, and the pictures added to it, to show (paths on this computer). files: everything added to it. attached: the pictures added, in older conversations. */
-  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; images?: string[]; files?: Attachment[]; attached?: string[] }
+  | { id: string; kind: 'user'; text: string; via: 'voice' | 'text'; at?: number; images?: string[]; files?: Attachment[]; attached?: string[] }
   | {
       id: string
       kind: 'agent'
       harness: string
+      /** Which of the person's agents said it. Missing: mine itself. */
+      who?: Who
+      /** The thread it's part of (a key of the conversation's sessions). */
+      key?: string
+      at?: number
       text: string
       tools: ToolCall[]
       state: 'running' | 'done' | 'error'
@@ -67,6 +85,7 @@ export type Turn =
   | {
       id: string
       kind: 'action'
+      at?: number
       text: string
       meta: string
       said: string
@@ -117,8 +136,10 @@ const BRANCHED = 'Branched from '
 const isBranch = (turns: Turn[]) => turns.some((t) => t.kind === 'note' && t.text.startsWith(BRANCHED))
 
 /** A recap so a harness joining partway through (new folder, new agent, reopened
- * without its session) isn't starting cold. */
-function recap(turns: Turn[], whole?: boolean) {
+ * without its session) isn't starting cold, or one of several agents in a
+ * conversation hears what the others said (`since`). */
+function recap(turns: Turn[], me: Who | null, whole?: boolean, since?: boolean) {
+  const mine = (w?: Who) => (w?.id ?? '') === (me?.id ?? '')
   // a branch only has what was said to go on, so it gets nearly all of it
   const [count, person, you] = whole ? [60, 6000, 6000] : [8, 500, 700]
   let room = 80_000
@@ -129,7 +150,7 @@ function recap(turns: Turn[], whole?: boolean) {
       t.kind === 'user'
         ? `Person: ${short(t.text, person)}${t.files?.length ? ` (with ${t.files.map((f) => f.path).join(', ')})` : ''}`
         : t.kind === 'agent'
-          ? `You: ${short(t.text, you)}`
+          ? `${mine(t.who) ? 'You' : (t.who?.name ?? 'mine')}: ${short(t.text, you)}`
           : t.kind === 'action'
             ? `mine (directly): ${t.text}`
             : '',
@@ -138,6 +159,7 @@ function recap(turns: Turn[], whole?: boolean) {
     .reverse()
     .filter((l) => (room -= l.length) > 0)
     .reverse()
+  if (since) return `(mine: since you last spoke here, this was said:\n${lines.join('\n')}\n)\n\n`
   return `(mine: you're joining this conversation partway through, without its history. Earlier in it:\n${lines.join('\n')}\n)\n\n`
 }
 
@@ -172,7 +194,11 @@ function fromStored(turns: unknown[], going?: string): Turn[] {
 /** files: what the person added to the message. */
 type Said = { text: string; via: 'voice' | 'text'; files?: Attachment[] }
 /** A message waiting for the agent to finish. */
-export type Queued = Said & { id: string }
+export type Queued = Said & {
+  id: string
+  /** It was said already, to several agents at once: this one answers next. null is mine itself. */
+  relay?: Cast | null
+}
 type Agent = { id: HarnessId; name: string }
 
 /** One conversation mine has open: on screen, or carrying on in the background. */
@@ -184,13 +210,17 @@ type Live = {
   runId: string | null
   /** Which agent that run is with, so its session lands in the right place. */
   runHarness: HarnessId | null
+  /** And which thread of it (a key of `sessions`). */
+  runKey: string | null
   /** Messages waiting for this run to finish, in order. */
   queue: Queued[]
   /** The person's own name for it. */
   named?: string
   pinned?: boolean
-  /** Each harness keeps its own thread, so switching back resumes it. */
-  sessions: Partial<Record<HarnessId, string>>
+  /** It's a channel or direct messages, so it stays what it is while it's empty. */
+  place?: boolean
+  /** Each harness keeps its own thread, so switching back resumes it, and so does each of the person's agents. */
+  sessions: Record<string, string>
   /** Things to tell the agent at the start of the next message. */
   preface: string
   /** The agent and folder this conversation runs with. */
@@ -218,6 +248,8 @@ export type LiveConversation = {
   empty: boolean
   harness?: string
   workdir?: string
+  /** The workspace it belongs to, once it has one. */
+  screen?: string | null
   createdAt: number
 }
 
@@ -227,6 +259,7 @@ const fresh = (harness?: Agent, workdir?: string): Live => ({
   turns: [],
   runId: null,
   runHarness: null,
+  runKey: null,
   queue: [],
   sessions: {},
   preface: '',
@@ -264,6 +297,8 @@ export function useConversation(
   screenNow: { current: string | null },
   /** Whether there's a half-written message in one, so an empty one isn't tidied away with it. */
   drafted: { current: (id: string) => boolean },
+  /** Which of the person's agents a message in a conversation is for, in the order they answer. null is mine itself; so is nobody. */
+  castFor: { current: (id: string, text: string) => (Cast | null)[] },
 ) {
   const harnessRef = useRef(harness)
   harnessRef.current = harness
@@ -332,18 +367,22 @@ export function useConversation(
   // ---- sending ----
   /** Runs still bringing in their @mentions, so stop can stop that too. */
   const gathering = useRef(new Map<string, AbortController>())
-  const sendIn = async (convId: string, text: string, via: 'voice' | 'text', added?: Attachment[]) => {
+  const sendIn = async (convId: string, text: string, via: 'voice' | 'text', added?: Attachment[], relay?: Cast | null) => {
     const c = convsRef.current[convId]
-    const h = c?.harness ?? agentNow()
     const files = added?.length ? added : undefined
     // a picture or a file on its own is still a message
     const said = text.trim() || (files ? 'Take a look at this.' : '')
-    if (!c || !h || !said) return
+    if (!c || !said) return
     if (c.runId) {
       // one thing at a time in a conversation: what's said next waits its turn
       update(convId, (x) => ({ ...x, queue: [...x.queue, { id: uid(), text: said, via, ...(files ? { files } : {}) }] }))
       return
     }
+    // who answers: the agents it names, or whoever answers here. Several take turns, each hearing the last
+    const [who = null, ...others] = relay !== undefined ? [relay] : castFor.current(convId, said)
+    const h = who?.harness ?? c.harness ?? agentNow()
+    if (!h) return
+    const key = who ? `${who.id}@${h.id}` : h.id
     const runId = uid()
     const folder = c.workdir ?? workdirRef.current
     // a conversation belongs to the screen it started on, so it can run there while the person works on another
@@ -352,22 +391,33 @@ export function useConversation(
     // a slash command goes exactly as typed, or the agent won't see it as one; what mine had to say waits for the next message
     const slash = said.startsWith('/')
     // no session for this harness yet, but there's history: bring it up to speed
-    const joining = !slash && !c.sessions[h.id] && c.turns.some((t) => t.kind === 'user')
-    let prompt = slash ? said : (joining ? recap(c.turns, isBranch(c.turns)) : '') + c.preface + said
+    const joining = !slash && !c.sessions[key] && c.turns.some((t) => t.kind === 'user')
+    // its own last reply here, and whatever others have said since
+    const own = c.turns.findLastIndex((t) => t.kind === 'agent' && (t.key ? t.key === key : !who && !t.who && t.harness === h.name))
+    const missed = !slash && !joining && own >= 0 ? c.turns.slice(own + 1) : []
+    const caughtUp = joining ? recap(c.turns, who, isBranch(c.turns)) : missed.some((t) => t.kind === 'agent') ? recap(missed, who, false, true) : ''
+    // who it is: said as its thread starts, and again once that's changed or may have been summarised away
+    const last = c.turns[own]
+    const knows = !!c.sessions[key] && last?.kind === 'agent' && (last.at ?? 0) > (who?.updatedAt ?? 0) && !last.compacted?.length
+    const intro = who && !knows ? `(mine: ${who.brief})\n\n` : ''
+    let prompt = slash ? said : intro + caughtUp + c.preface + said
     const saidId = uid()
     const pics = files?.filter((f) => f.kind === 'image').map((f) => f.path) ?? []
     update(convId, (x) => ({
       ...x,
       preface: slash ? x.preface : '',
-      harness: h,
+      // one that runs on something of its own doesn't change what the conversation uses
+      harness: who?.harness ? x.harness : h,
       workdir: folder,
       screen,
       runId,
       runHarness: h.id,
+      runKey: key,
+      queue: others.length ? [...others.map((o) => ({ id: uid(), text: said, via, relay: o, ...(files ? { files } : {}) })), ...x.queue] : x.queue,
       turns: [
         ...x.turns,
-        { id: saidId, kind: 'user', text: said, via, ...(files && !slash ? { files, ...(pics.length ? { images: pics } : {}) } : {}) },
-        { id: runId, kind: 'agent', harness: h.name, text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
+        ...(relay !== undefined ? [] : [{ id: saidId, kind: 'user' as const, text: said, via, at: Date.now(), ...(files && !slash ? { files, ...(pics.length ? { images: pics } : {}) } : {}) }]),
+        { id: runId, kind: 'agent', harness: h.name, ...(who ? { who: { id: who.id, name: who.name, hue: who.hue } } : {}), key, at: Date.now(), text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
     try {
@@ -408,7 +458,7 @@ export function useConversation(
           status('')
         }
       }
-      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[h.id], harness: h.id, workdir: folder, conversationId: convId, screen })
+      await window.mine.agent.run({ runId, prompt, sessionRef: c.sessions[key], harness: h.id, workdir: folder, conversationId: convId, screen, ...(who ? { as: who.name } : {}) })
     } catch (err) {
       update(convId, (x) => ({
         ...x,
@@ -425,7 +475,7 @@ export function useConversation(
     const next = c?.queue[0]
     if (!next || c.runId) return
     update(convId, (x) => ({ ...x, queue: x.queue.slice(1) }))
-    void sendInRef.current(convId, next.text, next.via, next.files)
+    void sendInRef.current(convId, next.text, next.via, next.files, next.relay)
   }
 
   // ---- what the agents send back, to whichever conversation asked ----
@@ -436,8 +486,8 @@ export function useConversation(
         const c = all.find((x) => x.runId === e.runId) ?? all.find((x) => x.turns.some((t) => t.id === e.runId))
         if (!c) return
         if (e.type === 'session') {
-          const h = c.runHarness ?? c.harness?.id
-          if (h) update(c.id, (x) => ({ ...x, sessions: { ...x.sessions, [h]: e.ref } }))
+          const k = c.runKey ?? c.runHarness ?? c.harness?.id
+          if (k) update(c.id, (x) => ({ ...x, sessions: { ...x.sessions, [k]: e.ref } }))
           return
         }
         if (e.type === 'commands') {
@@ -525,7 +575,7 @@ export function useConversation(
           const rec = got.record
           const turns = fromStored(rec.turns, d.runId)
           const h = rec.harness ? { id: rec.harness, name: (turns.find((t) => t.id === d.runId) as { harness?: string } | undefined)?.harness ?? rec.harness } : agentNow()
-          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness, screen: rec.screen, named: rec.named, pinned: rec.pinned }
+          const c: Live = { ...fresh(h, rec.workdir), id: rec.id, createdAt: rec.createdAt, turns, opened: null, sessions: rec.sessions, runId: d.runId, runHarness: rec.harness, runKey: (turns.find((t) => t.id === d.runId) as { key?: string } | undefined)?.key ?? null, screen: rec.screen, named: rec.named, pinned: rec.pinned }
           convsRef.current = { ...convsRef.current, [c.id]: c }
           setConvs(convsRef.current)
         } else update(d.conversationId, (x) => ({ ...x, runId: d.runId, turns: fromStored(x.turns, d.runId) }))
@@ -603,11 +653,20 @@ export function useConversation(
   /** A new, empty conversation on screen. The others carry on. */
   const reset = useCallback(() => {
     const c = active()
-    if (c && c.turns.length === 0 && !c.runId) {
+    if (c && c.turns.length === 0 && !c.runId && !c.place) {
       update(c.id, (x) => ({ ...x, preface: '', queue: [], harness: agentNow(), workdir: workdirRef.current }))
       return
     }
     const next = fresh(agentNow(), workdirRef.current)
+    convsRef.current = { ...convsRef.current, [next.id]: next }
+    setConvs(convsRef.current)
+    show(next.id)
+  }, [])
+
+  /** Begin a channel or direct messages: an empty conversation, with the id it was given, in its own workspace. */
+  const start = useCallback((to: { id: string; named: string; screen: string; workdir?: string }) => {
+    if (convsRef.current[to.id]) return void show(to.id)
+    const next: Live = { ...fresh(agentNow(), to.workdir ?? workdirRef.current), id: to.id, named: to.named, screen: to.screen, place: true }
     convsRef.current = { ...convsRef.current, [next.id]: next }
     setConvs(convsRef.current)
     show(next.id)
@@ -654,11 +713,14 @@ export function useConversation(
    * working has to stop first: null. Otherwise, if it was on screen, what's on
    * screen now runs with (for settings to follow).
    */
-  const close = useCallback((id: string): { to: { harness?: HarnessId; workdir?: string } | null } | null => {
+  const close = useCallback((id: string, /** It was deleted, so it isn't saved again. */ gone = false): { to: { harness?: HarnessId; workdir?: string } | null } | null => {
     const c = convsRef.current[id]
     if (!c) return { to: null }
     if (c.runId) return null
-    saveNow(id)
+    if (gone) {
+      clearTimeout(timers.current.get(id))
+      timers.current.delete(id)
+    } else saveNow(id)
     let to: { harness?: HarnessId; workdir?: string } | null = null
     if (id === activeRef.current) {
       const other = Object.values(convsRef.current)
@@ -738,8 +800,8 @@ export function useConversation(
       )
       setTurns((ts) => [
         ...ts,
-        ...(again ? [] : [{ id: uid(), kind: 'user' as const, text: said, via }]),
-        { id: uid(), kind: 'action', said, via, state: 'done', ...action },
+        ...(again ? [] : [{ id: uid(), kind: 'user' as const, text: said, via, at: Date.now() }]),
+        { id: uid(), kind: 'action', at: Date.now(), said, via, state: 'done', ...action },
       ])
     },
     [],
@@ -899,7 +961,8 @@ export function useConversation(
   const current = turns.find((t) => t.kind === 'agent' && t.id === runId)
   const runningTools = current?.kind === 'agent' ? current.tools.filter((t) => t.status === 'running') : []
   // how full the agent's context is: as of its latest reply, while it's still the same agent and thread
-  const sameThread = !!c?.harness && !!c.sessions[c.harness.id]
+  const lastKey = [...turns].reverse().find((t) => t.kind === 'agent')
+  const sameThread = !!c?.harness && !!c.sessions[(lastKey?.kind === 'agent' && lastKey.key) || c.harness.id]
   const context = sameThread ? contextBefore(turns) : undefined
   const harnessId = c?.harness?.id ?? harness?.id
   const commands = useMemo(() => (harnessId ? (commandsOf[harnessId] ?? knownCommands(harnessId)) : []), [harnessId, commandsOf])
@@ -921,6 +984,7 @@ export function useConversation(
             empty: x.turns.length === 0,
             harness: x.harness?.name,
             workdir: x.workdir,
+            screen: x.screen,
             createdAt: x.createdAt,
           }
         }),
@@ -962,6 +1026,7 @@ export function useConversation(
     moveTo,
     alone: current?.kind === 'agent' && !!current.alone,
     reset,
+    start,
     open,
     addLocal,
     note,
@@ -972,6 +1037,9 @@ export function useConversation(
     handToAgent,
     /** Every open conversation, newest first. */
     live,
+    /** The conversation on screen right now, and whether one's open: current even between renders. */
+    at: () => activeRef.current,
+    has: (id: string) => !!convsRef.current[id],
     switchTo,
     close,
     stopIn,
