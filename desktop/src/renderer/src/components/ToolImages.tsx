@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import type { Attachment } from '@shared/ipc'
 import type { ToolCall } from '@/lib/useConversation'
 import { cn } from '@/lib/utils'
 
@@ -32,16 +33,28 @@ export function imagesRead(tools: ToolCall[]) {
 
 const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 
-function Thumb({ path }: { path: string }) {
+/** file: what's on the message, when it may have a copy in the vault. */
+function Thumb({ path: was, file }: { path: string; file?: Attachment }) {
+  const [path, setPath] = useState(was)
   const [src, setSrc] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   useEffect(() => {
     let live = true
-    void window.mine.files.read(path).then((f) => live && f.kind === 'image' && setSrc(f.src))
+    void (async () => {
+      let f = await window.mine.files.read(was)
+      if (f.kind === 'error' && file?.stored) {
+        const r = await window.mine.attachments.here([file])
+        if (!r.ok || !live) return
+        setPath(r.value[0])
+        f = await window.mine.files.read(r.value[0])
+      }
+      if (live && f.kind === 'image') setSrc(f.src)
+    })()
     return () => {
       live = false
     }
-  }, [path])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [was, file?.stored])
   useEffect(() => {
     if (!open) return
     // Esc closes the picture and nothing else: caught before mine's own Esc
@@ -112,12 +125,12 @@ function Thumb({ path }: { path: string }) {
 }
 
 /** Images as thumbnails that open full screen. */
-export function ImageThumbs({ paths, label, className }: { paths: string[]; label: string; className?: string }) {
+export function ImageThumbs({ paths, files, label, className }: { paths: string[]; files?: Attachment[]; label: string; className?: string }) {
   if (!paths.length) return null
   return (
     <ul className={cn('flex flex-wrap gap-2', className)} aria-label={label}>
       {paths.map((p) => (
-        <Thumb key={p} path={p} />
+        <Thumb key={p} path={p} file={files?.find((f) => f.path === p)} />
       ))}
     </ul>
   )

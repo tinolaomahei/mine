@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
@@ -7,12 +7,15 @@ import type { Answer, Attachment } from '@shared/ipc'
 import { computerFor } from './remote/computers'
 import { delimiter, session, sq } from './remote/ssh'
 import { screenshotDir } from './screenshot'
+import { bringBack, keep, keptState, stopKeeping, work } from './storage/kept'
 
 // Files, pictures and folders the person adds to a message. One that's already
 // on disk stays where it is and the agent is told its path. One with no path (a
 // picture dragged out of a browser, a snip) is kept in the temp folder for a
 // month, so it still opens from the message later. An agent on another computer
-// gets a copy, in ~/.mine/attachments there.
+// gets a copy, in ~/.mine/attachments there. With a vault that keeps files, each
+// file is copied there too, and comes back from it if it's gone from here
+// (storage/kept.ts).
 
 const dir = join(tmpdir(), 'mine-attachments')
 const KEEP = 30 * 24 * 60 * 60 * 1000
@@ -117,7 +120,44 @@ printf '%s' "$f"`,
   return out
 }
 
+/** Where a file on a message is now: still at its path, or brought back from the vault. */
+async function here(f: Attachment): Promise<string> {
+  const path = String(f.path)
+  if (!f.stored || existsSync(path)) return path
+  const name = safeName(String(f.name))
+  try {
+    tidy()
+    return await bringBack(String(f.stored), name, dir)
+  } catch (err) {
+    throw new Error((err as { status?: number }).status === 404 ? `${name} isn’t on this computer any more, and your vault has no copy.` : `${name} isn’t on this computer any more, and mine couldn’t get it from your vault: ${(err as Error).message}`)
+  }
+}
+
 export function wireAttachments(getWin: () => BrowserWindow | undefined) {
+  // what was still on its way to the vault when mine closed
+  void work()
+  ipcMain.handle('attachments:keep', (_e, files: Attachment[]) =>
+    Promise.all(
+      files.map(async (f) => {
+        const had = typeof f.stored === 'string' ? f.stored : null
+        try {
+          // describe() refuses mine's own folder
+          return f.kind === 'folder' ? null : ((await keep(describe(String(f.path)).path)) ?? had)
+        } catch {
+          return had
+        }
+      }),
+    ),
+  )
+  ipcMain.handle('attachments:here', async (_e, files: Attachment[]): Promise<Answer<string[]>> => {
+    try {
+      return { ok: true, value: await Promise.all(files.map(here)) }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('attachments:kept', () => keptState())
+  ipcMain.handle('attachments:stop-keeping', () => stopKeeping())
   ipcMain.handle('attachments:pick', async (_e, folder?: boolean) => {
     const win = getWin()
     if (!win) return { files: [] }

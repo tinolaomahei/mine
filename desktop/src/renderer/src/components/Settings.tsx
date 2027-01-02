@@ -6,7 +6,7 @@ import { SHARE_DEPLOY_URL, SHARE_EVERY, type ShareAuto, type SharedScreen, type 
 import { useShare } from '@/lib/useShare'
 import { grantLabel, type Connection, type ConnectionsState, type GrantsState } from '@shared/connections'
 import type { EventsState, RouteInfo } from '@shared/events'
-import type { HarnessId, HarnessInfo, SpeechModel, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
+import type { HarnessId, HarnessInfo, KeptFiles, SpeechModel, SpeechStatus, ThemePref, UpdateState } from '@shared/ipc'
 import { computerOf, type ComputerInfo, type ComputersState } from '@shared/computers'
 import type { Kit, KitMode } from '@shared/kits'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
@@ -1192,8 +1192,40 @@ function UsageSection({ state, connections }: { state: EventsState | null; conne
 
 // --- secrets ---------------------------------------------------------------------------------
 
+/** Copies of the files on messages, in the person's vault (main/storage/kept.ts). */
+function KeepFilesRow({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  const [kept, setKept] = useState<KeptFiles | null>(null)
+  useEffect(() => {
+    let live = true
+    const look = () => void window.mine.attachments.kept().then((k) => live && setKept(k))
+    look()
+    const t = setInterval(look, 3000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [on])
+  if (!kept) return null
+  if (kept.can === false) return <Row label="Keep files from your messages" detail="Your vault doesn’t keep files yet. Turn that on in its settings file, then restart mine." />
+  const waiting = kept.waiting ? `${kept.waiting} ${kept.waiting === 1 ? 'file is' : 'files are'} waiting to go up.` : ''
+  return (
+    <Row
+      label="Keep files from your messages"
+      detail={
+        <>
+          {on ? 'Files and pictures you add are copied here, up to 500 MB each, so they still open if they’re gone from this computer. Deleting the conversation deletes them.' : 'New files stay only on this computer.'}
+          {on && waiting && <span className="mt-1 block">{waiting}</span>}
+          {on && kept.error && <span className="mt-1 block text-signal">{kept.error}</span>}
+        </>
+      }
+    >
+      <Switch on={on} label="Keep files from your messages" onChange={onChange} />
+    </Row>
+  )
+}
+
 /** Where tokens and keys live: this computer, or the person's own vault (spec/mine-vault.md). Pairing is only ever this click. */
-function SecretsSection() {
+function SecretsSection({ keepFiles, onKeepFiles }: { keepFiles: boolean; onKeepFiles: (on: boolean) => void }) {
   const vault = useVault()
   const [address, setAddress] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1286,6 +1318,7 @@ function SecretsSection() {
           </form>
         </>
       )}
+      {vault?.paired && <KeepFilesRow on={keepFiles} onChange={onKeepFiles} />}
       {vault?.error && <p className="text-[0.8125rem] text-signal">{vault.error}</p>}
     </Section>
   )
@@ -1769,6 +1802,8 @@ export type SettingsPageProps = {
   onSpeechWords: (words: SpeechWord[]) => void
   /** Offer a picture copied to the clipboard for the next message. */
   clipboardImages: boolean
+  keepFiles: boolean
+  onKeepFiles: (on: boolean) => void
   onClipboardImages: (on: boolean) => void
   /** The webcams there are, by name, and the one chosen ("" for the system default). */
   cameras: string[]
@@ -1882,7 +1917,7 @@ export function SettingsPage(p: SettingsPageProps) {
             <CameraSection cameras={p.cameras} camera={p.camera} onCamera={p.onCamera} />
             <AppearanceSection mode={p.mode} look={p.look} onMode={p.onMode} onThemes={p.onThemes} onReset={p.onResetLook} />
             <ConnectionsSection state={p.connections} onConnect={p.onConnect} onDescribe={p.onDescribe} />
-            <SecretsSection />
+            <SecretsSection keepFiles={p.keepFiles} onKeepFiles={p.onKeepFiles} />
             <SharingSection />
             <UsageSection state={p.usage} connections={p.connections} />
             <PermissionsSection rules={p.rules} workdir={p.workdir} onStopAllowAll={p.onStopAllowAll} onForget={p.onForget} />

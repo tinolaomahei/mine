@@ -516,7 +516,7 @@ export function Conversation({
                 >
                   <SaidText id={t.id} text={t.text} voice={t.via === 'voice'} reveal={!!find} />
                 </div>
-                {t.images && <ImageThumbs paths={t.images} label="What you brought in" className="mt-2" />}
+                {t.images && <ImageThumbs paths={t.images} files={t.files} label="What you brought in" className="mt-2" />}
                 {t.files && <SentFiles files={t.files.filter((f) => f.kind !== 'image')} onOpen={onOpenFile} />}
                 {t.text.trim() && (
                   <MessageActions

@@ -5,6 +5,7 @@ import { app, ipcMain } from 'electron'
 import type { ConversationHit, ConversationLabel, ConversationRecord, ConversationSummary } from '@shared/ipc'
 import { computerOf, isRemote } from '@shared/computers'
 import { getComputer } from './remote/computers'
+import { letGo } from './storage/kept'
 
 // Saved conversations: one JSON file each in userData/conversations. The list
 // is built once from disk and kept in memory after that.
@@ -137,6 +138,26 @@ async function search(query: string): Promise<ConversationHit[]> {
   return out
 }
 
+/** The vault's copies of the files on a conversation's messages. */
+const storedIn = (r: ConversationRecord | null) =>
+  ((r?.turns ?? []) as { files?: { stored?: unknown }[] }[]).flatMap((t) => (Array.isArray(t.files) ? t.files : []).flatMap((f) => (typeof f?.stored === 'string' ? [f.stored] : [])))
+
+/** Let the vault's copies go with their conversation, except any another conversation (a branch, say) still has. */
+async function letFilesGo(keys: string[]) {
+  let left = [...new Set(keys)]
+  for (const id of [...load().keys()]) {
+    if (!left.length) return
+    try {
+      const text = await readFile(fileOf(id), 'utf8')
+      left = left.filter((k) => !text.includes(k))
+    } catch (err) {
+      // can't tell what it has, so nothing goes
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return
+    }
+  }
+  letGo(left)
+}
+
 export function wireConversations() {
   ipcMain.handle('conversations:list', () => [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt))
   ipcMain.handle('conversations:get', (_e, id: string) => {
@@ -150,8 +171,10 @@ export function wireConversations() {
   ipcMain.handle('conversations:label', (_e, id: string, l: ConversationLabel) => label(String(id), l ?? {}))
   ipcMain.handle('conversations:search', (_e, query: string) => search(String(query)))
   ipcMain.handle('conversations:delete', (_e, id: string) => {
+    const stored = storedIn(read(fileOf(id)))
     rmSync(fileOf(id), { force: true })
     load().delete(id)
     texts.delete(id)
+    void letFilesGo(stored)
   })
 }

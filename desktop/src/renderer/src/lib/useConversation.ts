@@ -420,12 +420,26 @@ export function useConversation(
         { id: runId, kind: 'agent', harness: h.name, ...(who ? { who: { id: who.id, name: who.name, hue: who.hue } } : {}), key, at: Date.now(), text: '', tools: [], state: 'running', ...(remote ? { remote: true } : {}) },
       ],
     }))
+    // a copy in the person's vault, if it keeps files. The message doesn't wait for it
+    if (files && !slash && relay === undefined)
+      void window.mine.attachments.keep(files).then((keys) => {
+        if (keys.some(Boolean))
+          setTurnsOf(convId, (ts) => ts.map((t) => (t.id === saidId && t.kind === 'user' && t.files ? { ...t, files: t.files.map((f, i) => (keys[i] ? { ...f, stored: keys[i] } : f)) } : t)))
+      })
     try {
       const status = (s: string) =>
         setTurnsOf(convId, (ts) => ts.map((t) => (t.id === runId && t.kind === 'agent' ? { ...t, gathering: s || undefined } : t)))
       // what the person added (files, folders, pictures), for the agent to open
       if (files && !slash) {
         let at = files.map((f) => f.path)
+        if (files.some((f) => f.stored)) {
+          // sent before, and maybe gone from this computer since
+          status('Getting your files')
+          const r = await window.mine.attachments.here(files)
+          status('')
+          if (!r.ok) throw new Error(r.error)
+          at = r.value
+        }
         if (remote) {
           // the agent is on another computer: it gets copies there
           const ctl = new AbortController()

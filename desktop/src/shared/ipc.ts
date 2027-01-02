@@ -69,6 +69,8 @@ export type Settings = {
   jobs?: Partial<JobSettings>
   /** Offer a picture copied to the clipboard (a snip) for the next message. On unless turned off. */
   clipboardImages?: boolean
+  /** Keep a copy of the files on messages in the person's vault, if it keeps files. On unless turned off. */
+  keepFiles?: boolean
   /** The shell a new terminal tab opens with (a ShellInfo id). Unset: the best one here. */
   terminalShell?: string
 }
@@ -77,7 +79,17 @@ export type Settings = {
 export type ClipboardImage = { path: string; width: number; height: number }
 
 /** Something going with a message, by its path on this computer. An image is one mine can preview. */
-export type Attachment = { path: string; name: string; kind: 'image' | 'file' | 'folder'; size?: number }
+export type Attachment = {
+  path: string
+  name: string
+  kind: 'image' | 'file' | 'folder'
+  size?: number
+  /** Its copy in the person's vault, for when it's no longer at its path (main/storage/kept.ts). */
+  stored?: string
+}
+
+/** Copies of messages' files in the vault. can: whether the vault keeps files, null if it couldn't be asked. waiting: how many are still to go up. */
+export type KeptFiles = { can: boolean | null; waiting: number; error?: string }
 
 /** What the person calls a conversation (null: back to its first message), and whether it's pinned. */
 export type ConversationLabel = { title?: string | null; pinned?: boolean }
@@ -272,6 +284,13 @@ export interface MineApi {
     pathOf(file: unknown): string
     /** Copy them to the computer a folder is on. Answers their paths there. */
     send(paths: string[], folder: string): Promise<Answer<string[]>>
+    /** Copy them to the person's vault, behind the scenes. Answers each one's copy, or null if it has none. */
+    keep(files: Attachment[]): Promise<(string | null)[]>
+    /** Where they are on this computer now. One that's gone is brought back from the vault first. */
+    here(files: Attachment[]): Promise<Answer<string[]>>
+    kept(): Promise<KeptFiles>
+    /** Forget what's waiting to go up. */
+    stopKeeping(): Promise<void>
   }
   commands: {
     list(): Promise<CommandsState>

@@ -47,6 +47,10 @@ const api: MineApi = {
       }
     },
     send: (paths, folder) => ipcRenderer.invoke('attachments:send', paths, folder),
+    keep: (files) => ipcRenderer.invoke('attachments:keep', files),
+    here: (files) => ipcRenderer.invoke('attachments:here', files),
+    kept: () => ipcRenderer.invoke('attachments:kept'),
+    stopKeeping: () => ipcRenderer.invoke('attachments:stop-keeping'),
   },
   commands: {
     list: () => ipcRenderer.invoke('commands:list'),

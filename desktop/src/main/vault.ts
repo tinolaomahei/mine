@@ -287,6 +287,15 @@ export async function vaultSign(id: string, definition: () => object, request: S
   return (await res.json()) as SignedLink
 }
 
+/** Whether the paired vault keeps files. null: it couldn't be reached to ask. */
+export async function vaultKeepsFiles(): Promise<boolean | null> {
+  const p = paired()
+  if (!p) return false
+  const can = (await vaultFeatures()).includes('files')
+  // an answer is remembered, a failure isn't
+  return can || (features.has(p.url) ? false : null)
+}
+
 /** A request to the vault's own files (storage/vault-files.ts). Throws what the vault says if it refuses. */
 export async function vaultRequest(path: string, init: RequestInit & { timeout?: number } = {}) {
   if (!(await vaultFeatures()).includes('files')) throw new Error(`Your vault (${paired()?.name ?? 'the vault'}) doesn’t keep files yet. Turn that on in its settings file, or update it to the latest mine vault.`)

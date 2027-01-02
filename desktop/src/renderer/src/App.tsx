@@ -3330,6 +3330,32 @@ export default function App() {
         }
       },
     },
+    {
+      name: 'keep-files-in-vault',
+      title: 'Keep files in your vault',
+      description:
+        'Whether the files and pictures on the person’s messages are copied to their own vault, so they still open once they’re gone from this computer. It needs a vault that keeps files. Off leaves the copies already there.',
+      examples: ['keep my attachments in my vault', 'stop uploading my files', 'back up the files I attach', 'don’t copy attachments to the vault'],
+      params: {
+        state: {
+          description: 'On or off',
+          options: [
+            { value: 'on', description: 'Copy each file to the vault' },
+            { value: 'off', description: 'Files stay only on this computer' },
+          ],
+        },
+      },
+      canUndo: true,
+      run: async ({ state }, _said, from) => {
+        const on = state !== 'off'
+        if (on && from === 'agent') throw new Error('Only the person turns on copying files to their vault. Suggest it to them instead.')
+        const was = settings?.keepFiles !== false
+        const can = on ? (await window.mine.attachments.kept()).can : true
+        if (can === false) throw new Error('That needs a vault that keeps files. Set one up in Settings, Secrets.')
+        await setKeepFiles(on)
+        return { say: on ? 'Files you add are copied to your vault' : 'New files stay only on this computer', undo: () => void setKeepFiles(was) }
+      },
+    },
     ...(cameras.length
       ? [
           {
@@ -5325,8 +5351,18 @@ export default function App() {
   }
   const fullDrop = useFileDrop((list) => void addDropped(list))
   /** Open something that's on a message in mine's files. */
-  const openAttachment = (f: Attachment) =>
-    openFiles(f.kind === 'folder' ? { root: f.path } : { root: f.path.replace(/[\\/][^\\/]*$/, '') || f.path, file: f.path }, true)
+  const openAttachment = async (f: Attachment) => {
+    if (f.kind === 'folder') return openFiles({ root: f.path }, true)
+    const r = await window.mine.attachments.here([f])
+    if (!r.ok) return say(r.error)
+    const path = r.value[0]
+    openFiles({ root: path.replace(/[\\/][^\\/]*$/, '') || path, file: path }, true)
+  }
+  /** Whether files on messages are copied to the person's vault too. */
+  const setKeepFiles = async (on: boolean) => {
+    await setAndKeep({ keepFiles: on })
+    if (!on) await window.mine.attachments.stopKeeping()
+  }
   const quote = (text: string) => {
     const lines = text.split(/\r?\n/).map((l) => `> ${l}`.trimEnd())
     setDraft((d) => `${d.trim() ? `${d.trimEnd()}\n\n` : ''}${lines.join('\n')}\n\n`)
@@ -5641,6 +5677,8 @@ export default function App() {
         onSpeechWords={(speechWords) => void setAndKeep({ speechWords })}
         clipboardImages={settings.clipboardImages !== false}
         onClipboardImages={(on) => (void setAndKeep({ clipboardImages: on }), on || setOffer(null))}
+        keepFiles={settings.keepFiles !== false}
+        onKeepFiles={(on) => void setKeepFiles(on)}
         cameras={cameras}
         camera={settings.camera ?? ''}
         onCamera={(camera) => void setAndKeep({ camera })}
