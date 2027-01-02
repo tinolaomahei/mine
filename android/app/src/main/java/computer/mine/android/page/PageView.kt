@@ -1,9 +1,17 @@
 package computer.mine.android.page
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,17 +48,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,15 +106,17 @@ fun PageView(run: PageRun, insets: PaddingValues) {
     val page = run.page
     val scope = remember(run) { Scope(run, mine.reading) }
     val body = page.body
-    val pad = PaddingValues(EDGE, insets.calculateTopPadding() + 8.dp, EDGE, insets.calculateBottomPadding() + 24.dp)
+    val pad = if (page.full) PaddingValues() else PaddingValues(EDGE, insets.calculateTopPadding() + 8.dp, EDGE, insets.calculateBottomPadding() + 24.dp)
     // a body that's more than a plain column (a fill, a tap) is drawn whole
     val plain = body.type == "column" && listOf("fill", "tap", "width", "height", "round", "if", "pad").none(body::has)
+    // a page with the whole screen paints all of it, and keeps its parts clear of the camera
+    val whole = if (page.full) Modifier.background(paint(body, "fill", scope) ?: colors.page).displayCutoutPadding() else Modifier
     when {
-        !page.scroll -> Box(Modifier.fillMaxSize().padding(pad), if (page.center) Alignment.Center else Alignment.TopStart) {
+        !page.scroll -> Box(Modifier.fillMaxSize().then(whole).padding(pad), if (page.center) Alignment.Center else Alignment.TopStart) {
             Draw(body, scope, if (body.has("width") || body.has("height") || page.center) Modifier else Modifier.fillMaxSize(), page.center)
         }
         else -> LazyColumn(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize().then(whole),
             contentPadding = pad,
             verticalArrangement = if (page.center) Arrangement.Center else Arrangement.Top,
         ) {
@@ -113,7 +131,7 @@ private fun LazyListScope.rows(column: Node, scope: Scope, align: String) {
     fun space(d: Dp): Dp = if (first) 0.dp.also { first = false } else d
     column.children.forEachIndexed { at, n ->
         if (!n.shows(scope)) return@forEachIndexed
-        if (n.type == "list" && !n.has("height") && !n.has("pad")) {
+        if (n.type == "list" && !n.yes("across") && MOTION.none(n::has) && !n.has("height") && !n.has("pad")) {
             val docs = n.entries(scope)
             val item = n.item
             if (docs.isEmpty() || item == null) {
@@ -144,7 +162,7 @@ private fun Node.entries(s: Scope): List<Any?> {
     val from = props["from"]
     var out = when {
         from is String && !from.contains("{{") -> s.data.look(from)
-        else -> fill(from, s)
+        else -> fill(from, s).let { if (it is Number) List(it.toInt().coerceIn(0, NESTED)) { i -> i.toDouble() } else it }
     }.arr()
     (props["where"] as? Map<*, *>)?.let { w ->
         val want = w.entries.map { it.key.toString() to toJson(fill(it.value, s)) }
@@ -182,21 +200,73 @@ private fun Modifier.sized(n: Node): Modifier {
     return m
 }
 
+private val MOTION = listOf("scale", "scaleX", "scaleY", "moveX", "moveY", "turn", "opacity")
+
+/** How a part is drawn, never how it's laid out. Read while drawing, so following the clock composes nothing again. */
+private fun Modifier.moved(n: Node, s: Scope): Modifier = if (MOTION.none(n::has)) this else graphicsLayer {
+    fun at(k: String, or: Float) = if (n.has(k)) num(n.value(k, s))?.toFloat() ?: or else or
+    val all = at("scale", 1f)
+    scaleX = all * at("scaleX", 1f)
+    scaleY = all * at("scaleY", 1f)
+    translationX = at("moveX", 0f).dp.toPx()
+    translationY = at("moveY", 0f).dp.toPx()
+    rotationZ = at("turn", 0f)
+    alpha = at("opacity", 1f).coerceIn(0f, 1f)
+}
+
+/** Answers as the finger lands, not when it lifts: lit at once, and fading back after. */
+@Composable
+private fun Modifier.pressable(n: Node, s: Scope, fill: Color?, shape: Shape): Modifier {
+    val mine = LocalMine.current
+    val node by rememberUpdatedState(n)
+    val scope by rememberUpdatedState(s)
+    var down by remember { mutableStateOf(false) }
+    val rest = fill ?: Color.Transparent
+    val shown = animateColorAsState(if (down) paint(n, "lit", s) ?: rest else rest, if (down) snap() else tween(180), label = "lit")
+    val give = animateFloatAsState(if (down) 0.97f else 1f, spring(dampingRatio = 0.6f, stiffness = 1_500f), label = "press")
+    return graphicsLayer {
+        scaleX = give.value
+        scaleY = give.value
+    }.clip(shape).drawBehind { drawRect(shown.value) }.pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown()
+            down = true
+            try {
+                mine.act(node.actions("press"), scope)
+                if (waitForUpOrCancellation() != null) mine.act(node.actions("tap"), scope)
+            } finally {
+                down = false
+            }
+        }
+    }.semantics(mergeDescendants = true) {
+        role = Role.Button
+        onClick {
+            mine.act(node.actions("press"), scope)
+            mine.act(node.actions("tap"), scope)
+            true
+        }
+    }
+}
+
 @Composable
 fun Draw(n: Node, s: Scope, modifier: Modifier = Modifier, center: Boolean = false) {
     if (!n.shows(s)) return
     val mine = LocalMine.current
     val c = colors
-    var m = modifier.sized(n)
+    var m = modifier.sized(n).moved(n, s)
     val box = n.type == "column" || n.type == "row" || n.type == "card"
     if (box) {
         val card = n.type == "card"
         val fill = paint(n, "fill", s) ?: if (card) c.surface else null
         val shape = RoundedCornerShape(n.number("round")?.dp ?: if (card) LocalRadius.current else 0.dp)
-        if (fill != null || n.has("tap")) m = m.clip(shape)
-        if (fill != null) m = m.background(fill)
+        val touch = n.has("press") || n.has("lit")
+        if (touch) m = m.pressable(n, s, fill, shape)
+        else {
+            if (fill != null || n.has("tap")) m = m.clip(shape)
+            if (fill != null) m = m.background(fill)
+        }
         if (card) m = m.fillMaxWidth().border(1.dp, c.border, shape)
-        if (n.has("tap")) m = m.clickable(role = Role.Button) { mine.act(n.actions("tap"), s) }
+        if (n.has("tap") && !touch) m = m.clickable(role = Role.Button) { mine.act(n.actions("tap"), s) }
         m = m.padding((n.number("pad") ?: if (card) 16.0 else 0.0).dp)
     } else n.number("pad")?.let { m = m.padding(it.dp) }
 
@@ -270,7 +340,7 @@ fun Draw(n: Node, s: Scope, modifier: Modifier = Modifier, center: Boolean = fal
             n.word("shape") ?: "pill",
             !n.flag("disabled", s),
             paint(n, "color", s),
-            if (n.has("hold")) ({ mine.buzz(); mine.act(n.actions("hold"), s) }) else null,
+            if (n.has("hold")) ({ mine.buzz("medium"); mine.act(n.actions("hold"), s) }) else null,
         ) { mine.act(n.actions("tap"), s) }
 
         "icon" -> s.run.page.drawing(n.word("name"))?.let { Icon(it, null, m.size((n.number("size") ?: 24.0).dp), tint = paint(n, "color", s) ?: c.ink) }
@@ -279,7 +349,13 @@ fun Draw(n: Node, s: Scope, modifier: Modifier = Modifier, center: Boolean = fal
         "toggle" -> Toggle(n, s, m)
         "slider" -> Slide(n, s, m)
         "choice" -> Choice(n, s, m)
-        "list" -> Column(m, Arrangement.spacedBy(n.gap()), if (center) Alignment.CenterHorizontally else Alignment.Start) {
+        "list" -> if (n.yes("across")) Row(m.fillMaxWidth(), Arrangement.spacedBy(n.gap()), Alignment.CenterVertically) {
+            val item = n.item
+            if (item != null) n.entries(s).take(NESTED).forEachIndexed { i, d ->
+                val share = item.number("grow")?.toFloat() ?: 0f
+                key(d.obj()["id"] ?: i) { Draw(item, s.copy(item = d, index = i), if (share > 0) Modifier.weight(share) else Modifier) }
+            }
+        } else Column(m, Arrangement.spacedBy(n.gap()), if (center) Alignment.CenterHorizontally else Alignment.Start) {
             val docs = n.entries(s)
             val item = n.item
             if (docs.isEmpty() || item == null) {

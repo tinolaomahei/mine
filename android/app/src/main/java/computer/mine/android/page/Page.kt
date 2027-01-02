@@ -3,6 +3,7 @@ package computer.mine.android.page
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,7 +23,7 @@ class Node(val type: String, val props: Map<String, Any?>) {
     val children: List<Node> = props["children"].arr().map(::node)
     val item: Node? = props["item"]?.let(::node)
     private val acts: Map<String, List<Map<String, Any?>>> =
-        listOf("tap", "hold", "change", "submit").filter { props[it] != null }.associateWith { k -> props[k].arr().map { it.obj() } }
+        listOf("tap", "press", "hold", "change", "submit").filter { props[it] != null }.associateWith { k -> props[k].arr().map { it.obj() } }
 
     fun actions(k: String): List<Map<String, Any?>> = acts[k] ?: emptyList()
     fun number(k: String): Double? = num(props[k])
@@ -49,7 +50,10 @@ class Page(val name: String, val hash: String, raw: Any?, icons: Any?) {
     val on: Map<String, List<Map<String, Any?>>> = page["on"].obj().mapValues { (_, v) -> v.arr().map { it.obj() } }
     val center = page["center"] == true
     val scroll = page["scroll"] != false
+    val full = page["full"] == true
     val awake = page["awake"] == true
+    /** Whether anything on it follows the clock, which only runs for a page that does. */
+    val ticks = toJson(page).contains("clock")
     val body = node(page["body"])
     private val drawings: Map<String, List<String>> = icons.obj().mapValues { (_, v) -> v.arr().mapNotNull { it.str() } }
     private val drawn = HashMap<String, ImageVector?>()
@@ -77,6 +81,9 @@ class PageRun(first: Page) {
         private set
     val state = mutableStateMapOf<String, Any?>().apply { putAll(first.state) }
 
+    /** Seconds since it opened. Reading it where something's drawn draws just that again each frame. */
+    var clock by mutableDoubleStateOf(0.0)
+
     fun change(next: Page) {
         for (k in state.keys.toList()) if (k !in next.state) state.remove(k)
         // a value the page still starts the same keeps what the person did; a new starting value is the agent's say
@@ -101,6 +108,7 @@ data class Scope(
         "item" -> item
         "index" -> index.toDouble()
         "value" -> value
+        "clock" -> run.clock
         "event" -> event
         else -> null
     }

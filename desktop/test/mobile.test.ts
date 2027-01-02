@@ -17,6 +17,14 @@ test('a page reads only what it has', () => {
   assert.match(errors(text('{{ state.n }}'))[0], /state\.n/)
 })
 
+test('any part can move, follow the clock and answer a touch', () => {
+  const box = { type: 'column', lit: '#ffffff', press: [{ do: 'buzz', strength: 'light' }, { do: 'set', key: 'at', value: '{{ clock }}' }], scaleY: '{{ max(0, 1 - (clock - state.at)) }}', children: [] }
+  const page = (body: object) => ({ title: 'T', full: true, state: { at: 0 }, body })
+  assert.deepEqual(errors(page({ type: 'list', from: 12, across: true, item: box })), [])
+  assert.match(errors(page({ ...box, press: [{ do: 'buzz', strength: 'huge' }] }))[0], /light, medium, strong/)
+  assert.match(errors({ ...page(box), full: 'yes' })[0], /full/)
+})
+
 test('an event’s own data isn’t the page’s', () => {
   const on = { 'lights.done': [{ do: 'set', key: 'said', value: "{{ event.data.ok ? 'Done' : event.data.error }}" }] }
   assert.deepEqual(errors(text('{{ state.said }}', { state: { said: '' }, on })), [])

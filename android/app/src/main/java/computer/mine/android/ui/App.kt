@@ -1,5 +1,6 @@
 package computer.mine.android.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -54,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +69,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import computer.mine.android.Mine
 import computer.mine.android.Status
 import computer.mine.android.link.Found
@@ -79,6 +85,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun App(mine: Mine) = CompositionLocalProvider(LocalMine provides mine) {
+    WholeScreen(mine.status !is Status.Waiting && mine.computer != null && mine.path.lastOrNull()?.let(mine::run)?.page?.full == true)
     Box(Modifier.fillMaxSize().background(colors.page)) {
         val at = when {
             mine.computer == null || mine.status is Status.Waiting -> "connect"
@@ -100,6 +107,20 @@ fun App(mine: Mine) = CompositionLocalProvider(LocalMine provides mine) {
             }
         }
         Toast(mine, Modifier.align(Alignment.BottomCenter))
+    }
+}
+
+/** Puts the status and navigation bars away while a page has the whole screen. A swipe from the edge brings them back for a moment. */
+@Composable
+private fun WholeScreen(on: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(on) {
+        val bars = (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
+        if (on) {
+            bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { if (on) bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 }
 
@@ -125,7 +146,7 @@ private fun Toast(mine: Mine, modifier: Modifier) {
 
 /** Said only when it isn't connected: when it is, there's nothing to say. */
 @Composable
-private fun Away(mine: Mine) {
+private fun Away(mine: Mine, over: Boolean = false) {
     // a blink while it comes back isn't worth a word
     var show by remember { mutableStateOf(false) }
     LaunchedEffect(mine.status) {
@@ -135,7 +156,10 @@ private fun Away(mine: Mine) {
             show = true
         }
     }
-    if (show) Words("Not connected", Type.label, colors.faint, Modifier.padding(end = 16.dp))
+    if (!show) return
+    // over a page, it needs a ground of its own to be read on
+    if (over) Words("Not connected", Type.label, colors["on-solid"], Modifier.padding(4.dp).clip(RoundedCornerShape(50)).background(colors["solid"]).padding(horizontal = 12.dp, vertical = 5.dp))
+    else Words("Not connected", Type.label, colors.faint, Modifier.padding(end = 16.dp))
 }
 
 @Composable
@@ -147,6 +171,22 @@ private fun OnePage(mine: Mine, name: String) {
     DisposableEffect(run.page.awake) {
         view.keepScreenOn = run.page.awake
         onDispose { view.keepScreenOn = false }
+    }
+    LaunchedEffect(run.page.ticks) {
+        if (!run.page.ticks) return@LaunchedEffect
+        val from = run.clock
+        var first = -1L
+        while (true) withFrameNanos {
+            if (first < 0) first = it
+            run.clock = from + (it - first) / 1e9
+        }
+    }
+    if (run.page.full) {
+        Box(Modifier.fillMaxSize().imePadding()) {
+            PageView(run, PaddingValues())
+            Box(Modifier.align(Alignment.TopCenter).displayCutoutPadding()) { Away(mine, over = true) }
+        }
+        return
     }
     val inset = WindowInsets.safeDrawing.asPaddingValues()
     Column(Modifier.fillMaxSize().imePadding()) {

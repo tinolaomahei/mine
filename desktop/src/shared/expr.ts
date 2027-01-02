@@ -42,6 +42,13 @@ const when = (v: unknown) => {
   return t === null || Number.isNaN(t) ? null : new Date(t)
 }
 
+/** A number from 0 to 1 that looks random but is always the same for the same whole number. */
+const noise = (v: number) => {
+  const m = 233280
+  const n = ((Math.floor(v) % m) + m) % m
+  return ((n * n * 7919 + n * 104729 + 49297) % m) / m
+}
+
 const FUNCTIONS: Record<string, (...a: unknown[]) => unknown> = {
   count: (v) => (typeof v === 'string' ? v.length : list(v).length),
   sum: (v, f) => list(v).reduce((n: number, x) => n + (num(f === undefined ? x : get(x, f)) ?? 0), 0),
@@ -55,6 +62,10 @@ const FUNCTIONS: Record<string, (...a: unknown[]) => unknown> = {
   floor: (v) => (num(v) === null ? null : Math.floor(num(v)!)),
   ceil: (v) => (num(v) === null ? null : Math.ceil(num(v)!)),
   abs: (v) => (num(v) === null ? null : Math.abs(num(v)!)),
+  sin: (v) => (num(v) === null ? null : Math.sin(num(v)!)),
+  cos: (v) => (num(v) === null ? null : Math.cos(num(v)!)),
+  pow: (v, n) => (num(v) === null || num(n) === null ? null : fin(Math.pow(num(v)!, num(n)!))),
+  noise: (v) => (num(v) === null ? null : noise(num(v)!)),
   fixed: (v, d) => (num(v) === null ? '' : num(v)!.toFixed(Math.max(0, Math.min(6, num(d) ?? 0)))),
   upper: (v) => toText(v).toUpperCase(),
   lower: (v) => toText(v).toLowerCase(),

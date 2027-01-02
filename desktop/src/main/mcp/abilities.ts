@@ -368,6 +368,7 @@ url must be on one of the connection's hosts. events: names from list_events, or
         on: { type: 'object', description: 'Event name (or "lights.*") to actions, run while the page is open.' },
         center: { type: 'boolean' },
         scroll: { type: 'boolean' },
+        full: { type: 'boolean' },
         awake: { type: 'boolean' },
         body: { type: 'object', description: 'The root node.' },
         show: { type: 'boolean', description: 'Open it on the phone now. A new page opens unless this is false; a changed one updates in place unless it’s true.' },

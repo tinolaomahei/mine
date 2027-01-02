@@ -34,7 +34,7 @@ import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/co
 import { ShareHost, showSharePlan } from '@/components/ShareDialog'
 import { useShare } from '@/lib/useShare'
 import { useMobile } from '@/lib/useMobile'
-import { PhoneAsking } from '@/components/Phone'
+import { PhoneAsking, PhoneFiles } from '@/components/Phone'
 import { SHARE_EVERY, type ShareEvery } from '@shared/share'
 import { useCollections } from '@/lib/useCollections'
 import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
@@ -5987,6 +5987,7 @@ export default function App() {
       <div className="flex h-full flex-col">
         <ThemeWatch />
         <PhoneAsking asking={mobile?.asking ?? null} />
+        <PhoneFiles files={mobile?.files ?? []} onAdd={(files) => addTo(draftFor.current, { files })} />
         <ConfirmHost />
         <ShareHost />
         {editing?.kind === 'agent' && hereScreen && harness && (

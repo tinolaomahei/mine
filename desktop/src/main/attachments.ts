@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, extname, isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { app, clipboard, dialog, ipcMain, type BrowserWindow } from 'electron'
 import type { Answer, Attachment } from '@shared/ipc'
 import { namesOfStored } from './conversations'
@@ -74,6 +74,20 @@ function describe(path: string): Attachment {
   const name = basename(path) || path
   if (st.isDirectory()) return { path, name, kind: 'folder' }
   return { path, name, kind: IMAGE.test(extname(path)) && st.size <= IMAGE_MAX ? 'image' : 'file', size: st.size }
+}
+
+/** Keep something that came with no path of its own, the way a picture dragged from a web page is. */
+export function keepBytes(name: string, bytes: Uint8Array): Attachment {
+  if (bytes.byteLength > SAVE_MAX) throw new Error('That’s too big to add. Save it to a file first, then add the file.')
+  const path = place(name)
+  writeFileSync(path, bytes)
+  return describe(path)
+}
+
+/** Delete something kept that way. Nothing else is ever touched. */
+export function dropBytes(path: string) {
+  const own = dirname(path)
+  if (dirname(own) === dir) rmSync(own, { recursive: true, force: true })
 }
 
 function describeAll(paths: string[]): { files: Attachment[]; error?: string } {
@@ -197,10 +211,7 @@ export function wireAttachments(getWin: () => BrowserWindow | undefined) {
   // something with no path of its own: a picture dragged out of a web page
   ipcMain.handle('attachments:save', (_e, name: string, bytes: Uint8Array): Answer<Attachment> => {
     try {
-      if (bytes.byteLength > SAVE_MAX) throw new Error('That’s too big to add. Save it to a file first, then add the file.')
-      const path = place(String(name))
-      writeFileSync(path, bytes)
-      return { ok: true, value: describe(path) }
+      return { ok: true, value: keepBytes(String(name), bytes) }
     } catch (err) {
       return { ok: false, error: (err as Error).message }
     }

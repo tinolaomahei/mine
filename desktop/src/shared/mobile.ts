@@ -1,5 +1,6 @@
 import { EVENT_NAME, isPattern, type BusEvent } from './bus'
 import { checkText } from './expr'
+import type { Attachment } from './ipc'
 
 // Phone pages: screens an agent makes for the mine app on the person's phone
 // (../../android). A page is data, never code: a tree of the primitives below,
@@ -28,6 +29,7 @@ export type MobilePage = {
   on?: Record<string, MobileAction[]>
   center?: boolean
   scroll?: boolean
+  full?: boolean
   awake?: boolean
   body: MobileNode
 }
@@ -37,7 +39,10 @@ export type MobilePage = {
 type Kind = 'text' | 'number' | 'flag' | 'color' | 'icon' | 'node' | 'nodes' | 'actions' | 'key' | 'size' | 'any' | readonly string[]
 type Props = Record<string, Kind>
 
-const COMMON: Props = { if: 'text', grow: 'number', width: 'size', height: 'size', pad: 'number', color: 'color' }
+const COMMON: Props = {
+  if: 'text', grow: 'number', width: 'size', height: 'size', pad: 'number', color: 'color',
+  scale: 'text', scaleX: 'text', scaleY: 'text', moveX: 'text', moveY: 'text', turn: 'text', opacity: 'text',
+}
 const BOX: Props = {
   children: 'nodes',
   gap: 'number',
@@ -46,6 +51,8 @@ const BOX: Props = {
   fill: 'color',
   round: 'number',
   tap: 'actions',
+  press: 'actions',
+  lit: 'color',
 }
 
 export const NODES: Record<string, { what: string; props: Props; needs?: string[] }> = {
@@ -83,8 +90,8 @@ export const NODES: Record<string, { what: string; props: Props; needs?: string[
   slider: { what: 'a slider; change runs when it’s let go', props: { label: 'text', bind: 'key', value: 'text', min: 'number', max: 'number', step: 'number', change: 'actions' } },
   choice: { what: 'pick one of a few', props: { options: 'any', bind: 'key', value: 'text', change: 'actions' }, needs: ['options'] },
   list: {
-    what: 'one item node per document in a collection (or per entry in an array); inside it, item is the document and index its place',
-    props: { from: 'any', where: 'any', sort: 'text', desc: 'flag', limit: 'number', item: 'node', empty: 'text', gap: 'number' },
+    what: 'one item node per document in a collection (or per entry in an array, or that many times for a number), top to bottom, or side by side with across; inside it, item is the document and index its place',
+    props: { from: 'any', where: 'any', sort: 'text', desc: 'flag', limit: 'number', across: 'flag', item: 'node', empty: 'text', gap: 'number' },
     needs: ['from', 'item'],
   },
   progress: { what: 'a bar, value 0 to 1', props: { value: 'text', label: 'text' }, needs: ['value'] },
@@ -103,7 +110,7 @@ export const ACTIONS: Record<string, { what: string; props: Props; needs?: strin
   open: { what: 'go to another page', props: { page: 'text' }, needs: ['page'] },
   back: { what: 'go back', props: {} },
   toast: { what: 'show a short message', props: { text: 'text' }, needs: ['text'] },
-  buzz: { what: 'a short vibration', props: {} },
+  buzz: { what: 'a short vibration', props: { strength: ['light', 'medium', 'strong'] } },
   link: { what: 'open an https address in the phone’s browser', props: { url: 'text' }, needs: ['url'] },
 }
 
@@ -127,7 +134,7 @@ export const COLORS = {
   'on-success': 'on-success',
 } as const
 
-const ROOTS = ['state', 'data', 'item', 'index', 'value', 'event']
+const ROOTS = ['state', 'data', 'item', 'index', 'value', 'event', 'clock']
 
 // --- checking one ------------------------------------------------------------------
 
@@ -145,14 +152,14 @@ export function checkPage(page: unknown): { errors: string[]; icons: string[] } 
     if (errors.length < 30) errors.push(`${at}: ${what}`)
   }
   if (!isObj(page)) return { errors: ['A page is a JSON object.'], icons: [] }
-  const known = ['title', 'icon', 'data', 'state', 'on', 'center', 'scroll', 'awake', 'body']
+  const known = ['title', 'icon', 'data', 'state', 'on', 'center', 'scroll', 'full', 'awake', 'body']
   for (const k of Object.keys(page)) if (!known.includes(k)) say(k, `a page has no ${k}; it has ${known.join(', ')}`)
   if (typeof page.title !== 'string' || !page.title.trim()) say('title', 'give the page a title')
   if (page.icon !== undefined) {
     if (typeof page.icon !== 'string' || hasFill(page.icon)) say('icon', 'a Lucide icon’s name')
     else icons.add(page.icon)
   }
-  for (const k of ['center', 'scroll', 'awake']) if (page[k] !== undefined && typeof page[k] !== 'boolean') say(k, 'true or false')
+  for (const k of ['center', 'scroll', 'full', 'awake']) if (page[k] !== undefined && typeof page[k] !== 'boolean') say(k, 'true or false')
   const data = Array.isArray(page.data) ? page.data.map(String) : []
   if (page.data !== undefined && !Array.isArray(page.data)) say('data', 'a list of collection names')
   for (const c of data) if (!COLLECTION.test(c)) say('data', `“${c}” isn’t a collection name`)
@@ -355,6 +362,8 @@ export function describeStep(s: ReactionStep): string {
 // --- what the window shows ------------------------------------------------------------
 
 export type Phone = { id: string; name: string; model: string; pairedAt: number; lastSeen: number; connected: boolean }
+/** Something the person shared from their phone, waiting for them to say what to do with it. */
+export type PhoneFile = { id: string; from: string; file: Attachment }
 export type ReactionInfo = Reaction & { needsOk: boolean; steps: string[]; lastRun?: number; lastError?: string }
 export type MobileState = {
   /** Whether phones on this network can find this computer. */
@@ -366,6 +375,7 @@ export type MobileState = {
   /** A phone asking to connect. Only the person's click lets it in. */
   asking: { id: string; name: string; model: string; code: string } | null
   phones: Phone[]
+  files: PhoneFile[]
   pages: { name: string; title: string; icon?: string; error?: string }[]
   reactions: ReactionInfo[]
   recent: BusEvent[]
@@ -381,20 +391,23 @@ const listOf = (o: Record<string, { what: string; props: Props; needs?: string[]
 
 export const MOBILE_GUIDE = `A phone page is a native screen in the mine app on the person's Android phone. You describe it as JSON; mine checks it and sends it over the local network, and it shows at once: no build, no install, no loading. It's data, not code, so it needs no approval. Saving a page again under the same name changes it in place, keeping what the person had typed.
 
-A page: { title, icon?, data?: ["todos"], state?: { count: 0 }, center?: true, scroll?: false, awake?: true, on?: { "lights.changed": [actions] }, body: node }
+A page: { title, icon?, data?: ["todos"], state?: { count: 0 }, center?: true, scroll?: false, full?: true, awake?: true, on?: { "lights.changed": [actions] }, body: node }
 - data: collections it reads or changes. They stay in step with mine both ways, and are kept on the phone so the page opens full.
 - state: the page's own values, with what they start as. Gone when the app closes; keep lasting things in data.
 - center: put the content in the middle of the screen. Pages scroll by default; scroll: false makes the body fill the screen exactly, so grow shares out the height (a remote control, a big pad of buttons). awake keeps the screen on.
+- full: the page has the whole screen, edge to edge: no title, no margins, no status bar. Its body’s fill covers everything. Give it its own way out (a back action); the phone’s back gesture works too.
 
 Nodes, each { "type": …, …props } (* is required):
 ${listOf(NODES)}
 Every node also takes: if (shows only when it's true), grow (share of the space left in a row or column), width and height (dp, or "fill"), pad, color.
+Motion, on every node: scale, scaleX, scaleY (1 is its own size), moveX, moveY (dp), turn (degrees) and opacity (0 to 1), each a number or a {{ }}. They change how it's drawn, never the layout, so they're cheap enough to change every frame. Move things with clock, the seconds since the page opened: "scale": "{{ 1 + 0.1 * sin(clock * 3) }}". To play something once when it happens, keep the moment in state ({ "do": "set", "key": "at", "value": "{{ clock }}" }) and fade from it: "opacity": "{{ max(0, 1 - (clock - state.at) * 4) }}". Read clock only in these props where you can; anywhere else it redraws that part every frame.
+Touch, on column, row and card: press runs as the finger lands, tap when it lifts, and lit is the fill while it's held. Use press for what has to feel instant.
 Colours: ${Object.keys(COLORS).join(', ')}, or #rrggbb. Prefer the names: they follow mine's theme in light and dark. Icons are Lucide names ("lightbulb", "play").
 
 Actions, in tap, hold, change, submit and on. Each { "do": …, …props }, run in order, and each takes if:
 ${listOf(ACTIONS)}
 
-Values: any text can hold {{ }}: {{ state.count + 1 }}, {{ count(where(data.todos, 'done', false)) }} left, {{ item.done ? 'Done' : 'To do' }}. On its own it keeps its type (a number stays a number). It reads state, data.<collection> (an array; data['my-list'] if its name has a dash), item and index in a list, value in change (the new value), and event.data in on. There's + - * / % == != < > && || ! ? : and count, sum(list, 'field'), avg, min, max, where(list, 'field', value), first, last, round, floor, ceil, abs, fixed(n, places), upper, lower, text, number, join(list, ', ', 'field'), contains, date(time), time(time).
+Values: any text can hold {{ }}: {{ state.count + 1 }}, {{ count(where(data.todos, 'done', false)) }} left, {{ item.done ? 'Done' : 'To do' }}. On its own it keeps its type (a number stays a number). It reads state, data.<collection> (an array; data['my-list'] if its name has a dash), item and index in a list, clock, value in change (the new value), and event.data in on. There's + - * / % == != < > && || ! ? : and count, sum(list, 'field'), avg, min, max, where(list, 'field', value), first, last, round, floor, ceil, abs, fixed(n, places), upper, lower, text, number, join(list, ', ', 'field'), contains, date(time), time(time), sin, cos (radians), pow(n, power), noise(n) (0 to 1, looks random, always the same for the same n).
 
 Events join the phone and the computer. emit on a page sends one; mine hands it to everything listening: reactions (save_reaction: run a command, call a service, tell the agent, change data), widgets (mine.events.on, with "events" in widget.json) and other phones' pages. Going the other way, emit_event, a reaction's emit, a command's or a widget's mine.events.emit reach the page that's open, in its on. When a reaction finishes, the page that set it off gets "<event>.done" with event.data.ok, event.data.result and event.data.error, so it can say how it went. Make names up as you need them: lowercase words joined with dots. If the phone isn't connected an event waits a few seconds, then the person is told it didn't go; keep: true makes it wait as long as it takes.
 

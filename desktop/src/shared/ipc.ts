@@ -600,6 +600,10 @@ export interface MineApi {
     /** Only ever the person's click, with the steps they were shown. */
     approveReaction(id: string, steps: string[]): Promise<Answer>
     removeReaction(id: string): Promise<Answer<boolean>>
+    /** Copy files the phone sent to Downloads; answers where they are. */
+    saveFiles(ids: string[]): Promise<Answer<string[]>>
+    /** They've been dealt with. discard deletes them; otherwise they're on a message now. */
+    clearFiles(ids: string[], discard: boolean): Promise<Answer>
     onChange(cb: (s: MobileState) => void): () => void
   }
   share: {

@@ -12,7 +12,10 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.pow
+import kotlin.math.sin
 
 // The small language pages use to put values in text, the same as
 // desktop/src/shared/expr.ts. spec/mobile-expressions.json holds cases both must
@@ -88,6 +91,13 @@ private fun List<Any?>.at(i: Int) = getOrNull(i)
 private fun sum(v: Any?, field: Any?, by: Boolean) = v.arr().sumOf { num(if (by) get(it, field) else it) ?: 0.0 }
 private fun one(a: List<Any?>, f: (Double) -> Double): Any? = num(a.at(0))?.let(f)
 
+/** A number from 0 to 1 that looks random but is always the same for the same whole number. */
+private fun noise(v: Double): Double {
+    val m = 233280.0
+    val n = ((floor(v) % m) + m) % m
+    return ((n * n * 7919 + n * 104729 + 49297) % m) / m
+}
+
 private val FUNCTIONS: Map<String, (List<Any?>) -> Any?> = mapOf(
     "count" to { a -> ((a.at(0) as? String)?.length ?: a.at(0).arr().size).toDouble() },
     "sum" to { a -> sum(a.at(0), a.at(1), a.size > 1) },
@@ -101,6 +111,10 @@ private val FUNCTIONS: Map<String, (List<Any?>) -> Any?> = mapOf(
     "floor" to { a -> one(a, ::floor) },
     "ceil" to { a -> one(a, ::ceil) },
     "abs" to { a -> one(a, ::abs) },
+    "sin" to { a -> one(a, ::sin) },
+    "cos" to { a -> one(a, ::cos) },
+    "pow" to { a -> num(a.at(0))?.let { x -> num(a.at(1))?.let { y -> x.pow(y).takeIf { it.isFinite() } } } },
+    "noise" to { a -> one(a, ::noise) },
     "fixed" to { a ->
         num(a.at(0))?.let { BigDecimal(it).setScale((num(a.at(1)) ?: 0.0).toInt().coerceIn(0, 6), RoundingMode.HALF_UP).toPlainString() } ?: ""
     },

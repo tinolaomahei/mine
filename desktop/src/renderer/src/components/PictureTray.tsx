@@ -8,7 +8,7 @@ import { FileLabel } from './Attachments'
 // ("Add it to your message?"), and the pictures, files and folders already
 // added, each with a way to take it off again. They go with the next message.
 
-function usePicture(path: string) {
+export function usePicture(path: string) {
   const [src, setSrc] = useState<string | null>(null)
   useEffect(() => {
     let live = true

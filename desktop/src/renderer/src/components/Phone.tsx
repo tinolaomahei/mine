@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
 import { ShieldQuestion, Smartphone, Trash2 } from 'lucide-react'
-import type { MobileState } from '@shared/mobile'
+import type { Attachment } from '@shared/ipc'
+import type { MobileState, PhoneFile } from '@shared/mobile'
+import { FileLabel } from '@/components/Attachments'
+import { usePicture } from '@/components/PictureTray'
 import { Row } from '@/components/Settings'
+import { useCommands } from '@/lib/abilities'
 import { cn } from '@/lib/utils'
 
-// The person's phone: the card that lets one in, and its part of Settings.
+// The person's phone: the card that lets one in, the card for what it sends, and its part of Settings.
 // Letting a phone in and OKing a reaction are only ever clicks here.
 
 const btn = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[0.8125rem] font-semibold whitespace-nowrap transition-colors disabled:opacity-60'
@@ -46,6 +50,129 @@ export function PhoneAsking({ asking }: { asking: MobileState['asking'] }) {
           Not now
         </button>
       </div>
+    </section>
+  )
+}
+
+function FromPhone({ file }: { file: Attachment }) {
+  const src = usePicture(file.path)
+  if (file.kind === 'image')
+    return (
+      <li className="h-44 min-w-12 shrink-0 overflow-hidden rounded-lg border border-rule bg-paper-2" title={file.name}>
+        {src && <img src={src} alt={file.name} className="mx-auto h-full w-auto max-w-72 object-contain" />}
+      </li>
+    )
+  return (
+    <li className="flex h-14 max-w-full min-w-0 items-center gap-2 rounded-lg border border-rule bg-paper-2 px-3" title={file.name}>
+      <FileLabel file={file} />
+    </li>
+  )
+}
+
+/** What the person shared from their phone: to go on their message, be saved here, or go. */
+export function PhoneFiles({ files, onAdd }: { files: PhoneFile[]; onAdd: (files: Attachment[]) => void }) {
+  const [saved, setSaved] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const ids = files.map((f) => f.id)
+  const key = ids.join()
+  useEffect(() => setError(null), [key])
+  const act = async (what: string) => {
+    if (!files.length) throw new Error('There’s nothing from your phone waiting.')
+    if (what !== 'add' && what !== 'save' && what !== 'discard') throw new Error('Add it to the message, save it or discard it?')
+    setBusy(true)
+    try {
+      if (what === 'save') {
+        const r = await window.mine.mobile.saveFiles(ids)
+        if (!r.ok) throw new Error(r.error)
+        setSaved(r.value)
+        return 'Saved to Downloads'
+      }
+      if (what === 'add') onAdd(files.map((f) => f.file))
+      const r = await window.mine.mobile.clearFiles(ids, what === 'discard')
+      if (!r.ok) throw new Error(r.error)
+      return what === 'add' ? 'Added to your message' : 'Discarded'
+    } finally {
+      setBusy(false)
+    }
+  }
+  const click = (what: string) => void act(what).catch((err: Error) => setError(err.message))
+  useCommands(
+    files.length
+      ? [
+          {
+            name: 'take-from-phone',
+            title: 'What to do with what your phone sent',
+            description: 'Deal with the pictures or files the person just shared from their phone, which are waiting on a card: put them on the message, save them to Downloads on this computer, or discard them.',
+            examples: ['add it to my message', 'save that to this PC', 'download the screenshot from my phone', 'discard what my phone sent'],
+            params: {
+              what: {
+                description: 'What to do with them',
+                options: [
+                  { value: 'add', description: 'Put them on the message being written' },
+                  { value: 'save', description: 'Save them to Downloads on this computer' },
+                  { value: 'discard', description: 'Delete them from this computer. The phone keeps its own.' },
+                ],
+              },
+            },
+            canUndo: false,
+            run: async ({ what }, _said, from) => {
+              if (from === 'agent') throw new Error('What comes from the person’s phone is theirs to deal with, on the card mine shows.')
+              return { say: await act(what), quiet: true }
+            },
+          },
+        ]
+      : [],
+  )
+  if (!files.length && !saved.length) return null
+  return (
+    <section
+      role="dialog"
+      aria-label={files.length ? `From ${files[0].from}` : 'Saved to Downloads'}
+      className="fixed top-16 right-4 z-50 w-[min(24rem,calc(100vw-2rem))] rounded-2xl border border-rule bg-surface p-4 shadow-xl"
+    >
+      {files.length ? (
+        <>
+          <p className="flex items-center gap-2 text-[0.9375rem] font-semibold">
+            <Smartphone className="size-4 shrink-0 text-bloom-deep" aria-hidden="true" />
+            <span className="truncate">{files.length > 1 ? `${files.length} files from ${files[0].from}` : `From ${files[0].from}`}</span>
+          </p>
+          <ul className="scroll-soft mt-3 flex max-h-72 flex-wrap gap-2 overflow-y-auto">
+            {files.map((f) => (
+              <FromPhone key={f.id} file={f.file} />
+            ))}
+          </ul>
+          {error && <p className="mt-2 text-[0.8125rem] text-signal">{error}</p>}
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            <button type="button" disabled={busy} onClick={() => click('add')} className={solid}>
+              Add to message
+            </button>
+            <button type="button" disabled={busy} onClick={() => click('save')} className={quiet}>
+              Save to this PC
+            </button>
+            <button type="button" disabled={busy} onClick={() => click('discard')} className={cn(btn, 'text-muted-foreground hover:bg-paper-2 hover:text-ink')}>
+              Discard
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="flex items-center gap-1.5">
+          <p className="min-w-0 flex-1 text-[0.9375rem] font-semibold">Saved to Downloads</p>
+          <button
+            type="button"
+            onClick={() => {
+              void window.mine.commands.reveal(saved[0])
+              setSaved([])
+            }}
+            className={quiet}
+          >
+            Show in folder
+          </button>
+          <button type="button" onClick={() => setSaved([])} className={cn(btn, 'text-muted-foreground hover:bg-paper-2 hover:text-ink')}>
+            Done
+          </button>
+        </div>
+      )}
     </section>
   )
 }

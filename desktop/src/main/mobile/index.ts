@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, extname, join } from 'node:path'
-import { app, ipcMain, nativeTheme, type BrowserWindow } from 'electron'
+import { dirname, extname, join, parse } from 'node:path'
+import { app, ipcMain, nativeTheme, Notification, type BrowserWindow } from 'electron'
 import { eventFits, type BusEvent } from '@shared/bus'
 import { parseColor, toHex } from '@shared/color'
-import { COLORS, MOBILE_PORT, MOBILE_VERSION, type MobilePage, type MobileState, type Phone } from '@shared/mobile'
+import { COLORS, MOBILE_PORT, MOBILE_VERSION, type MobilePage, type MobileState, type Phone, type PhoneFile } from '@shared/mobile'
 import { approve, forget, hashOf, isApproved } from '../approvals'
+import { dropBytes, keepBytes } from '../attachments'
 import { listenToBus, recentEvents, sendEvent } from '../bus'
 import { FILE_TYPES, filePath } from '../data-files'
 import { dataCall, type Doc } from '../data-store'
@@ -15,6 +16,7 @@ import { getSecret, setSecret } from '../secrets'
 import { themeState } from '../theme'
 import { addresses, closeLink, linkPort, openLink, type Line, type Message } from './link'
 import { allPages, brokenPages, hasPage, loadPages, pageData, removePage, savePage } from './pages'
+import { Parcels } from './parcels'
 import { newKey, type KeyPair } from './secure'
 
 // The person's phone: the mine app on it (../../../../android) connects over
@@ -28,6 +30,8 @@ import { newKey, type KeyPair } from './secure'
 //   them. Who's been let in is signed like any approval (approvals.ts).
 // - A phone reads and changes only collections its pages list, and sends
 //   events. It can't run anything: what an event does is a reaction's job.
+// - A file it sends waits on a card for the person. No agent sees it until they
+//   put it on a message.
 
 type SavedPhone = Omit<Phone, 'connected'> & { key: string }
 type Saved = { on: boolean; id: string; phones: SavedPhone[] }
@@ -49,6 +53,12 @@ let asking: { id: string; line: Line; name: string; model: string } | null = nul
 const refused = new Map<string, number>()
 /** Events already taken from phones, so one sent again after a dropped line happens once. */
 const taken = new Map<string, { ok: boolean; error?: string }>()
+
+const parcels = new Parcels()
+/** What the phone sent that the person hasn't dealt with. */
+let files: PhoneFile[] = []
+const FILES = 30
+let rang = 0
 
 const phoneId = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 16)
 const allowed = (key: string) => store.phones.some((p) => p.key === key) && isApproved('phone', phoneId(key), hashOf(key))
@@ -89,6 +99,7 @@ export function mobileState(): MobileState {
     ...(error ? { error } : {}),
     asking: asking ? { id: asking.id, name: asking.name, model: asking.model, code: asking.line.code } : null,
     phones: store.phones.map(({ key, ...p }) => ({ ...p, connected: live.has(key) })),
+    files,
     pages: [
       ...allPages().map((p) => ({ name: p.name, title: p.page.title, ...(p.page.icon ? { icon: p.page.icon } : {}) })),
       ...brokenPages().map((b) => ({ name: b.name, title: b.name, error: b.error })),
@@ -252,12 +263,78 @@ function sendPicture(s: Session, src: string) {
   s.line.send({ t: 'file', src, type, bytes: readFileSync(at).toString('base64') })
 }
 
+/** A piece of a file the person shared from their phone. */
+function takeFile(s: Session, m: Message) {
+  if (files.length >= FILES) return s.line.send({ t: 'sent', id: m.id, have: 0, error: 'There’s a lot from your phone waiting already. Deal with that on the computer first.' })
+  const { file, ...answer } = parcels.take(s.phone.id, m)
+  if (file) {
+    try {
+      files = [...files, { id: randomUUID(), from: s.phone.name, file: keepBytes(file.name || 'file', file.bytes) }]
+    } catch (err) {
+      console.error('Keeping a file from the phone failed:', err)
+      return s.line.send({ t: 'sent', id: answer.id, have: 0, error: 'The computer couldn’t keep it.' })
+    }
+    ring(s.phone.name)
+    mobileChanged()
+  }
+  s.line.send({ t: 'sent', ...answer })
+}
+
+/** Say something came, when mine isn't what they're looking at. Several at once are one. */
+function ring(from: string) {
+  const w = getWin()
+  const last = rang
+  rang = Date.now()
+  if (!w || w.isDestroyed() || w.isFocused() || rang - last < 5_000) return
+  w.flashFrame(true)
+  try {
+    const n = new Notification({ title: `From ${from}`, body: 'Add it to your message, or save it to this computer.' })
+    n.on('click', () => {
+      if (w.isDestroyed()) return
+      if (w.isMinimized()) w.restore()
+      w.show()
+      w.focus()
+    })
+    n.show()
+  } catch {
+    /* notifications aren't available here */
+  }
+}
+
+/** Copy to Downloads, never over something that's there. */
+function saveFiles(ids: string[]) {
+  const to = (name: string) => join(app.getPath('downloads'), name)
+  return files
+    .filter((f) => ids.includes(f.id))
+    .map(({ id, file }) => {
+      const { name, ext } = parse(file.name)
+      for (let n = 1; ; n++) {
+        const path = to(n === 1 ? file.name : `${name} (${n})${ext}`)
+        try {
+          copyFileSync(file.path, path, constants.COPYFILE_EXCL)
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST' && n < 1000) continue
+          throw err
+        }
+        clearFiles([id], true)
+        return path
+      }
+    })
+}
+
+function clearFiles(ids: string[], discard: boolean) {
+  if (discard) for (const f of files) if (ids.includes(f.id)) dropBytes(f.file.path)
+  files = files.filter((f) => !ids.includes(f.id))
+  mobileChanged()
+}
+
 function take(line: Line, m: Message) {
   const s = sessions.get(line)
   if (!s) return
   if (m.t === 'have') catchUp(s, m)
   else if (m.t === 'event' || m.t === 'change') takeEvent(s, m)
   else if (m.t === 'file') sendPicture(s, String(m.src))
+  else if (m.t === 'send') takeFile(s, m)
   else if (m.t === 'leave') forgetPhone(s.phone.id)
 }
 
@@ -348,6 +425,7 @@ async function start() {
         const s = sessions.get(line)
         if (s) {
           s.phone.lastSeen = Date.now()
+          parcels.drop(s.phone.id)
           sessions.delete(line)
           save()
         }
@@ -411,6 +489,8 @@ export function wireMobile(win: () => BrowserWindow | undefined) {
   h('forget', (id: string) => forgetPhone(String(id)))
   h('open', (name: string) => openOnPhone(String(name)))
   h('remove-page', (name: string) => dropPage(String(name)))
+  h('save-files', (ids: string[]) => saveFiles(ids.map(String)))
+  h('clear-files', (ids: string[], discard: boolean) => clearFiles(ids.map(String), discard === true))
   h('remove-reaction', (id: string) => removeReaction(String(id)))
 }
 
@@ -438,7 +518,8 @@ export function stopMobile() {
 export function mobilePipe(screenOf: (req: Record<string, any>) => string | null) {
   return {
     mobile: () => {
-      const s = mobileState()
+      // what the phone sent is the person's until they give it to an agent
+      const { files: _theirs, ...s } = mobileState()
       return { ...s, asking: !!s.asking, pages: s.pages.map((p) => ({ ...p, page: allPages().find((x) => x.name === p.name)?.page })) }
     },
     savePage: (req: Record<string, any>) => {

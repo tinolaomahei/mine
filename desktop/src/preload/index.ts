@@ -296,6 +296,8 @@ const api: MineApi = {
     removePage: (page) => ipcRenderer.invoke('mobile:remove-page', page),
     approveReaction: (id, steps) => ipcRenderer.invoke('mobile:approve-reaction', id, steps),
     removeReaction: (id) => ipcRenderer.invoke('mobile:remove-reaction', id),
+    saveFiles: (ids) => ipcRenderer.invoke('mobile:save-files', ids),
+    clearFiles: (ids, discard) => ipcRenderer.invoke('mobile:clear-files', ids, discard),
     onChange: (cb) => listen<MobileState>('mobile:changed', cb),
   },
   agent: {

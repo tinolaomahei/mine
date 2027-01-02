@@ -11,6 +11,8 @@ How pages, events and the link work is written down in [`../spec/mine-mobile.md`
 3. Check both show the same code, and click Connect on the computer.
 4. Ask mine for something on your phone: "put a button on my phone that starts my focus timer".
 
+To send something to the computer, share it to mine from any app: a screenshot, photos, a PDF. A card there asks whether to put it on your message or save it.
+
 Windows may ask whether mine can use the network the first time. It has to be allowed on private networks. If your network keeps devices apart (guest Wi-Fi often does), the two can't find each other.
 
 ## Building it
@@ -31,6 +33,7 @@ Release builds are signed with the debug key for now, so they're for your own ph
 app/src/main/java/computer/mine/android/
   Mine.kt           what the app knows (the computer, pages, data, what's on screen) and what actions do
   Disk.kt           all of that kept on the phone, so it opens full
+  Outbox.kt         what was shared to mine from another app, on its way to the computer
   Pictures.kt       pictures a page shows, fetched over the link and kept
   link/             finding the computer, the handshake, and staying connected
   page/Page.kt      a page as the phone holds it
@@ -41,4 +44,5 @@ app/src/main/java/computer/mine/android/
 
 - The `{{ }}` language is written twice, here and in `../desktop/src/shared/expr.ts`. Both are tested on the same cases, in `../spec/mobile-expressions.json`. Change all three together.
 - A new part or action goes in `NODES` or `ACTIONS` in `../desktop/src/shared/mobile.ts` (which checks it and tells agents about it) and in `PageView.kt` or `Mine.act` here. A phone that hasn't been updated shows a line saying so in its place.
+- The app holds no feature of its own. A part is something many pages could use; anything particular is made in a page, from parts, motion (`scaleY`, `opacity` and the rest) and `clock`.
 - A value is read where it's drawn, so a change redraws that one thing. A page that scrolls is a lazy list, and so is a list on it. Keep it that way: it's why a thousand rows scroll smoothly.

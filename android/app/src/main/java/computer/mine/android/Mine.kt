@@ -3,6 +3,7 @@ package computer.mine.android
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -78,6 +79,14 @@ class Mine(private val app: Context) {
     private val unsent = LinkedHashMap<String, Unsent>()
     val pictures = Pictures(app) { src -> link.send(mapOf("t" to "file", "src" to src)) }
 
+    private val outbox: Outbox = Outbox(app, { computer?.name ?: "your computer" }, { link.send(it) }, { toast = it })
+
+    /** Shared to mine from another app. */
+    fun share(uris: List<Uri>) {
+        if (computer == null) toast = "Connect to your computer first, then share it again."
+        else outbox.add(uris)
+    }
+
     val reading = Lookup { data[it] ?: emptyList<Any?>() }
 
     private val keys: Keys = disk.read("key").str()?.let { runCatching { Keys.load(it) }.getOrNull() }
@@ -88,8 +97,12 @@ class Mine(private val app: Context) {
     private val link = Link(keys, mapOf("name" to phoneName, "model" to "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"), object : LinkEvents {
         override fun waiting(name: String, code: String) = onMain { status = Status.Waiting(name, code) }
         override fun on(computer: Computer) = onMain { connected(computer) }
-        override fun off() = onMain { if (status == Status.On || status is Status.Waiting) status = Status.Connecting }
+        override fun off() = onMain {
+            outbox.away()
+            if (status == Status.On || status is Status.Waiting) status = Status.Connecting
+        }
         override fun ended(why: String, forget: Boolean) = onMain {
+            outbox.away()
             if (forget) clear()
             status = Status.Ended(why)
         }
@@ -135,6 +148,7 @@ class Mine(private val app: Context) {
 
     private val goQuiet = Runnable {
         link.stop()
+        outbox.away()
         if (status == Status.On) status = Status.Connecting
     }
 
@@ -187,6 +201,7 @@ class Mine(private val app: Context) {
         unsent.clear()
         raw.clear()
         pictures.clear()
+        outbox.clear()
         disk.names().filter { it != "key" }.forEach(disk::remove)
         look = Look()
     }
@@ -200,6 +215,7 @@ class Mine(private val app: Context) {
         unsent.values.forEach { link.send(it.message) }
         link.send(mapOf("t" to "have", "pages" to pages.associate { it.name to it.hash }, "data" to revs.toMap()))
         pictures.askAgain()
+        outbox.connected()
     }
 
     // --- what the computer says ------------------------------------------------------
@@ -215,6 +231,7 @@ class Mine(private val app: Context) {
             "event" -> heard(m["name"].str() ?: return, m["data"] ?: emptyMap<String, Any?>())
             "open" -> m["page"].str()?.let { open(it, fresh = true) }
             "file" -> pictures.take(m)
+            "sent" -> outbox.take(m)
             "ack" -> {
                 val u = unsent.remove(m["id"].str()) ?: return
                 if (u.keep) keepUnsent()
@@ -300,7 +317,7 @@ class Mine(private val app: Context) {
     // --- what a tap does -----------------------------------------------------------------
 
     /** Set by the screen: a vibration, and opening a link, need a window. */
-    var buzz: () -> Unit = {}
+    var buzz: (String) -> Unit = {}
     var browse: (String) -> Unit = {}
 
     fun act(actions: List<Map<String, Any?>>, s: Scope) {
@@ -320,7 +337,7 @@ class Mine(private val app: Context) {
                 "open" -> open(text("page"))
                 "back" -> back()
                 "toast" -> toast = text("text")
-                "buzz" -> buzz()
+                "buzz" -> buzz(a["strength"].str() ?: "medium")
                 "link" -> text("url").let { if (it.startsWith("https://")) browse(it) }
             }
         }
