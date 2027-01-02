@@ -111,7 +111,7 @@ export function TitleBar({
   const room = useRoom(bar, left, right)
 
   return (
-    <header ref={bar} className="titlebar relative flex shrink-0 items-center gap-3 border-b border-rule/70">
+    <header ref={bar} className="titlebar on-frame relative flex shrink-0 items-center gap-3">
       <div ref={left} className="flex shrink-0 items-center gap-3">
         <span className="wordmark" role="img" aria-label="mine">
           m

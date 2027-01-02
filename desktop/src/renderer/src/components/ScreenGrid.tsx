@@ -326,7 +326,7 @@ export function ScreenGrid({
                       ? 'border-bloom-deep/60 shadow-[0_18px_40px_-18px_rgb(0_0_0/0.35)]'
                       : picked
                         ? 'border-bloom-deep shadow-[0_0_0_3px_var(--bloom-wash)]'
-                        : 'border-rule group-hover/tile:border-neutral/50',
+                        : 'border-rule/60 shadow-[var(--raise)] group-hover/tile:border-neutral/50',
                   )}
                 >
                   {w ? (

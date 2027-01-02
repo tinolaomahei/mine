@@ -1759,7 +1759,7 @@ function SectionNav({ current, onGo }: { current: SettingsSection; onGo: (s: Set
           aria-current={id === current ? 'true' : undefined}
           className={cn(
             'shrink-0 rounded-full px-3 py-1.5 text-left text-[0.875rem] font-medium whitespace-nowrap transition-colors hover:bg-paper-2 hover:text-ink md:rounded-lg',
-            id === current ? 'bg-paper-2 text-ink' : 'text-muted-foreground',
+            id === current ? 'bg-card text-ink shadow-[var(--raise)]' : 'text-muted-foreground',
           )}
         >
           {label}

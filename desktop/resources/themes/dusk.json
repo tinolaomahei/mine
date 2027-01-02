@@ -4,11 +4,11 @@
   "theme": {
     "name": "Dusk",
     "light": {
-      "background": "oklch(96.5% 0.016 300)",
-      "surface": "oklch(99% 0.008 300)",
-      "subtle": "oklch(93.5% 0.025 300)",
-      "subtle-strong": "oklch(89.5% 0.035 300)",
-      "border": "oklch(85.5% 0.035 300)",
+      "background": "oklch(98.6% 0.006 300)",
+      "surface": "oklch(100% 0 300)",
+      "subtle": "oklch(95% 0.015 300)",
+      "subtle-strong": "oklch(91.5% 0.023 300)",
+      "border": "oklch(88% 0.021 300)",
       "text": "oklch(23% 0.07 295)",
       "text-muted": "oklch(39% 0.07 295)",
       "text-subtle": "oklch(49% 0.06 295)",
@@ -27,11 +27,11 @@
       "code-text": "oklch(95% 0.02 300)"
     },
     "dark": {
-      "background": "oklch(17% 0.014 295)",
-      "surface": "oklch(20.5% 0.017 295)",
-      "subtle": "oklch(23.5% 0.02 295)",
-      "subtle-strong": "oklch(29% 0.024 295)",
-      "border": "oklch(32% 0.024 295)",
+      "background": "oklch(19.5% 0.014 295)",
+      "surface": "oklch(23% 0.017 295)",
+      "subtle": "oklch(26% 0.02 295)",
+      "subtle-strong": "oklch(31.5% 0.024 295)",
+      "border": "oklch(33% 0.024 295)",
       "text": "oklch(95% 0.01 300)",
       "text-muted": "oklch(80% 0.02 300)",
       "text-subtle": "oklch(68% 0.03 300)",

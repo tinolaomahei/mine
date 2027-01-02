@@ -4,11 +4,11 @@
   "theme": {
     "name": "Harbour",
     "light": {
-      "background": "oklch(97.5% 0.008 230)",
-      "surface": "oklch(99.5% 0.004 230)",
-      "subtle": "oklch(94.5% 0.014 228)",
-      "subtle-strong": "oklch(90.5% 0.02 228)",
-      "border": "oklch(86% 0.022 232)",
+      "background": "oklch(98.6% 0.003 230)",
+      "surface": "oklch(100% 0 230)",
+      "subtle": "oklch(95% 0.008 228)",
+      "subtle-strong": "oklch(91.5% 0.013 228)",
+      "border": "oklch(88% 0.013 232)",
       "text": "oklch(24% 0.065 258)",
       "text-muted": "oklch(39% 0.055 252)",
       "text-subtle": "oklch(49% 0.04 245)",
@@ -27,11 +27,11 @@
       "code-text": "oklch(95% 0.012 220)"
     },
     "dark": {
-      "background": "oklch(17% 0.013 245)",
-      "surface": "oklch(20.5% 0.015 245)",
-      "subtle": "oklch(23.5% 0.017 245)",
-      "subtle-strong": "oklch(29% 0.019 245)",
-      "border": "oklch(32% 0.019 245)",
+      "background": "oklch(19.5% 0.013 245)",
+      "surface": "oklch(23% 0.015 245)",
+      "subtle": "oklch(26% 0.017 245)",
+      "subtle-strong": "oklch(31.5% 0.019 245)",
+      "border": "oklch(33% 0.019 245)",
       "text": "oklch(95% 0.008 230)",
       "text-muted": "oklch(80% 0.013 235)",
       "text-subtle": "oklch(68% 0.016 240)",

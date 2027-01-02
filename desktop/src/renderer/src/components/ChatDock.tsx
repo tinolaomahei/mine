@@ -447,7 +447,7 @@ export function ChatDock({
         ref={boxRef}
         {...drop.zone}
         aria-label="Conversation"
-        className="dock-panel relative flex h-full flex-col overflow-hidden border-l border-rule bg-paper"
+        className="dock-panel relative flex h-full flex-col overflow-hidden border-l border-rule/70 bg-paper shadow-[var(--raise-side)]"
         style={{ viewTransitionName: 'mine-chat' }}
       >
         {drop.over && <DropHint />}

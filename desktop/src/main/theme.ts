@@ -28,7 +28,7 @@ export function frameColors(theme: Theme = themeState().theme) {
     const rgb = parseColor(c)
     return rgb ? toHex(rgb) : fallback
   }
-  return { paper: hex(pal.background, '#fdf1f6'), ink: hex(pal.text, '#261224') }
+  return { paper: hex(pal.frame, '#2a1029'), ink: hex(pal['on-frame'], '#f8f0f5') }
 }
 
 export function watchTheme(getWin: () => BrowserWindow | undefined) {
@@ -92,7 +92,7 @@ mine's own look is live and yours to change. Colours (separate light and dark pa
 When asked to restyle mine, or to bring a project's branding into it:
 1. Read the current theme first.
 2. If there is a project, study its brand for real: CSS custom properties, Tailwind config, design tokens, theme files, SVG logos (fill colours), font imports, brand docs. Prefer values the brand actually defines over guesses.
-3. Map the brand onto mine's tokens by role, not by name: background, surface, text, accent, etc. Keep text neutral enough to read; let the brand colour carry accents.
+3. Map the brand onto mine's tokens by role, not by name: background, surface, text, accent, etc. Keep text neutral enough to read; let the brand colour carry accents. mine is layered so its parts read apart: frame (title bar and workspace rail) and sidebar are deep brand colour with on-frame text, board (behind the widgets) is near-neutral, and the conversation and widgets sit on it in page and surface. Leave frame, sidebar, on-frame and board out and mine works them out from the rest; set them only when the brand asks for it.
 4. Design both light and dark. Dark mode is its own palette, not an inversion: near-neutral backgrounds with only a hint of the brand hue, lighter accents, and the same personality.
 5. Pair every fill with what sits on it. Buttons are a fill with text or an icon on top: solid carries on-solid, accent carries on-accent, success carries on-success. Choose each on- colour against its own fill, so it stands far apart from it (in a black-and-white theme, black buttons get white icons and the reverse). Never let a fill and its on- colour match or come close.
 6. Check every contrast result and fix failures before you finish. Then say in a sentence or two what you changed, and offer the obvious next tweak.

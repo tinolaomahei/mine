@@ -6055,7 +6055,7 @@ export default function App() {
             }}
           />
         ) : (
-          <div className="flex min-h-0 flex-1">
+          <div className="flex min-h-0 flex-1 bg-frame">
             {inApp && (
               <WorkspaceRail
                 spaces={spaces}
@@ -6159,7 +6159,7 @@ export default function App() {
                 />
               </div>
             )}
-          <div className="relative min-h-0 min-w-0 flex-1">
+          <div className={cn('relative min-h-0 min-w-0 flex-1 overflow-hidden bg-board', !rail && 'rounded-tl-xl')}>
             {/* the screen stays alive behind a full conversation, so widgets keep their state */}
             {(stage || !full) && inApp && (
               // with the panel open, the screen makes room for it rather than sitting under it

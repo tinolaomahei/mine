@@ -67,7 +67,7 @@ export function WorkspaceRail({
   all: ReactNode
 }) {
   return (
-    <nav aria-label="Workspaces" className="flex w-[3.75rem] shrink-0 flex-col items-center border-r border-rule/70 bg-paper-2">
+    <nav aria-label="Workspaces" className="on-frame flex w-[3.75rem] shrink-0 flex-col items-center">
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-3 [scrollbar-width:none]">
         {spaces.map((w, i) => {
           const here = w.id === current
@@ -89,7 +89,7 @@ export function WorkspaceRail({
                     aria-label={[w.name, ACTIVITY_LABEL[act]].filter(Boolean).join(', ')}
                     className={cn(
                       'grid size-10 place-items-center rounded-xl text-[0.8125rem] font-bold tracking-[-0.01em] transition-colors',
-                      here ? 'bg-solid text-on-solid' : 'bg-paper-3 text-muted-foreground hover:text-ink',
+                      here ? 'bg-bloom text-on-bloom' : 'bg-paper-3 text-muted-foreground hover:text-ink',
                     )}
                   >
                     {Icon ? <Icon className="size-[1.125rem]" /> : initials(w.name)}
@@ -162,8 +162,8 @@ function Row({
         style={depth ? { paddingLeft: 8 + depth * 16 } : undefined}
         className={cn(
           'flex h-8 w-full items-center gap-2 rounded-lg pr-2 pl-2 text-left text-[0.9375rem] transition-colors duration-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus',
-          here ? 'bg-solid text-on-solid' : 'text-muted-foreground hover:bg-paper-3 hover:text-ink',
-          near && !here && 'bg-paper-3 text-ink',
+          here ? 'bg-paper-3 font-semibold text-ink [&_svg]:text-bloom-deep' : 'text-muted-foreground hover:bg-paper-2 hover:text-ink',
+          near && !here && 'bg-paper-2 text-ink',
           news && !here && 'font-semibold text-ink',
         )}
       >
@@ -178,7 +178,7 @@ function Row({
         <span
           className={cn(
             'absolute top-1/2 right-0.5 flex -translate-y-1/2 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100',
-            here && '[&_button]:text-on-solid [&_button]:hover:text-ink',
+            here && '[&_button]:text-ink',
           )}
         >
           {onStop && (
@@ -420,7 +420,7 @@ export function WorkspaceSidebar({
       )
     })
   return (
-    <nav aria-label={workspace.name} className="flex w-[15.5rem] shrink-0 flex-col border-r border-rule/70 bg-paper-2/50">
+    <nav aria-label={workspace.name} className="on-sidebar flex w-[15.5rem] shrink-0 flex-col rounded-tl-xl">
       <div className="flex h-12 shrink-0 items-center gap-0.5 border-b border-rule/70 pr-1.5 pl-2">
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>

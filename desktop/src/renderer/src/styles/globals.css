@@ -72,6 +72,9 @@
   --color-ring: var(--ring);
 
   --color-paper: var(--paper);
+  --color-frame: var(--frame);
+  --color-sidebar: var(--sidebar);
+  --color-board: var(--board);
   --color-paper-2: var(--paper-2);
   --color-paper-3: var(--paper-3);
   --color-surface: var(--surface);
@@ -144,6 +147,60 @@
   :focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
+  }
+}
+
+/* ── the window's layers ───────────────────────────────────────────────────
+ * The frame (title bar, workspaces, sidebar) is the brand, deep. The board is
+ * a quiet step down from the page, and what sits on it is raised. */
+
+/* Everything inside reads these instead of the page's own, so a component
+ * needs no second set of colours to live on the frame. */
+.on-frame,
+.on-sidebar {
+  --paper: var(--frame);
+  --tint: var(--on-frame);
+  --surface: color-mix(in oklch, var(--tint) 7%, var(--paper));
+  --paper-2: color-mix(in oklch, var(--tint) 9%, var(--paper));
+  --paper-3: color-mix(in oklch, var(--tint) 15%, var(--paper));
+  --rule: color-mix(in oklch, var(--tint) 17%, var(--paper));
+  --ink: var(--tint);
+  --muted-ink: color-mix(in oklch, var(--tint) 80%, var(--paper));
+  --neutral: color-mix(in oklch, var(--tint) 66%, var(--paper));
+  --bloom-deep: var(--frame-accent);
+  --bloom-wash: color-mix(in oklch, var(--frame-accent) 20%, var(--paper));
+  --focus: var(--frame-accent);
+
+  /* shadcn's names were worked out at the root, so they're worked out again */
+  --background: var(--paper);
+  --foreground: var(--ink);
+  --muted-foreground: var(--muted-ink);
+  --accent: var(--paper-3);
+  --accent-foreground: var(--ink);
+  --border: var(--rule);
+  --input: var(--rule);
+  --ring: var(--focus);
+  background: var(--paper);
+  color: var(--ink);
+}
+.on-sidebar {
+  --paper: var(--sidebar);
+}
+
+/* the board, and the pages made of cards */
+.stage-pane {
+  background: var(--board);
+}
+
+/* raised off the board: two soft shadows in the text's own hue, never plain grey */
+:root {
+  --raise: 0 1px 2px color-mix(in oklch, var(--ink) 7%, transparent), 0 10px 24px -14px color-mix(in oklch, var(--ink) 24%, transparent);
+  --raise-side: -18px 0 36px -26px color-mix(in oklch, var(--ink) 45%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --raise: 0 1px 0 color-mix(in oklch, var(--ink) 5%, transparent) inset, 0 12px 24px -14px rgb(0 0 0 / 0.6);
+    --raise-side: -18px 0 36px -22px rgb(0 0 0 / 0.7);
   }
 }
 

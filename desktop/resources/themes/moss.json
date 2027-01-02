@@ -4,11 +4,11 @@
   "theme": {
     "name": "Moss",
     "light": {
-      "background": "oklch(96.5% 0.014 95)",
-      "surface": "oklch(98.5% 0.009 95)",
-      "subtle": "oklch(93.5% 0.02 115)",
-      "subtle-strong": "oklch(89.5% 0.028 120)",
-      "border": "oklch(85.5% 0.026 115)",
+      "background": "oklch(98.6% 0.006 95)",
+      "surface": "oklch(100% 0 95)",
+      "subtle": "oklch(95% 0.012 115)",
+      "subtle-strong": "oklch(91.5% 0.018 120)",
+      "border": "oklch(88% 0.016 115)",
       "text": "oklch(24% 0.035 150)",
       "text-muted": "oklch(39% 0.035 145)",
       "text-subtle": "oklch(49% 0.03 138)",
@@ -27,11 +27,11 @@
       "code-text": "oklch(94% 0.02 100)"
     },
     "dark": {
-      "background": "oklch(17% 0.008 140)",
-      "surface": "oklch(20.5% 0.01 140)",
-      "subtle": "oklch(23.5% 0.011 140)",
-      "subtle-strong": "oklch(29% 0.013 140)",
-      "border": "oklch(32% 0.013 140)",
+      "background": "oklch(19.5% 0.008 140)",
+      "surface": "oklch(23% 0.01 140)",
+      "subtle": "oklch(26% 0.011 140)",
+      "subtle-strong": "oklch(31.5% 0.013 140)",
+      "border": "oklch(33% 0.013 140)",
       "text": "oklch(94% 0.012 100)",
       "text-muted": "oklch(80% 0.015 110)",
       "text-subtle": "oklch(68% 0.018 125)",

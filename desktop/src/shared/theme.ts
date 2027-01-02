@@ -1,4 +1,4 @@
-import { contrast, parseColor } from './color'
+import { contrast, parseColor, toOklch } from './color'
 
 // mine's look is data. A theme is a set of named colour tokens for light and
 // dark, plus fonts and corner radius. The app turns it into CSS variables at
@@ -6,8 +6,15 @@ import { contrast, parseColor } from './color'
 
 /** Every themeable colour, the CSS variable it drives, and what it paints. */
 export const TOKENS = {
-  background: { css: 'paper', doc: 'Window background behind everything.' },
-  surface: { css: 'surface', doc: 'Raised panels: harness cards, the text box, menus, popovers.' },
+  background: { css: 'paper', doc: 'The conversation, and the page behind text. Keep it close to neutral: the brand lives in the frame and the accent.' },
+  frame: {
+    css: 'frame',
+    doc: 'The title bar and the strip of workspaces, around everything else. Worked out from solid when left out (a deep shade of the brand), so only set it to say otherwise.',
+  },
+  sidebar: { css: 'sidebar', doc: 'The list of channels and agents, a step up from frame. Worked out from frame when left out.' },
+  'on-frame': { css: 'on-frame', doc: 'Text and icons on frame and sidebar. Worked out when left out.' },
+  board: { css: 'board', doc: 'What widgets sit on, and the pages with cards (Settings, the marketplace). A step down from background, so cards lift off it. Worked out when left out.' },
+  surface: { css: 'surface', doc: 'Raised panels: widgets, harness cards, the text box, menus, popovers.' },
   subtle: { css: 'paper-2', doc: 'Quiet fills: tool chips, table headers, inline code, hover states.' },
   'subtle-strong': { css: 'paper-3', doc: 'Stronger quiet fill: disabled send button, download progress track.' },
   border: { css: 'rule', doc: 'Hairlines, borders and the idle growth rings around the mic.' },
@@ -43,6 +50,10 @@ export const TOKENS = {
 export type TokenName = keyof typeof TOKENS
 export const TOKEN_NAMES = Object.keys(TOKENS) as TokenName[]
 export type Palette = Record<TokenName, string>
+/** The tokens that make the window's layers. A theme may leave them out: they follow its other colours. */
+export type LayerName = 'frame' | 'sidebar' | 'on-frame' | 'board'
+type BasePalette = Omit<Palette, LayerName>
+type BaseTheme = Omit<Theme, 'light' | 'dark'> & { light: BasePalette; dark: BasePalette }
 
 export type Fonts = {
   /** CSS font-family for big headings and the wordmark. Expressive faces belong here. */
@@ -75,20 +86,20 @@ export type ThemePatch = {
   radius?: string
 }
 
-/** mine's own Bloom: blush paper, plum ink, bubblegum accent. */
-export const BLOOM: Theme = {
+/** mine's own Bloom: a plum frame, near-white paper, and a bubblegum accent kept for what matters. */
+const BLOOM: BaseTheme = {
   name: 'Bloom',
   light: {
-    background: 'oklch(97% 0.014 350)',
-    surface: 'oklch(99% 0.007 350)',
-    subtle: 'oklch(94% 0.022 350)',
-    'subtle-strong': 'oklch(90% 0.03 350)',
-    border: 'oklch(86% 0.028 350)',
+    background: 'oklch(98.8% 0.003 350)',
+    surface: 'oklch(100% 0 0)',
+    subtle: 'oklch(95% 0.011 350)',
+    'subtle-strong': 'oklch(91.5% 0.016 350)',
+    border: 'oklch(88% 0.015 345)',
     text: 'oklch(22% 0.045 330)',
     'text-muted': 'oklch(38% 0.045 335)',
     'text-subtle': 'oklch(50% 0.04 340)',
-    solid: 'oklch(23% 0.05 330)',
-    'solid-hover': 'oklch(32% 0.06 330)',
+    solid: 'oklch(25% 0.065 330)',
+    'solid-hover': 'oklch(33% 0.075 330)',
     'solid-border': 'oklch(38% 0.05 332)',
     'on-solid': 'oklch(96% 0.014 350)',
     'on-solid-muted': 'oklch(80% 0.04 345)',
@@ -104,17 +115,17 @@ export const BLOOM: Theme = {
     'code-text': 'oklch(96% 0.014 350)',
   },
   dark: {
-    background: 'oklch(17% 0.007 345)',
-    surface: 'oklch(20.5% 0.008 345)',
-    subtle: 'oklch(23.5% 0.009 345)',
-    'subtle-strong': 'oklch(29% 0.011 345)',
-    border: 'oklch(32% 0.01 345)',
+    background: 'oklch(19.5% 0.008 340)',
+    surface: 'oklch(23% 0.01 340)',
+    subtle: 'oklch(26% 0.011 340)',
+    'subtle-strong': 'oklch(31.5% 0.013 340)',
+    border: 'oklch(33% 0.013 340)',
     text: 'oklch(95% 0.008 350)',
     'text-muted': 'oklch(80% 0.01 345)',
     'text-subtle': 'oklch(68% 0.012 345)',
-    solid: 'oklch(30% 0.012 345)',
-    'solid-hover': 'oklch(36% 0.014 345)',
-    'solid-border': 'oklch(42% 0.014 345)',
+    solid: 'oklch(33% 0.03 332)',
+    'solid-hover': 'oklch(39% 0.035 332)',
+    'solid-border': 'oklch(45% 0.03 332)',
     'on-solid': 'oklch(96% 0.008 350)',
     'on-solid-muted': 'oklch(80% 0.012 345)',
     accent: 'oklch(80% 0.14 352)',
@@ -138,12 +149,44 @@ export const BLOOM: Theme = {
   radius: '0.875rem',
 }
 
-/** Layer a patch over the base theme. */
-export function resolveTheme(patch: ThemePatch | undefined, base: Theme = BLOOM): Theme {
+const ok = (l: number, c: number, h: number) => `oklch(${(l * 100).toFixed(1)}% ${c.toFixed(3)} ${h.toFixed(0)})`
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
+const lch = (c: string) => toOklch(parseColor(c) ?? { r: 0.5, g: 0.5, b: 0.5 })
+
+/**
+ * The window's layers, for a theme that doesn't set them: a deep frame in the
+ * brand's own colour, a step up for the sidebar, and a board a step down from
+ * the page so widgets lift off it. Every theme gets them, old ones too.
+ */
+function withLayers(pal: BasePalette & Partial<Palette>): Palette {
+  const page = lch(pal.background)
+  const solid = lch(pal.solid)
+  const accent = lch(pal['accent-strong'])
+  const light = page.l > 0.5
+  // in light, solid is the brand's dark. One that's bright (a yellow button, say) lends its hue to a dark of its own
+  const deep = solid.l < 0.45 ? solid : { l: 0.25, c: Math.min(solid.c, 0.06), h: solid.h }
+  // a theme with no colour in its solid stays without
+  const hue = deep.c > 0.02 || !light ? (light || solid.c > 0.01 ? deep.h : accent.h) : deep.h
+  const frame = pal.frame ?? (light ? ok(clamp(deep.l, 0.19, 0.28), clamp(deep.c, 0, 0.075), hue) : ok(clamp(page.l - 0.03, 0.1, 0.3), page.c > 0.005 ? 0.036 : page.c, hue))
+  const f = lch(frame)
+  const dark = f.l < 0.6
+  const sidebar = pal.sidebar ?? ok(clamp(f.l + (dark ? (light ? 0.04 : 0.035) : 0.025), 0, 1), f.c, f.h)
+  return {
+    ...pal,
+    frame,
+    sidebar,
+    'on-frame': pal['on-frame'] ?? (dark ? ok(0.96, Math.min(f.c, 0.012), f.h) : pal.text),
+    board: pal.board ?? ok(Math.max(0, page.l - (light ? 0.03 : 0.045)), Math.min(page.c * (light ? 1.5 : 0.8), 0.012), page.h),
+  }
+}
+
+/** Layer a patch over Bloom, and work out the layers it doesn't set. */
+export function resolveTheme(patch: ThemePatch | undefined): Theme {
+  const base = BLOOM
   return {
     name: patch?.name ?? base.name,
-    light: { ...base.light, ...patch?.light },
-    dark: { ...base.dark, ...patch?.dark },
+    light: withLayers({ ...base.light, ...patch?.light }),
+    dark: withLayers({ ...base.dark, ...patch?.dark }),
     fonts: { ...base.fonts, ...patch?.fonts, google: patch?.fonts?.google ?? base.fonts.google },
     radius: patch?.radius ?? base.radius,
   }
@@ -223,9 +266,22 @@ export function solidIcon(pal: Palette) {
   return leastContrast(pal, 'accent', ['solid', 'solid-hover']) >= 3 ? pal.accent : pal['on-solid']
 }
 
+/** The accent on the frame: the theme's own where it shows up there, otherwise lifted until it does. */
+export function frameAccent(pal: Palette) {
+  const on = [parseColor(pal.frame), parseColor(pal.sidebar)]
+  const reads = (c: string) => on.every((b) => b && contrast(parseColor(c)!, b) >= 4.5)
+  for (const c of [pal.accent, pal['accent-strong']]) if (reads(c)) return c
+  const a = lch(pal.accent)
+  for (let l = a.l; l <= 0.95; l += 0.03) {
+    const c = ok(l, a.c, a.h)
+    if (reads(c)) return c
+  }
+  return pal['on-frame']
+}
+
 /** Every CSS variable a palette sets: the tokens, then the ones worked out from them. */
 export function paletteVars(pal: Palette): [name: string, value: string][] {
-  return [...TOKEN_NAMES.map((n): [string, string] => [`--${TOKENS[n].css}`, pal[n]]), ['--solid-icon', solidIcon(pal)]]
+  return [...TOKEN_NAMES.map((n): [string, string] => [`--${TOKENS[n].css}`, pal[n]]), ['--solid-icon', solidIcon(pal)], ['--frame-accent', frameAccent(pal)]]
 }
 
 /** The CSS the window applies. Values are validated before they get here. */
@@ -258,6 +314,12 @@ export function googleFontsUrl(specs: string[]) {
 const PAIRS: [fg: TokenName, bg: TokenName, min: number, what: string, fallback?: boolean][] = [
   ['text', 'background', 7, 'body text'],
   ['text', 'surface', 7, 'text on cards'],
+  ['on-frame', 'frame', 7, 'the title bar and workspaces'],
+  ['on-frame', 'sidebar', 7, 'channels and agents'],
+  ['text', 'board', 7, 'text on the board'],
+  ['text-muted', 'board', 4.5, 'secondary text on the board'],
+  ['text-subtle', 'board', 4.5, 'small labels on the board'],
+  ['accent-strong', 'board', 4.5, 'links on the board'],
   ['text', 'subtle', 4.5, 'text on chips, table headers and hover fills'],
   ['text', 'accent-wash', 4.5, 'text on accent-tinted hover fills'],
   ['text-muted', 'background', 4.5, 'secondary text'],

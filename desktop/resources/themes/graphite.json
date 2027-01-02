@@ -4,11 +4,11 @@
   "theme": {
     "name": "Graphite",
     "light": {
-      "background": "oklch(97% 0.002 250)",
-      "surface": "oklch(99.5% 0.001 250)",
-      "subtle": "oklch(94% 0.003 250)",
-      "subtle-strong": "oklch(90% 0.004 250)",
-      "border": "oklch(85% 0.004 250)",
+      "background": "oklch(98.6% 0.001 250)",
+      "surface": "oklch(100% 0 250)",
+      "subtle": "oklch(95% 0.002 250)",
+      "subtle-strong": "oklch(91.5% 0.003 250)",
+      "border": "oklch(88% 0.002 250)",
       "text": "oklch(20% 0.005 250)",
       "text-muted": "oklch(38% 0.006 250)",
       "text-subtle": "oklch(49% 0.006 250)",
@@ -27,11 +27,11 @@
       "code-text": "oklch(94% 0.002 250)"
     },
     "dark": {
-      "background": "oklch(15.5% 0.002 250)",
-      "surface": "oklch(19% 0.003 250)",
-      "subtle": "oklch(22% 0.003 250)",
-      "subtle-strong": "oklch(27.5% 0.004 250)",
-      "border": "oklch(30.5% 0.004 250)",
+      "background": "oklch(19.5% 0.002 250)",
+      "surface": "oklch(23% 0.003 250)",
+      "subtle": "oklch(26% 0.003 250)",
+      "subtle-strong": "oklch(31.5% 0.004 250)",
+      "border": "oklch(33% 0.004 250)",
       "text": "oklch(94% 0.002 250)",
       "text-muted": "oklch(79% 0.003 250)",
       "text-subtle": "oklch(67% 0.004 250)",

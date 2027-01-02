@@ -36,14 +36,21 @@ const family = (stack: string) => stack.split(',')[0].replace(/['"]/g, '').repla
 
 function Mock({ t, mode }: { t: Theme; mode: 'light' | 'dark' }) {
   return (
-    <div style={vars(t, t[mode])} className="flex min-w-0 flex-1 flex-col gap-2 bg-paper p-3 font-sans text-ink" aria-hidden="true">
-      <div className="flex items-center gap-1.5">
+    <div style={vars(t, t[mode])} className="flex min-w-0 flex-1 flex-col font-sans text-ink" aria-hidden="true">
+      <div className="on-frame flex items-center gap-1.5 px-3 py-2">
         <span className="font-display text-[13px] leading-none font-semibold">
           m<span className="text-bloom-deep">.</span>
         </span>
-        <span className="ml-1 h-3.5 w-10 rounded-full border border-rule bg-surface" />
-        <span className="ml-auto font-mono text-[7.5px] text-neutral uppercase">{mode}</span>
+        <span className="ml-1 h-3.5 w-10 rounded-full border border-rule bg-paper-2" />
+        <span className="ml-auto text-[8.5px] text-neutral">{mode === 'light' ? 'Light' : 'Dark'}</span>
       </div>
+      <div className="flex min-h-0 flex-1">
+      <div className="on-sidebar flex w-7 shrink-0 flex-col gap-1.5 px-1.5 py-2">
+        <span className="h-1.5 rounded-full bg-bloom-deep" />
+        <span className="h-1.5 rounded-full bg-paper-3" />
+        <span className="h-1.5 w-2.5 rounded-full bg-paper-3" />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 bg-paper p-2.5">
       <p className="font-display text-[15px] leading-tight font-semibold tracking-[-0.02em]">Start with nothing.</p>
       <p className="self-end rounded-[calc(var(--radius)*0.7)] rounded-br-sm bg-solid px-2 py-1 text-[9px] leading-snug text-on-solid">Make it calmer</p>
       <div className="font-serif text-[9.5px] leading-snug">
@@ -57,6 +64,8 @@ function Mock({ t, mode }: { t: Theme; mode: 'light' | 'dark' }) {
         </span>
         <span className="rounded-full bg-bloom px-2 py-0.5 text-[8.5px] font-semibold text-on-bloom">Send</span>
       </div>
+      </div>
+      </div>
     </div>
   )
 }
@@ -64,7 +73,7 @@ function Mock({ t, mode }: { t: Theme; mode: 'light' | 'dark' }) {
 function ThemeCard({ info, current, onApply, onRemove }: { info: ThemeInfo; current: boolean; onApply: () => void; onRemove?: () => void }) {
   const t = themeOf(info)
   useFonts(t)
-  const swatches = (['background', 'surface', 'solid', 'accent', 'accent-strong', 'text'] as const).map((k) => t.light[k])
+  const swatches = (['frame', 'board', 'surface', 'accent', 'accent-strong', 'text'] as const).map((k) => t.light[k])
 
   return (
     <article className="flex flex-col overflow-hidden rounded-xl border border-rule bg-surface" aria-label={`${info.name} theme`}>
