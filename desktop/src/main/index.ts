@@ -39,7 +39,7 @@ import { stopTerminals, wireTerminal } from './terminal'
 import { wireScreenshot } from './screenshot'
 import { wireClipboardWatch } from './clipboard-watch'
 import { mediaAllowed, takeStill, wireCamera } from './camera'
-import { wireCommands } from './commands'
+import { runCommand, sendToAgent, wireCommands } from './commands'
 import { reloadWidgets, registerWidgetScheme, widgets, wireWidgets } from './widgets'
 import { wireScreens } from './screens'
 import { wireTeam } from './team'
@@ -54,6 +54,9 @@ import { fixDevShortcut } from './dev-shortcut'
 import { wireCollections } from './collections'
 import { wireBackup } from './backup'
 import { emit, eventsPipe, stopEvents, wireEvents } from './events'
+import { wireBus } from './bus'
+import { reactionRunId, wireReactions } from './reactions'
+import { lookChanged, mobileChanged, mobileDataChanged, mobilePipe, openOnPhone, stopMobile, tellPhone, wireMobile } from './mobile'
 import { adapter } from './harness/registry'
 import { collectionText, dataCall, dataDir } from './data-store'
 import { sweepFiles } from './data-files'
@@ -400,7 +403,13 @@ function wireData() {
     if (!f.endsWith('.json')) return
     const collection = f.slice(0, -5)
     clearTimeout(timers.get(collection))
-    timers.set(collection, setTimeout(() => win?.webContents.send('data:changed', collection), 60))
+    timers.set(
+      collection,
+      setTimeout(() => {
+        win?.webContents.send('data:changed', collection)
+        mobileDataChanged(collection)
+      }, 60),
+    )
   })
   // kept files (data-files.ts) no document mentions any more, cleared once things have settled
   setTimeout(() => {
@@ -421,7 +430,7 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
 
   nativeTheme.themeSource = getSettings().theme
-  watchTheme(() => win)
+  watchTheme(() => win, lookChanged)
   wireData()
   wireFiles()
   wireTerminal(() => win)
@@ -455,6 +464,39 @@ app.whenReady().then(() => {
   wireCollections(() => win)
   wireBackup(() => win)
   wireEvents(() => win)
+  // events between phone pages, widgets, commands and agents, and what mine does about them (bus.ts, reactions.ts)
+  wireBus(() => win)
+  wireReactions({
+    command: (name, params) => runCommand(name, params, '', 'agent'),
+    // the same call an agent would make, on the channel the reaction was made in: a change still asks the person
+    request: async (step, title, screen) => {
+      const run = reactionRunId()
+      pinRun(run, screen ?? undefined)
+      try {
+        const who = `Your reaction “${title}”`
+        const { do: _do, method, ...call } = step
+        const text = await connectionsPipe((tool, input, runId, outside, _who, extra) => ask(tool, input, runId, outside, who, extra), () => undefined).connectionCall({
+          ...call,
+          ...(method !== undefined ? { verb: method } : {}),
+          run,
+        })
+        try {
+          return JSON.parse(text)
+        } catch {
+          return text
+        }
+      } finally {
+        unpinRun(run)
+      }
+    },
+    ask: sendToAgent,
+    open: openOnPhone,
+    approval: async (title, on, steps) => (await ask('save_reaction', { title, on, steps }, undefined, 'mine', 'Your agent', { once: true })).allow,
+    changed: mobileChanged,
+    done: tellPhone,
+  })
+  // the person's phone, over the local network (mobile/index.ts)
+  wireMobile(() => win)
   wireComputers(() => win)
   wireKits(() => win)
   // the laptop opened again: runs on other computers that went out of reach are tried straight away
@@ -511,6 +553,8 @@ app.whenReady().then(() => {
       ...connectionsPipe(ask, jobOfRun),
       // usage events: what mine sends, and where (see main/events)
       ...eventsPipe(),
+      // phone pages, reactions and events (see main/mobile)
+      ...mobilePipe(screenFor),
       // jobs: long work mine keeps going on its own (main/jobs.ts). A conversation's agent starts and steers them;
       // a worker reports on its own item, tied to it by its run
       jobStart: async (req) => {
@@ -586,6 +630,7 @@ app.on('before-quit', () => {
   closeAllSessions()
   stopTerminals()
   stopBridge()
+  stopMobile()
   stopSpeech()
   void stopEvents()
 })

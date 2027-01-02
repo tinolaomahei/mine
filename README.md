@@ -22,6 +22,7 @@ Every feature in the app is also a command, so anything you can click you can al
 | Folder | What it is |
 | --- | --- |
 | [`desktop/`](desktop) | The app: Electron, React and TypeScript. Its [README](desktop/README.md) explains how it all fits together. |
+| [`android/`](android) | The phone app: native Kotlin. Your agent makes pages for it while you talk. Its [README](android/README.md) explains it. |
 | [`landing/`](landing) | The landing page: Vite and React. |
 | [`vault/`](vault) | A vault for your secrets, deployable to Cloudflare in one click. Its [README](vault/README.md) explains it. |
 

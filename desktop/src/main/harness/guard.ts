@@ -26,7 +26,7 @@ const ALWAYS = [
   'Local State', 'secrets.json', 'approvals.json', 'permissions.json', 'connections.json', 'settings.json',
   'computers.json', 'kits.json', 'remote-runs.json', 'events.json', 'collections.json', 'screens.json', 'team.json',
   'kept-files.json',
-  'mcp.json', 'connection-grants.json', 'data', 'files', 'commands', 'conversations', 'themes', 'jobs',
+  'mcp.json', 'connection-grants.json', 'data', 'files', 'commands', 'conversations', 'themes', 'jobs', 'mobile',
 ]
 
 /** A path the way Claude Code's Read and Edit rules want it: //c/Users/... on Windows, //Users/... elsewhere. */

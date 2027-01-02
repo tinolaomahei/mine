@@ -46,6 +46,8 @@ export function makeMine(call: Call, props: Record<string, unknown>) {
     },
     run: refuse,
     ask: refuse,
+    // nothing happens in a shared copy, so there's nothing to hear
+    events: { emit: refuse, on: () => () => {} },
     open: (url: string) => call('open', String(url)),
   }
 }

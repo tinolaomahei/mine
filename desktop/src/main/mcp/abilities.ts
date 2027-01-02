@@ -12,6 +12,8 @@ import { WIDGET_GUIDE, WIDGET_NAME, type WidgetInfo } from '@shared/widgets'
 import { COLLECTION, dataCall, type Doc } from '../data-store'
 import { downloadFile, saveLocalFile } from '../data-files'
 import { saveTheme } from '../theme-store'
+import { MOBILE_GUIDE, STEPS } from '@shared/mobile'
+import { isPattern } from '@shared/bus'
 import type { ThemePatch } from '@shared/theme'
 import type { ThemeInfo } from '@shared/themes'
 
@@ -111,6 +113,7 @@ export const ABILITY_TOOLS = [
         data: { ...strs, description: 'Collections it reads or changes.' },
         camera: { type: 'boolean', description: 'true if it shows the webcam’s live video (mine.camera). The person’s approval names it.' },
         microphone: { type: 'boolean', description: 'true if it hears the microphone (mine.microphone), e.g. to record video with sound. The person’s approval names it.' },
+        events: { ...strs, description: 'Events it sends or hears (mine.events), like "lights.*". The person’s approval names them.' },
         folders: { ...strs, description: 'Full paths of folders on this computer it plays videos, pictures or sound from (mine.folders). The person’s approval names them.' },
         html: { type: 'string', description: 'index.html: the whole widget, inline CSS and JS.' },
         mock: {
@@ -347,6 +350,56 @@ url must be on one of the connection's hosts. events: names from list_events, or
     ),
   },
   {
+    name: 'list_mobile',
+    description:
+      'The person’s phone and everything made for it: whether phones are turned on and which are connected, every phone page with its whole definition, every reaction (what mine does when an event happens, whether it’s waiting for the person’s OK, and its last error), and the last events with what they carried. Look here before making a page or reaction, and when one doesn’t do what it should.',
+    inputSchema: obj({}),
+  },
+  {
+    name: 'save_mobile_page',
+    description: `Create or replace a page on the person’s phone. It shows there at once.\n\n${MOBILE_GUIDE}`,
+    inputSchema: obj(
+      {
+        name: { type: 'string', description: 'lowercase-with-dashes. The same name again changes that page.' },
+        title: { type: 'string', description: 'Shown at the top of the page and on the phone’s home.' },
+        icon: { type: 'string', description: 'A Lucide icon for it on the phone’s home.' },
+        data: { ...strs, description: 'Collections it reads or changes.' },
+        state: { type: 'object', description: 'The page’s own values, with what they start as.' },
+        on: { type: 'object', description: 'Event name (or "lights.*") to actions, run while the page is open.' },
+        center: { type: 'boolean' },
+        scroll: { type: 'boolean' },
+        awake: { type: 'boolean' },
+        body: { type: 'object', description: 'The root node.' },
+        show: { type: 'boolean', description: 'Open it on the phone now. A new page opens unless this is false; a changed one updates in place unless it’s true.' },
+      },
+      ['name', 'title', 'body'],
+    ),
+  },
+  { name: 'remove_mobile_page', description: 'Take a page off the person’s phone. Its data stays.', inputSchema: obj({ name: str }, ['name']) },
+  {
+    name: 'save_reaction',
+    description: `Say what mine does when an event happens, whoever sends it: a phone page, a widget, a command or you. Steps run in order, and one that fails stops the rest:\n${Object.entries(STEPS)
+      .map(([k, s]) => `- ${k}: ${s.what}. ${s.needs.map((n) => `${n}*`).concat(s.has).join(', ')}${s.approve ? ' (needs the person’s OK)' : ''}`)
+      .join('\n')}\n\nAny text can hold {{ }}, as in a phone page, reading event.data.<field>, event.name, event.from.name and result (what the step before answered: a command’s words, or a request’s JSON). What a step acts through (command, connection, method, tool, collection, event, page) must be written out. when, if given, is a {{ }} that must be true. Give run a command that exists (list_abilities), or make it first with save_command. A request that changes something in the person’s account still asks them each time, unless a standing approval covers it. A reaction with a step that needs their OK does nothing until they give it, in the card mine shows, and again after any change.`,
+    inputSchema: obj(
+      {
+        id: { type: 'string', description: 'lowercase-with-dashes. The same id again replaces it.' },
+        title: { type: 'string', description: 'What it does, for the person: "Toggle the lights".' },
+        on: { type: 'string', description: 'The event: "lights.toggle", or "lights.*" for all under it.' },
+        when: { type: 'string', description: 'Optional: "{{ event.data.count > 3 }}".' },
+        do: { type: 'array', items: { type: 'object' }, description: 'The steps: [{ "do": "run", "command": "toggle-lights" }].' },
+      },
+      ['id', 'title', 'on', 'do'],
+    ),
+  },
+  { name: 'remove_reaction', description: 'Delete a reaction.', inputSchema: obj({ id: str }, ['id']) },
+  {
+    name: 'emit_event',
+    description:
+      'Send an event, as if something happened: reactions to it run, widgets listening hear it, and the page open on the person’s phone hears it in its on. Use it to tell a phone page something, or to try a reaction. Names are lowercase words joined with dots. (list_events is something else: mine’s own usage events.)',
+    inputSchema: obj({ event: str, data: { type: 'object' } }, ['event']),
+  },
+  {
     name: 'job_start',
     description:
       'Hand mine a long, multi-step job ("finish these three tickets one at a time"). mine owns it, not this conversation: it runs a worker agent per item in this folder, keeps the job on disk, restarts a worker that dies from its last checkpoint, moves on to the next item by itself, carries on if the conversation closes or mine restarts, and notifies the person when it stalls, fails, needs them or finishes. Use it instead of a background sub-agent for anything that takes more than one sitting.',
@@ -527,6 +580,8 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
       const data = Array.isArray(input.data) ? input.data.map(String) : []
       const bad = data.find((c: string) => !COLLECTION.test(c))
       if (bad) return { text: `"${bad}" isn't a collection name. Use lowercase letters, digits, - and _.`, isError: true }
+      const odd = Array.isArray(input.events) ? input.events.find((e: unknown) => !isPattern(e)) : undefined
+      if (odd !== undefined) return { text: `"${odd}" isn't an event name. Use lowercase words joined with dots, like lights.toggle, or lights.*`, isError: true }
       const dir = join(DIR, 'widgets', n)
       const isNew = !existsSync(dir)
       const meta = {
@@ -536,6 +591,7 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
         data,
         ...(input.camera === true ? { camera: true } : {}),
         ...(input.microphone === true ? { microphone: true } : {}),
+        ...(Array.isArray(input.events) && input.events.length ? { events: input.events.map(String) } : {}),
         ...(Array.isArray(input.folders) && input.folders.length ? { folders: input.folders.map(String) } : {}),
         size: input.size,
         minSize: input.minSize,
@@ -661,6 +717,38 @@ export async function abilityCall(name: string, input: Record<string, any>): Pro
     case 'save_event_route': {
       const r = await app<{ id: string; name: string }>('saveRoute', input)
       return { text: `Saved route ${r.id} (${r.name}). It sends nothing until the person clicks Share in Settings, under Usage events. Ask them to look there.` }
+    }
+    case 'list_mobile':
+      return { text: json(await app('mobile')) }
+    case 'save_mobile_page': {
+      const { name: n, show, ...page } = input
+      const r = await app<{ fresh: boolean; shown: number; connected: number; on: boolean; paired: number }>('savePage', { name: n, page, show })
+      const where = r.connected
+        ? r.shown
+          ? 'It’s open on their phone now.'
+          : 'It’s on their phone now; if it was open, it changed in place.'
+        : r.paired
+          ? 'No phone is connected right now; it shows the next time mine is open there.'
+          : `No phone has been connected yet${r.on ? '' : ', and phones are turned off'}. The person can say “connect my phone”; the page shows once it’s connected.`
+      return { text: `${r.fresh ? 'Saved' : 'Changed'} the phone page ${String(n)}. ${where}` }
+    }
+    case 'remove_mobile_page':
+      return { text: (await app<boolean>('removePage', { name: input.name })) ? `Took ${String(input.name)} off the phone.` : 'There was no such page.' }
+    case 'save_reaction': {
+      const r = await app<{ id: string; waiting: boolean }>('saveReaction', { reaction: input })
+      return {
+        text: r.waiting
+          ? `Saved ${r.id}. mine is asking the person to OK what it does; until they do, its event does nothing. Tell them it’s waiting.`
+          : `Saved ${r.id}. It’s live.`,
+      }
+    }
+    case 'remove_reaction':
+      return { text: (await app<boolean>('removeReaction', { id: input.id })) ? 'Removed it.' : 'There was no such reaction.' }
+    case 'emit_event': {
+      const r = await app<{ phones: number; reactions: string[]; waiting: string[] }>('emitEvent', { event: input.event, data: input.data })
+      return {
+        text: `Sent. ${r.reactions.length ? `Reactions: ${r.reactions.join(', ')}.` : 'No reaction listens for it.'}${r.waiting.length ? ` Waiting for the person’s OK, so they did nothing: ${r.waiting.join(', ')}.` : ''} ${r.phones ? `${r.phones} phone${r.phones === 1 ? '' : 's'} connected.` : 'No phone is connected.'}`,
+      }
     }
     case 'job_start': {
       // with approvals, it waits for the person to OK them first

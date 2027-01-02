@@ -33,6 +33,8 @@ import { CollectionsShelf, ExportSummary, countOf, itemsOf, type Thing } from '@
 import { ConfirmHost, confirmFirst, confirmShowing, type ConfirmAsk } from '@/components/ConfirmDialog'
 import { ShareHost, showSharePlan } from '@/components/ShareDialog'
 import { useShare } from '@/lib/useShare'
+import { useMobile } from '@/lib/useMobile'
+import { PhoneAsking } from '@/components/Phone'
 import { SHARE_EVERY, type ShareEvery } from '@shared/share'
 import { useCollections } from '@/lib/useCollections'
 import { answerCaptures, listCameras, listMicrophones } from '@/lib/camera'
@@ -640,6 +642,7 @@ export default function App() {
   const update = useUpdates()
   const usage = useUsageEvents()
   const sharing = useShare()
+  const mobile = useMobile()
   const shareScreen = async (id: string) => {
     if (!sharing?.paired) {
       openSettings('sharing')
@@ -3434,6 +3437,108 @@ export default function App() {
       },
     },
     {
+      name: 'connect-phone',
+      title: 'Connect your phone',
+      description:
+        'Turn phones on or off. On lets the mine app on the person’s Android phone find this computer on their network and ask to connect, and shows where to look. Off means nothing on the network can reach mine.',
+      examples: ['connect my phone', 'pair my phone', 'let my phone find this computer', 'turn phones off'],
+      params: {
+        state: {
+          description: 'On (if not said) or off',
+          options: [
+            { value: 'on', description: 'Let the phone find this computer' },
+            { value: 'off', description: 'Nothing on the network can reach mine' },
+          ],
+        },
+      },
+      canUndo: false,
+      run: async ({ state }, _said, from) => {
+        const on = state !== 'off'
+        // it opens mine to the network, so it's the person's say
+        if (on && !mobile?.on && from === 'agent') throw new Error('Only the person can turn phones on. Ask them to say “connect my phone”, or to do it in Settings, Phone.')
+        if (on !== !!mobile?.on) {
+          const r = await window.mine.mobile.turn(on)
+          if (!r.ok) throw new Error(r.error)
+        }
+        if (on) openSettings('phone')
+        return { say: on ? 'Open mine on your phone and pick this computer' : 'Phones are off' }
+      },
+    },
+    ...(mobile?.phones.length
+      ? [
+          {
+            name: 'forget-phone',
+            title: 'Forget a phone',
+            description: 'Disconnect one of the person’s phones and forget it. It has to ask again, and be let in, to come back.',
+            examples: ['forget my phone', 'disconnect my old phone', 'remove that phone'],
+            params: { phone: { description: 'Which phone', options: mobile.phones.map((p) => ({ value: p.id, description: p.name })) } },
+            canUndo: false,
+            run: async ({ phone }: Record<string, string>) => {
+              const p = mobile.phones.find((x) => x.id === phone) ?? (mobile.phones.length === 1 ? mobile.phones[0] : undefined)
+              if (!p) throw new Error('Which phone?')
+              const r = await window.mine.mobile.forget(p.id)
+              if (!r.ok) throw new Error(r.error)
+              return { say: `Forgot ${p.name}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(mobile?.pages.some((p) => !p.error)
+      ? [
+          {
+            name: 'open-phone-page',
+            title: 'Open a page on your phone',
+            description: 'Show one of the person’s phone pages on their connected phone.',
+            examples: ['open the lights page on my phone', 'show that on my phone', 'put my to-dos up on the phone'],
+            params: { page: { description: 'Which page', options: mobile.pages.filter((p) => !p.error).map((p) => ({ value: p.name, description: p.title })) } },
+            canUndo: false,
+            run: async ({ page }: Record<string, string>) => {
+              const p = mobile.pages.find((x) => x.name === page)
+              if (!p) throw new Error('Which page?')
+              const r = await window.mine.mobile.open(p.name)
+              if (!r.ok) throw new Error(r.error)
+              if (!r.value) throw new Error('No phone is connected. Open mine on your phone first.')
+              return { say: `${p.title} is open on your phone` }
+            },
+          } satisfies AppCommand,
+          {
+            name: 'delete-phone-page',
+            title: 'Delete a phone page',
+            description: 'Take one of the person’s pages off their phone for good. Its data stays.',
+            examples: ['delete the lights page from my phone', 'remove that phone page'],
+            params: { page: { description: 'Which page', options: mobile.pages.map((p) => ({ value: p.name, description: p.title })) } },
+            canUndo: false,
+            run: async ({ page }: Record<string, string>, _said: string, from?: RunFrom) => {
+              const p = mobile.pages.find((x) => x.name === page)
+              if (!p) throw new Error('Which page?')
+              if (!(await sure({ title: `Delete ${p.title} from your phone?`, body: 'The data it shows stays.', yes: 'Delete' }, from))) return { quiet: true }
+              const r = await window.mine.mobile.removePage(p.name)
+              if (!r.ok) throw new Error(r.error)
+              return { say: `Deleted ${p.title}` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    ...(mobile?.reactions.length
+      ? [
+          {
+            name: 'delete-phone-reaction',
+            title: 'Delete a reaction',
+            description: 'Delete something mine does when an event happens, like a tap on a phone page.',
+            examples: ['stop that phone button doing anything', 'delete the lights reaction', 'remove that reaction'],
+            params: { reaction: { description: 'Which reaction', options: mobile.reactions.map((r) => ({ value: r.id, description: `${r.title} (when ${r.on} happens)` })) } },
+            canUndo: false,
+            run: async ({ reaction }: Record<string, string>) => {
+              const x = mobile.reactions.find((r) => r.id === reaction)
+              if (!x) throw new Error('Which reaction?')
+              const r = await window.mine.mobile.removeReaction(x.id)
+              if (!r.ok) throw new Error(r.error)
+              return { say: `Deleted “${x.title}”` }
+            },
+          } satisfies AppCommand,
+        ]
+      : []),
+    {
       name: 'usage-events',
       title: 'Share usage events',
       description:
@@ -5881,6 +5986,7 @@ export default function App() {
       <ScopeContext.Provider value={scope}>
       <div className="flex h-full flex-col">
         <ThemeWatch />
+        <PhoneAsking asking={mobile?.asking ?? null} />
         <ConfirmHost />
         <ShareHost />
         {editing?.kind === 'agent' && hereScreen && harness && (

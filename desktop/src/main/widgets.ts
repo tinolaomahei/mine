@@ -7,6 +7,7 @@ import { googleFontsUrl, themeCss } from '@shared/theme'
 import type { PackedFile } from '@shared/collections'
 import { appCsp, readAppSpec } from '@shared/mcp-apps'
 import { DISK_TYPES, GRID, MAX_FOLDERS, WIDGET_NAME, type DiskEntry, type GridSize, type WidgetInfo, type WidgetMock } from '@shared/widgets'
+import { isPattern } from '@shared/bus'
 import { approve, forget, hashOf, isApproved } from './approvals'
 import { FILE_TYPES, filePath } from './data-files'
 import { themeState } from './theme'
@@ -164,6 +165,7 @@ function readWidget(name: string, source: WidgetInfo['source']): WidgetInfo {
       ...(meta.camera === true && !app ? { camera: true } : {}),
       ...(meta.microphone === true && !app ? { microphone: true } : {}),
       ...(disk.length ? { folders: disk } : {}),
+      ...(Array.isArray(meta.events) && !app && meta.events.some(isPattern) ? { events: meta.events.filter(isPattern).slice(0, 20) } : {}),
       // mine's own widgets ship with the app; the person's need their OK
       approved: source === 'native' || isApproved('widget', name, folderHash(dir)),
     }
@@ -254,6 +256,7 @@ const BRIDGE = `(() => {
   let n = 0
   const pending = new Map()
   const watchers = new Map()
+  const hearing = new Set()
   const call = (method, ...args) =>
     new Promise((resolve, reject) => {
       const id = ++n
@@ -276,6 +279,9 @@ const BRIDGE = `(() => {
       if (p) m.ok ? p.resolve(m.value) : p.reject(new Error(m.error))
     } else if (m.event === 'data') {
       for (const fn of watchers.get(m.collection) || []) try { fn() } catch (err) { console.error(err) }
+    } else if (m.event === 'bus') {
+      const ev = m.sent
+      for (const h of hearing) if (h.name === '*' || h.name === ev.name || (h.name.endsWith('.*') && ev.name.startsWith(h.name.slice(0, -1)))) try { h.fn(ev.data, ev) } catch (err) { console.error(err) }
     } else if (m.event === 'theme') {
       const link = document.getElementById('mine-base')
       if (link) link.href = '${SCHEME}://_/base.css?' + Date.now()
@@ -420,6 +426,15 @@ const BRIDGE = `(() => {
         if (!watchers.has(c)) watchers.set(c, new Set())
         watchers.get(c).add(fn)
         return () => watchers.get(c).delete(fn)
+      },
+    },
+    // events its widget.json lists: shared with phone pages, commands, reactions and other widgets
+    events: {
+      emit: (name, data) => call('events.emit', String(name), data || {}),
+      on(name, fn) {
+        const h = { name: String(name), fn }
+        hearing.add(h)
+        return () => hearing.delete(h)
       },
     },
     run: (command, params) => call('run', command, params || {}),

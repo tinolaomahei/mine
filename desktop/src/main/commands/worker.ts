@@ -46,6 +46,7 @@ const mine = {
   window: area('window'),
   workdir: area('workdir'),
   data: area('data'),
+  events: area('events'),
   widget: area('widget'),
   settings: area('settings'),
   theme: area('theme'),

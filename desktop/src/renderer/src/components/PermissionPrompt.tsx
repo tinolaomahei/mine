@@ -59,6 +59,16 @@ function describe(a: PermissionAsk): { verb: string; detail?: string; code?: str
         note: 'Every time you say one of these, it’s swapped before your message goes. You can forget the word in Settings, Voice.',
       }
     }
+    case 'save_reaction': {
+      // what mine will do on its own whenever an event happens, from a phone page or anywhere else
+      const steps = (i as { steps?: unknown })?.steps
+      return {
+        verb: `set up “${field(i, 'title') ?? ''}”, whenever this happens`,
+        detail: field(i, 'on'),
+        code: Array.isArray(steps) ? steps.map((s, n) => `${n + 1}. ${String(s)}`).join('\n') : undefined,
+        note: 'It runs each time without asking, until you delete it in Settings, Phone. Any change to it asks again.',
+      }
+    }
     case 'connection_approvals': {
       // a job asking up front for the kinds of change its workers will make
       const rules = (i as { rules?: unknown })?.rules

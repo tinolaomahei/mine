@@ -11,6 +11,8 @@ import { computerOf, type ComputerInfo, type ComputersState } from '@shared/comp
 import type { Kit, KitMode } from '@shared/kits'
 import { ALL, describeRule, sameFolder, type PermissionRule } from '@shared/permissions'
 import { ConnectionCard } from '@/components/Connections'
+import { PhonePart } from '@/components/Phone'
+import { useMobile } from '@/lib/useMobile'
 import { entryText, SHORTCUT_GROUPS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { openCamera, openMicrophone } from '@/lib/camera'
@@ -24,6 +26,7 @@ import { attempt, heardKey, type SpeechWord } from '@shared/speech-tidy'
 export const SETTINGS_SECTIONS = {
   agent: 'Agent',
   computers: 'Computers',
+  phone: 'Phone',
   instant: 'Instant commands',
   voice: 'Voice',
   clipboard: 'Clipboard',
@@ -1467,6 +1470,21 @@ function SharingSection() {
   )
 }
 
+// --- phone ----------------------------------------------------------------------------------
+
+function PhoneSection() {
+  const mobile = useMobile()
+  return (
+    <Section
+      id="phone"
+      title="Phone"
+      about="mine on your Android phone, joined to this computer over your own network. Ask your agent for a page, and it shows there straight away."
+    >
+      <PhonePart state={mobile} toggle={(on, change) => <Switch on={on} label="Let your phone find this computer" onChange={change} />} />
+    </Section>
+  )
+}
+
 // --- permissions ---------------------------------------------------------------------------
 
 function byFolder(rules: PermissionRule[]) {
@@ -1897,6 +1915,7 @@ export function SettingsPage(p: SettingsPageProps) {
               onUse={p.onComputer}
               onRemove={p.onRemoveComputer}
             />
+            <PhoneSection />
             <InstantSection provider={p.decisions.provider} model={p.decisions.model} onChange={p.onDecisions} />
             <VoiceSection status={p.speech} handsFree={p.handsFree} onHandsFree={p.onHandsFree}>
               <VoiceWords dropFillers={p.dropFillers} onDropFillers={p.onDropFillers} words={p.speechWords} onWords={p.onSpeechWords} handsFree={p.handsFree} ready={p.speech?.state === 'ready'} />

@@ -31,7 +31,7 @@ export function frameColors(theme: Theme = themeState().theme) {
   return { paper: hex(pal.frame, '#2a1029'), ink: hex(pal['on-frame'], '#f8f0f5') }
 }
 
-export function watchTheme(getWin: () => BrowserWindow | undefined) {
+export function watchTheme(getWin: () => BrowserWindow | undefined, onLook: () => void = () => {}) {
   const repaint = () => {
     const win = getWin()
     if (!win) return
@@ -51,11 +51,14 @@ export function watchTheme(getWin: () => BrowserWindow | undefined) {
       debounce('theme', () => {
         getWin()?.webContents.send('theme:changed', themeState())
         repaint()
+        onLook()
       })
     } else if (name === 'settings.json') {
       debounce('settings', () => {
         const s = reloadSettings()
         if (nativeTheme.themeSource !== s.theme) nativeTheme.themeSource = s.theme
+        // going from “system” to the one it already is changes nothing here, but may on a phone
+        onLook()
         getWin()?.webContents.send('settings:changed', s)
       })
     }
@@ -121,7 +124,9 @@ When the person tells you what they do day to day, or names a tool they use ("I 
 3. Once a connection says connected, look at connection_tools, try a small read with connection_call to see the shape, then save_source to keep it syncing into the collection (the person approves it). Then put the widget on their screen with run_command add-widget, unless it's one you just made: save_widget already put that there.
 Keep it short and practical; the checklist does the explaining.`
 
-  const tools = `Use the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, for what the person sees ui_context (the screen, its widgets, what's selected) and get_widget (a widget's setup, code, data and the sources behind it), and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, save_file (images, video and audio kept on disk for a collection, never base64 in documents), camera_still (a still from the person's webcam, after they say yes; widgets with "camera": true show its live video), and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, for usage events list_events and save_event_route, and for long work mine keeps going on its own job_start, jobs_status and job_control (a job's worker also has job_checkpoint, job_item and job_log).`
+  const tools = `Use the mine MCP tools for all of this: get_theme, set_theme, undo_theme, reset_theme, set_appearance, set_workdir, for what the person sees ui_context (the screen, its widgets, what's selected) and get_widget (a widget's setup, code, data and the sources behind it), and for abilities list_abilities, run_command, save_command, save_widget, show_widget, data_list/get/put/patch/remove, save_file (images, video and audio kept on disk for a collection, never base64 in documents), camera_still (a still from the person's webcam, after they say yes; widgets with "camera": true show its live video), and for connections list_connections, suggest_connection, connection_tools, connection_call, save_source, sync_source and remove_source, for usage events list_events and save_event_route, and for long work mine keeps going on its own job_start, jobs_status and job_control (a job's worker also has job_checkpoint, job_item and job_log), and for the person's phone list_mobile, save_mobile_page, remove_mobile_page, save_reaction, remove_reaction and emit_event.
+
+The person can have mine on their Android phone, joined to this computer. When they ask for something on their phone ("a button on my phone that…", "show my to-dos on my phone"), build a phone page with save_mobile_page: a native screen described as data, which shows on the phone the moment you save it, with nothing to build, install or approve. Events join the two: a tap sends an event, and a reaction (save_reaction) says what mine does about it; widgets can hear events too. A reaction that runs a command, calls a connection or speaks to you waits for the person's OK once. Look at list_mobile first, and change what's there rather than making it twice. If no phone is connected, say they can connect one by saying "connect my phone"; the page shows when they do.`
 
   /** Where you are, for an agent on another computer. */
   const away = (name: string, withTools: boolean) =>

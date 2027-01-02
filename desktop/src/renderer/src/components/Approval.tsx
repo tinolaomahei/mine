@@ -18,7 +18,7 @@ const appHost = (url: string) => {
 const reach = (widget: WidgetInfo) =>
   `${sandbox(widget)}${widget.camera ? ' It can see your camera’s live video while it shows.' : ''}${widget.microphone ? ' It can hear your microphone while it shows.' : ''}${
     widget.folders?.length ? ` It can see and play the videos, pictures and sound in ${widget.folders.join(', ')}, and the folders inside, but not change them.` : ''
-  }`
+  }${widget.events?.length ? ` It can send and hear these events, which your reactions and phone pages may act on: ${widget.events.join(', ')}.` : ''}`
 const sandbox = (widget: WidgetInfo) =>
   widget.app
     ? `An app from ${appHost(widget.app.server)}. It shows what its ${widget.app.tool} tool answers through your connection there, and anything it asks for that might change something in your account asks you first. ${

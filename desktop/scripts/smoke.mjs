@@ -26,7 +26,7 @@ const speech = require(path.join(app, 'node_modules', 'sherpa-onnx-node'))
 if (typeof speech.OfflineRecognizer !== 'function' || typeof speech.OnlineRecognizer !== 'function' || typeof speech.Vad !== 'function') throw new Error('speech recognition did not load')
 const pty = require(path.join(app, 'node_modules', 'node-pty'))
 if (typeof pty.spawn !== 'function') throw new Error('the terminal (node-pty) did not load')
-for (const p of ['out/main/index.js', 'out/main/speech.js', 'out/main/commands.js', 'out/main/theme-mcp.js', 'out/renderer/index.html', 'resources/services', 'resources/widgets', 'resources/themes', 'resources/icon.png']) {
+for (const p of ['out/main/index.js', 'out/main/speech.js', 'out/main/commands.js', 'out/main/theme-mcp.js', 'out/renderer/index.html', 'resources/services', 'resources/widgets', 'resources/themes', 'resources/mobile-icons.json', 'resources/icon.png']) {
   if (!fs.existsSync(path.join(app, p))) throw new Error('missing from the package: ' + p)
 }
 console.log('packaged app is ok')

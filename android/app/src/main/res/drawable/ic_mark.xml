@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "m." in Familjen Grotesk Bold, mine's mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#2a1226"
+        android:pathData="M31.6 65.53V43.03H37.23V46.41H38.12Q38.76 44.79 40.15 43.63Q41.54 42.47 44.16 42.47Q46.49 42.47 48.04 43.5Q49.6 44.53 50.42 46.41H51.33Q52 44.72 53.42 43.59Q54.85 42.47 57.36 42.47Q61 42.47 62.8 44.83Q64.6 47.19 64.6 51.24V65.53H58.53V52.26Q58.53 49.97 57.78 48.69Q57.03 47.42 55.34 47.42Q53.28 47.42 52.21 49.14Q51.14 50.87 51.14 53.38V65.53H45.06V52.26Q45.06 49.97 44.31 48.69Q43.56 47.42 41.88 47.42Q39.85 47.42 38.76 49.14Q37.68 50.87 37.68 53.38V65.53Z" />
+    <path
+        android:fillColor="#d22f7a"
+        android:pathData="M67.20,60.93a4.6,4.6 0 1,0 9.2,0a4.6,4.6 0 1,0 -9.2,0z" />
+</vector>

@@ -17,6 +17,7 @@ import type { ThemePatch } from '@shared/theme'
 import { approve, forget, hashOf, isApproved } from '../approvals'
 import { dataCall } from '../data-store'
 import { emit } from '../events'
+import { sendEvent } from '../bus'
 import { hiddenSources } from '../connections'
 import { getSettings, reloadSettings, setSettings } from '../settings'
 import { resetPatch, savePatch, setAppearance, setWorkdir, undoPatch } from '../theme-store'
@@ -113,6 +114,9 @@ async function hostCall(area: string, method: string, args: unknown[]): Promise<
       return true
     case 'data':
       return dataCall(userDir(), method, args, hiddenSources())
+    case 'events':
+      if (method === 'emit') return sendEvent(args[0], args[1], { kind: 'command' }).id
+      break
     case 'widget':
       if (method === 'show') return onWidgetShow(String(args[0] ?? ''), args[1] ?? {})
       break
@@ -130,6 +134,9 @@ async function hostCall(area: string, method: string, args: unknown[]): Promise<
   }
   throw new Error(`mine.${area}.${method}() isn’t something mine can do.`)
 }
+
+/** Hand text to the agent as a message in the conversation that's open, as if the person said it. */
+export const sendToAgent = (text: string) => send('commands:effect', { type: 'send-to-agent', text } satisfies CommandEffect)
 
 // --- the worker -----------------------------------------------------------------
 

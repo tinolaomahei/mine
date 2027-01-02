@@ -19,6 +19,7 @@
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "node --test test/*.test.ts",
     "dist": "electron-vite build && electron-builder --publish never",
     "dist:dir": "electron-vite build && electron-builder --dir --publish never",
     "smoke": "node scripts/smoke.mjs"

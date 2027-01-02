@@ -194,6 +194,7 @@ The mine object (every call is async):
 - mine.shell.openPath(path) / mine.shell.openExternal(url) / mine.shell.showItemInFolder(path)
 - mine.clipboard.readText() / mine.clipboard.writeText(text)
 - mine.notify(title, body)
+- mine.events.emit(name, data)   send an event ('lights.changed') to whatever listens: widgets, pages on the person's phone, reactions
 - mine.conversation.new() / mine.agent.stop() / mine.agent.send(text)   send hands text to the agent as a message
 - mine.exec(commandLine, { cwd })   runs a shell command; resolves { stdout, stderr, code }
 - mine.run(command, params)   run any mine command, e.g. mine.run('add-widget', { widget: 'jira-board' }); resolves { say, view }

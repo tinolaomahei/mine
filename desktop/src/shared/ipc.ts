@@ -257,6 +257,9 @@ export type ConversationSummary = Pick<ConversationRecord, 'id' | 'title' | 'har
 
 export type Unsubscribe = () => void
 
+import type { BusEvent } from './bus'
+import type { MobileState } from './mobile'
+
 export interface MineApi {
   platform: 'win32' | 'darwin' | 'linux' | (string & {})
   harness: {
@@ -577,6 +580,27 @@ export interface MineApi {
     cancel(): Promise<Answer>
     forget(): Promise<Answer>
     onChange(cb: (s: VaultState) => void): Unsubscribe
+  }
+  /** Events shared by widgets, phone pages, commands, agents and reactions (shared/bus.ts). */
+  bus: {
+    emit(name: string, data: unknown, widget: string): Promise<Answer<string>>
+    onEvent(cb: (ev: BusEvent) => void): () => void
+  }
+  /** The person's phone and the pages on it (shared/mobile.ts). */
+  mobile: {
+    state(): Promise<MobileState>
+    /** Let phones on this network find this computer. On is only the person's choice. */
+    turn(on: boolean): Promise<Answer<MobileState>>
+    /** Let in, or turn away, the phone that's asking. Only ever the person's click. */
+    decide(id: string, yes: boolean): Promise<Answer<boolean>>
+    forget(id: string): Promise<Answer<boolean>>
+    /** Open a page on every connected phone; answers how many. */
+    open(page: string): Promise<Answer<number>>
+    removePage(page: string): Promise<Answer<boolean>>
+    /** Only ever the person's click, with the steps they were shown. */
+    approveReaction(id: string, steps: string[]): Promise<Answer>
+    removeReaction(id: string): Promise<Answer<boolean>>
+    onChange(cb: (s: MobileState) => void): () => void
   }
   share: {
     state(): Promise<ShareState>

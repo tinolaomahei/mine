@@ -10,6 +10,7 @@ const AREAS: [string, RegExp][] = [
   ['Conversations', /\b(conversations?|agents?|history|compact|message|queue|queued|quote|reply|replies|code|latest|reading)\b/],
   ['Look', /\b(themes?|appearance|dark|light)\b/],
   ['Files and folders', /\b(folders?|files?|explorer|markdown)\b/],
+  ['Phone', /\b(phones?)\b/],
   ['Other computers', /\b(computers?|kit|alone)\b/],
   ['Connections', /\b(connections?|connect|tools?|sync|syncing)\b/],
   ['Data', /\b(collections?|data)\b/],

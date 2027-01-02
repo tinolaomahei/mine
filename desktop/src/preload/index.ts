@@ -3,6 +3,8 @@ import type { AgentEvent, HeardSpeech, MineApi, Settings, SignInState, SpeechSta
 import type { VaultState } from '@shared/vault'
 import type { ShareState } from '@shared/share'
 import type { EventsState } from '@shared/events'
+import type { BusEvent } from '@shared/bus'
+import type { MobileState } from '@shared/mobile'
 
 function listen<T>(channel: string, cb: (v: T) => void) {
   const handler = (_e: IpcRendererEvent, v: T) => cb(v)
@@ -280,6 +282,21 @@ const api: MineApi = {
     newId: () => ipcRenderer.invoke('events:new-id'),
     routeToPostHog: (connection) => ipcRenderer.invoke('events:route-to-posthog', connection),
     onChange: (cb) => listen<EventsState>('events:changed', cb),
+  },
+  bus: {
+    emit: (name, data, widget) => ipcRenderer.invoke('bus:emit', name, data, widget),
+    onEvent: (cb) => listen<BusEvent>('bus:event', cb),
+  },
+  mobile: {
+    state: () => ipcRenderer.invoke('mobile:state'),
+    turn: (on) => ipcRenderer.invoke('mobile:turn', on),
+    decide: (id, yes) => ipcRenderer.invoke('mobile:decide', id, yes),
+    forget: (id) => ipcRenderer.invoke('mobile:forget', id),
+    open: (page) => ipcRenderer.invoke('mobile:open', page),
+    removePage: (page) => ipcRenderer.invoke('mobile:remove-page', page),
+    approveReaction: (id, steps) => ipcRenderer.invoke('mobile:approve-reaction', id, steps),
+    removeReaction: (id) => ipcRenderer.invoke('mobile:remove-reaction', id),
+    onChange: (cb) => listen<MobileState>('mobile:changed', cb),
   },
   agent: {
     run: (req) => ipcRenderer.invoke('agent:run', req),

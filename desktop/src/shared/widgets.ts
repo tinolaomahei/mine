@@ -36,6 +36,8 @@ export type WidgetInfo = {
   microphone?: boolean
   /** Folders on this computer it may play videos, pictures and sound from (widget.json "folders", so they're covered by the approval). */
   folders?: string[]
+  /** Events it may send and hear (widget.json "events", like "lights.*"), covered by the approval. See shared/bus.ts. */
+  events?: string[]
   approved: boolean
   dir: string
   /** Set when widget.json or index.html is missing or broken. */
@@ -208,6 +210,9 @@ window.mine (all async except props, place and preview):
 - Images, video and audio in data: never base64 in documents. The agent's save_file (from a web address or a file) and mine.data.file(collection, blob) (from a paste, drop or file input) keep them on disk and resolve to { src }; store that src in the document and use it as is in <img src>, <video> or <audio>. It loads only in a widget whose data lists that collection. In mock.json, use images in the widget's own folder ("sample.png") instead.
 - mine.run(command, params): run a mine command
 - mine.ask(text): hand a request to the agent, as if the person said it
+- Events, only for a widget whose widget.json lists them ("events": ["lights.*"]; the person's approval names them). They join widgets, pages on the person's phone, commands and reactions:
+  - mine.events.on(name, callback): runs callback(data, event) whenever that event happens anywhere. name is one event ("pad.pressed") or all under a prefix ("pad.*"). Returns a stop function.
+  - mine.events.emit(name, data?): send one. Names are lowercase words joined with dots. In a preview nothing is sent and nothing is heard.
 - mine.open(url): open a link in the browser (an issue, an event). Only https links to the person's connected services open; it answers false otherwise. Call it from a click.
 - The webcam, only for a widget whose widget.json has "camera": true (the person's approval names it):
   - mine.camera.stream(constraints?): a live MediaStream from the camera the person chose in mine (mine opens the camera and hands the widget its video; the widget can't open the camera with getUserMedia itself). Show it with video.srcObject = stream (video muted, autoplay, playsinline), then style it however the person wants: object-fit, mirroring with transform: scaleX(-1), CSS filters, or draw frames onto a <canvas>. constraints are video track constraints ({ width, height, frameRate }). Stop it (stream.getTracks().forEach(t => t.stop())) when the widget no longer shows it.

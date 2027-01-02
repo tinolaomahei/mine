@@ -36,8 +36,23 @@ jobs:
           cache-dependency-path: desktop/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
+      - run: pnpm test
       - run: pnpm run dist:dir
       - run: pnpm run smoke
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the runner comes with JDK 17 and the Android SDK
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" sh ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
 
   landing:
     name: Landing page

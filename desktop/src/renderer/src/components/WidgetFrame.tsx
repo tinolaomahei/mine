@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, EyeOff, LayoutDashboard, RotateCw, ShieldQuestion, Wrench } from 'lucide-react'
 import type { WidgetMock, WidgetPlace } from '@shared/widgets'
+import { eventFits } from '@shared/bus'
 import { useAbilities } from '@/lib/abilities'
 import { useMcpAppHost } from '@/lib/mcpAppHost'
 import { mockStore } from '@/lib/mockStore'
@@ -123,6 +124,16 @@ export function WidgetFrame({
           const r = await run(String(args[0]), (args[1] ?? {}) as Record<string, string>)
           if (r.error) throw new Error(r.error)
           reply(true, { say: r.say, view: r.view })
+        } else if (m.method === 'events.emit') {
+          const name = String(args[0] ?? '')
+          if (!w.events?.some((p) => eventFits(p, name))) throw new Error(`This widget didn’t ask for the “${name}” event, so it can’t send it.`)
+          if (sample) {
+            noteRef.current?.(`In a preview, the event “${name}” isn’t sent.`)
+            return reply(true, false)
+          }
+          const r = await window.mine.bus.emit(name, args[1], w.id)
+          if (!r.ok) throw new Error(r.error)
+          reply(true, true)
         } else if (m.method === 'open') {
           if (sample) {
             noteRef.current?.('In a preview, links don’t open.')
@@ -180,12 +191,14 @@ export function WidgetFrame({
     window.addEventListener('message', onMessage)
     const offData = sample ? () => {} : window.mine.data.onChange((c) => allowed.has(c) && post({ mine: 1, event: 'data', collection: c }))
     const offTheme = window.mine.theme.onChange(() => post({ mine: 1, event: 'theme' }))
+    const offBus = sample || !w.events?.length ? () => {} : window.mine.bus.onEvent((ev) => w.events!.some((p) => eventFits(p, ev.name)) && post({ mine: 1, event: 'bus', sent: ev }))
     return () => {
       live = false
       for (const stop of feeds) stop()
       window.removeEventListener('message', onMessage)
       offData()
       offTheme()
+      offBus()
     }
   }, [w, run, ask, sample, store, mock, fill, screen])
 

@@ -216,6 +216,7 @@ export function widgetDetail(name: string, screen: string | null, file?: string)
     ...(w.camera ? { camera: true } : {}),
     ...(w.microphone ? { microphone: true } : {}),
     ...(w.folders ? { folders: w.folders } : {}),
+    ...(w.events ? { events: w.events } : {}),
     ...(w.app ? { app: w.app } : {}),
     size: w.size,
     minSize: w.minSize,
