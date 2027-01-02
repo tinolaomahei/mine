@@ -142,6 +142,23 @@ async function search(query: string): Promise<ConversationHit[]> {
 const storedIn = (r: ConversationRecord | null) =>
   ((r?.turns ?? []) as { files?: { stored?: unknown }[] }[]).flatMap((t) => (Array.isArray(t.files) ? t.files : []).flatMap((f) => (typeof f?.stored === 'string' ? [f.stored] : [])))
 
+/** What each of the vault's copies is called, and the newest conversation it's in. */
+export async function namesOfStored(): Promise<Map<string, { name: string; path: string; conversation: { id: string; title: string } }>> {
+  const out = new Map<string, { name: string; path: string; conversation: { id: string; title: string } }>()
+  for (const c of [...load().values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    try {
+      const text = await readFile(fileOf(c.id), 'utf8')
+      if (!text.includes('"stored":"attachments/')) continue
+      for (const t of (JSON.parse(text) as ConversationRecord).turns as { files?: { stored?: unknown; name?: unknown; path?: unknown }[] }[])
+        for (const f of Array.isArray(t.files) ? t.files : [])
+          if (typeof f?.stored === 'string' && !out.has(f.stored)) out.set(f.stored, { name: String(f.name ?? ''), path: String(f.path ?? ''), conversation: { id: c.id, title: c.title } })
+    } catch {
+      /* gone or unreadable: its files show without a name */
+    }
+  }
+  return out
+}
+
 /** Let the vault's copies go with their conversation, except any another conversation (a branch, say) still has. */
 async function letFilesGo(keys: string[]) {
   let left = [...new Set(keys)]

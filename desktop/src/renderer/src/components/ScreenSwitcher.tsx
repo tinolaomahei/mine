@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 // the two. Groups go inside groups the same way. Alt+Up and Alt+Down move the
 // focused row with the keyboard.
 
-export type Stage = { kind: 'screen'; id: string } | { kind: 'screen-settings'; id: string } | { kind: 'market' } | { kind: 'setup' } | { kind: 'settings' }
+export type Stage = { kind: 'screen'; id: string } | { kind: 'screen-settings'; id: string } | { kind: 'market' } | { kind: 'setup' } | { kind: 'uploads' } | { kind: 'settings' }
 
 const row =
   'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors duration-100 hover:bg-paper-2 focus-visible:bg-paper-2 focus-visible:outline-none'

@@ -1,9 +1,11 @@
+import { links, unlink } from './links'
 import { badKey } from './s3'
 import { type Env, json, now, Refused, vaultError } from './util'
 
 // The person's files, in an R2 bucket of the vault's own. The bucket is part
 // of the Worker (wrangler.jsonc), so there are no keys to make or keep. Only a
-// paired computer can reach it, with its token, and nothing here is public.
+// paired computer can reach it, with its token. Nothing here is public, except
+// one file at a time through a link the person made (links.ts).
 //
 // It has nothing to do with secrets: those are in D1, and no path here leads
 // there. A file is never replaced, only added or deleted, so whatever refers
@@ -18,6 +20,7 @@ import { type Env, json, now, Refused, vaultError } from './util'
 //   PUT    /files/upload?key=&upload=&part=1    a part: { part, etag }
 //   POST   /files/upload/finish?key=&upload=    { parts }
 //   DELETE /files/upload?key=&upload=           give up on it
+//   /files/links                                links to share (links.ts)
 
 export const MAX_PART = 100 * 1024 * 1024
 const TYPE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+(;\s*charset=[a-z0-9_-]+)?$/i
@@ -37,6 +40,8 @@ export async function files(env: Env, ctx: ExecutionContext, deviceId: string, r
     const l = await bucket.list({ prefix: q.get('prefix') ?? '', cursor: q.get('cursor') ?? undefined, limit: 1000, include: ['httpMetadata'] })
     return done(json({ files: l.objects.map((o) => ({ key: o.key, size: o.size, type: typeOf(o), changed: o.uploaded.toISOString() })), ...(l.truncated ? { cursor: l.cursor } : {}) }))
   }
+
+  if (url.pathname === '/files/links') return done(await links(env, url, m, body))
 
   const key = q.get('key') ?? ''
   const bad = key ? badKey(key) : 'Say which file, with its key.'
@@ -70,6 +75,7 @@ export async function files(env: Env, ctx: ExecutionContext, deviceId: string, r
       return done(json({ key, size: o.size }))
     }
     if (m === 'DELETE') {
+      await unlink(env, key)
       await bucket.delete(key)
       return done(json({ ok: true }))
     }
@@ -111,7 +117,7 @@ export async function files(env: Env, ctx: ExecutionContext, deviceId: string, r
   return vaultError(404, 'There’s nothing here.')
 }
 
-const typeOf = (o: R2Object) => o.httpMetadata?.contentType ?? 'application/octet-stream'
+export const typeOf = (o: R2Object) => o.httpMetadata?.contentType ?? 'application/octet-stream'
 
 /** The type a file says it is, if that's a type at all. */
 const asked = (req: Request) => {

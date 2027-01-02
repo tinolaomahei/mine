@@ -20,6 +20,7 @@ import {
   SquarePen,
   Store,
   UserPlus,
+  Files,
 } from 'lucide-react'
 import { MINE_AGENT, type Channel, type TeamAgent } from '@shared/team'
 import { screenOrder, type Space } from '@shared/menu'
@@ -234,6 +235,7 @@ export function WorkspaceSidebar({
   onKind,
   onTools,
   onMarket,
+  onUploads,
   onPast,
   onChannel,
   onScreen,
@@ -263,7 +265,7 @@ export function WorkspaceSidebar({
   here: Screen
   screens: Screen[]
   /** What fills the middle of the window. */
-  view: 'talk' | 'board' | 'tools' | 'market' | 'other'
+  view: 'talk' | 'board' | 'tools' | 'market' | 'uploads' | 'other'
   /** The conversation that's open. */
   current: string
   /** The channels on a screen: its own, and any made there before screens were channels. */
@@ -282,6 +284,8 @@ export function WorkspaceSidebar({
   onKind: () => void
   onTools: () => void
   onMarket: () => void
+  /** The files from their messages. */
+  onUploads: () => void
   onPast: () => void
   onChannel: (c: Channel) => void
   /** Go to a screen as the kind of channel it is. */
@@ -481,6 +485,7 @@ export function WorkspaceSidebar({
             note={toolsLeft ? <span className="rounded-full bg-bloom px-1.5 font-mono text-[10.5px] leading-4 font-semibold text-on-bloom">{toolsLeft}</span> : undefined}
           />
           <Row icon={<Store />} label="Marketplace" here={view === 'market'} onClick={onMarket} />
+          <Row icon={<Files />} label="Files" here={view === 'uploads'} onClick={onUploads} />
         </ul>
 
         <Section title="Channels" add="New channel" onAdd={onNewChannel}>

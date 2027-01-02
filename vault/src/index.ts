@@ -3,6 +3,7 @@ import { CONNECTION_ID, approve, forget, getRow, held, pinnedKeys, putConnection
 import { newKey, vaultKey } from './crypto'
 import { ensureSchema } from './db'
 import { files } from './files'
+import { shared } from './links'
 import { finishSignIn, NeedsClient, OAUTH_COOKIE, saveOwnerClient, startSignIn } from './oauth'
 import { auth, checkCsrf, endSession, hasOwner, session, type Session } from './owner'
 import { CSS, JS, page } from './pages'
@@ -37,9 +38,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const m = req.method
 
   // --- open to anyone --------------------------------------------------------------
-  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly', 'upload', 'sign-s3', ...(env.FILES ? ['files'] : [])] })
+  if (path === '/.well-known/mine-vault' && m === 'GET') return json({ mineVault: 1, name: env.VAULT_NAME || 'mine vault', pair: '/pair', features: ['oauth', 'stream', 'readOnly', 'upload', 'sign-s3', ...(env.FILES ? ['files', 'file-links'] : [])] })
   if (path === '/assets/vault.css') return new Response(CSS, { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=300' } })
   if (path === '/assets/vault.js') return new Response(JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' } })
+  const fl = path.match(/^\/f\/([A-Za-z0-9_-]{43})$/)
+  if (fl && (m === 'GET' || m === 'HEAD')) return shared(env, ctx, fl[1], m)
   if (path === '/pair/claim' && m === 'POST') return claim(env, await body(req))
 
   // --- a paired computer -----------------------------------------------------------

@@ -3,6 +3,7 @@ import type { Attachment } from '@shared/ipc'
 import { sizeText } from '@/lib/attachments'
 import { keysFor } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
+import { ShareFile } from './ShareFile'
 
 /** The paperclip beside the message box: choose files to go with the message. */
 export function AttachButton({ onClick, className }: { onClick: () => void; className?: string }) {
@@ -37,7 +38,7 @@ export function SentFiles({ files, onOpen }: { files: Attachment[]; onOpen?: (f:
   return (
     <ul className="mt-2 flex flex-wrap gap-2" aria-label="Files on this message">
       {files.map((f) => (
-        <li key={f.path} className="max-w-full min-w-0">
+        <li key={f.path} className="flex max-w-full min-w-0 items-center gap-1">
           <button
             type="button"
             onClick={() => onOpen?.(f)}
@@ -46,6 +47,7 @@ export function SentFiles({ files, onOpen }: { files: Attachment[]; onOpen?: (f:
           >
             <FileLabel file={f} />
           </button>
+          {f.stored && <ShareFile file={{ key: f.stored, name: f.name }} />}
         </li>
       ))}
     </ul>

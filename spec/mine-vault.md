@@ -21,7 +21,7 @@ This document is the protocol, so you can run any vault you like. mine ships one
 1. The person enters the vault's address in mine (or follows a `mine://pair` link from the vault). mine reads `GET /.well-known/mine-vault`:
 
    ```json
-   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly", "upload", "sign-s3", "files"] }
+   { "mineVault": 1, "name": "Tino's vault", "pair": "/pair", "features": ["oauth", "stream", "readOnly", "upload", "sign-s3", "files", "file-links"] }
    ```
 
 2. mine makes a random one-time `code` (32 bytes, base64url) and opens `{pair}?code=<code>&name=<computer name>` in the browser. The vault shows the first 6 characters of the code, which mine shows too. The owner signs in, checks they match, and approves. A code is good for 10 minutes.
@@ -155,6 +155,22 @@ A vault with the `files` feature keeps files itself, so storage needs no keys at
 - A vault may limit the size of a request (the reference vault's is 100 MB) and answers 413 over it. Bigger files go in parts.
 - Files are served as downloads, sandboxed, since they share an address with the owner's sign-in.
 - Adding, reading, deleting and listing are logged, without the file's key.
+
+#### Links to share
+
+A vault with the `file-links` feature can give one file a link that anyone can open, without an account. Only mine's person makes one, by clicking: mine never makes a link for an agent.
+
+| Request | What it does |
+| --- | --- |
+| `GET /files/links` | `{ "links": [{ "key", "name", "url", "expires" }] }`, the ones that still work. `expires` is in milliseconds |
+| `POST /files/links` | Makes one: `{ "key", "name", "days" }`, answering `{ "key", "name", "url", "expires" }`. `name` is what it downloads as; `days` is 1 to 30, 7 if it's left out |
+| `DELETE /files/links?key=` | Turns it off, straight away |
+
+- A file has one link at most. Making another turns the last one off.
+- Deleting the file turns its link off for good, even if the same file is added again.
+- The link's token is 32 random bytes. The vault looks it up by its hash, and keeps it only sealed, to show the person again.
+- The link only ever downloads that file, sandboxed, and names no other. A link that has ended and one that never was look the same.
+- Each time a link is opened, it's logged, without its key or token.
 
 ## Rules a vault may add
 

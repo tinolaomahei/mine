@@ -91,6 +91,20 @@ export type Attachment = {
 /** Copies of messages' files in the vault. can: whether the vault keeps files, null if it couldn't be asked. waiting: how many are still to go up. */
 export type KeptFiles = { can: boolean | null; waiting: number; error?: string }
 
+/** One of those copies, for the Files page. What it's called is only known from a conversation on this computer. */
+export type KeptFile = {
+  key: string
+  size: number
+  at: number
+  name?: string
+  path?: string
+  conversation?: { id: string; title: string }
+  /** Anyone with this can download it, until it ends. */
+  link?: { url: string; expires: number }
+  /** Not in the vault yet. */
+  waiting?: boolean
+}
+
 /** What the person calls a conversation (null: back to its first message), and whether it's pinned. */
 export type ConversationLabel = { title?: string | null; pinned?: boolean }
 
@@ -291,6 +305,16 @@ export interface MineApi {
     kept(): Promise<KeptFiles>
     /** Forget what's waiting to go up. */
     stopKeeping(): Promise<void>
+  }
+  /** The Files page: what's in the person's vault from their messages. */
+  uploads: {
+    /** shares: whether the vault can make links. */
+    list(): Promise<Answer<{ files: KeptFile[]; shares: boolean }>>
+    /** Make a link to one and copy it. Only ever from the person's click. */
+    share(key: string, name: string, days: number): Promise<Answer<{ url: string; expires: number }>>
+    copy(url: string): Promise<void>
+    unshare(key: string): Promise<Answer>
+    remove(key: string): Promise<Answer>
   }
   commands: {
     list(): Promise<CommandsState>

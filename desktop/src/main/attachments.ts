@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { app, clipboard, dialog, ipcMain, type BrowserWindow } from 'electron'
 import type { Answer, Attachment } from '@shared/ipc'
+import { namesOfStored } from './conversations'
 import { computerFor } from './remote/computers'
 import { delimiter, session, sq } from './remote/ssh'
 import { screenshotDir } from './screenshot'
-import { bringBack, keep, keptState, stopKeeping, work } from './storage/kept'
+import { allKept, bringBack, keep, keptState, removeKept, shareKept, stopKeeping, unshareKept, work } from './storage/kept'
 
 // Files, pictures and folders the person adds to a message. One that's already
 // on disk stays where it is and the agent is told its path. One with no path (a
@@ -157,6 +158,30 @@ export function wireAttachments(getWin: () => BrowserWindow | undefined) {
     }
   })
   ipcMain.handle('attachments:kept', () => keptState())
+  const answer = async <T>(fn: () => Promise<T>): Promise<Answer<T>> => {
+    try {
+      return { ok: true, value: await fn() }
+    } catch (err) {
+      return { ok: false, error: (err as Error).message }
+    }
+  }
+  ipcMain.handle('uploads:list', () =>
+    answer(async () => {
+      const [{ files, shares }, names] = await Promise.all([allKept(), namesOfStored()])
+      return { shares, files: files.map((f) => ({ ...f, ...names.get(f.key) })) }
+    }),
+  )
+  // a link lets anyone in: only the window asks for one, from the person's click (Uploads.tsx). Never a command, MCP tool or the pipe
+  ipcMain.handle('uploads:share', (_e, key: string, name: string, days: number) =>
+    answer(async () => {
+      const link = await shareKept(String(key), safeName(String(name)), Number(days))
+      clipboard.writeText(link.url)
+      return link
+    }),
+  )
+  ipcMain.handle('uploads:copy', (_e, url: string) => clipboard.writeText(String(url)))
+  ipcMain.handle('uploads:unshare', (_e, key: string) => answer(() => unshareKept(String(key))))
+  ipcMain.handle('uploads:remove', (_e, key: string) => answer(() => removeKept(String(key))))
   ipcMain.handle('attachments:stop-keeping', () => stopKeeping())
   ipcMain.handle('attachments:pick', async (_e, folder?: boolean) => {
     const win = getWin()

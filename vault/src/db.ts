@@ -16,6 +16,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, connection TEXT NOT NULL, v TEXT NOT NULL, expires INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, device TEXT, connection TEXT, method TEXT, host TEXT, status INTEGER)`,
   `CREATE INDEX IF NOT EXISTS log_at ON log (at)`,
+  `CREATE TABLE IF NOT EXISTS links (key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, sealed TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)`,
 ]
 
 let ready: Promise<unknown> | undefined

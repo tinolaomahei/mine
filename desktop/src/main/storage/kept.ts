@@ -4,10 +4,11 @@ import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { app } from 'electron'
-import type { KeptFiles } from '@shared/ipc'
+import type { KeptFile, KeptFiles } from '@shared/ipc'
 import { getSettings } from '../settings'
-import { vaultKeepsFiles, vaultOn } from '../vault'
+import { vaultKeepsFiles, vaultOn, vaultRequest, vaultSharesFiles } from '../vault'
 import { filesIn } from './store'
+import { dropLink, listLinks, makeLink } from './vault-files'
 
 // Copies of the files on messages, kept in the person's vault so a message
 // still has them once they're moved or deleted here. A copy goes up in the
@@ -96,6 +97,51 @@ export function letGo(keys: string[]) {
 export function stopKeeping() {
   state().up = []
   lastError = undefined
+  write()
+}
+
+// ---- the Files page ----
+
+/** Every copy in the vault, newest first, and the ones still on their way. */
+export async function allKept(): Promise<{ files: KeptFile[]; shares: boolean }> {
+  const files: KeptFile[] = []
+  let next: string | undefined
+  do {
+    const page = await store().list('attachments/', next)
+    for (const o of page.objects) if (KEY.test(o.key)) files.push({ key: o.key, size: o.size, at: Date.parse(o.changed) || 0 })
+    next = page.next
+  } while (next)
+  const shares = await vaultSharesFiles()
+  if (shares) {
+    const links = new Map((await listLinks(vaultRequest)).map((l) => [l.key, l]))
+    for (const f of files) {
+      const l = links.get(f.key)
+      if (l) f.link = { url: l.url, expires: l.expires }
+    }
+  }
+  const there = new Set(files.map((f) => f.key))
+  for (const w of state().up) if (!there.has(w.key)) files.push({ key: w.key, size: w.size, at: Date.now(), waiting: true })
+  return { files: files.sort((a, b) => b.at - a.at), shares }
+}
+
+const checked = (key: string) => {
+  if (!KEY.test(key)) throw new Error('That isn’t a file mine kept.')
+  return key
+}
+
+/** Only ever from the person's click in the window (attachments.ts). */
+export async function shareKept(key: string, name: string, days: number) {
+  const l = await makeLink(vaultRequest, checked(key), name, days)
+  return { url: l.url, expires: l.expires }
+}
+
+export const unshareKept = (key: string) => dropLink(vaultRequest, checked(key))
+
+/** The person deletes one themselves, whichever computer it came from. */
+export async function removeKept(key: string) {
+  await store().remove(checked(key))
+  const s = state()
+  s.up = s.up.filter((w) => w.key !== key)
   write()
 }
 

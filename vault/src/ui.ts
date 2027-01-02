@@ -129,8 +129,9 @@ ${form(`/owner/connections/${r.id}/forget`, csrf, '<button class="danger sm">For
 
 export async function logPage(env: Env) {
   const rows = (
-    await env.DB.prepare('SELECT l.at, l.connection, l.method, l.host, l.status, d.name AS device FROM log l LEFT JOIN devices d ON d.id = l.device ORDER BY l.id DESC LIMIT 300').all<{
+    await env.DB.prepare('SELECT l.at, l.device AS id, l.connection, l.method, l.host, l.status, d.name AS device FROM log l LEFT JOIN devices d ON d.id = l.device ORDER BY l.id DESC LIMIT 300').all<{
       at: number
+      id: string | null
       connection: string
       method: string
       host: string
@@ -143,7 +144,7 @@ export async function logPage(env: Env) {
     ? `<div class="table"><table><thead><tr><th>When</th><th>Computer</th><th>Connection</th><th>Request</th><th>Answer</th></tr></thead><tbody>${rows
         .map(
           (r) =>
-            `<tr><td class="t">${when(r.at)}</td><td>${esc(r.device ?? 'removed')}</td><td>${esc(r.connection)}</td><td><span class="verb">${esc(r.method)}</span>${esc(r.host)}</td><td><span class="pill ${kind(r.status)}">${r.status}</span></td></tr>`,
+            `<tr><td class="t">${when(r.at)}</td><td>${esc(r.device ?? (r.id ? 'removed' : 'anyone with the link'))}</td><td>${esc(r.connection)}</td><td><span class="verb">${esc(r.method)}</span>${esc(r.host)}</td><td><span class="pill ${kind(r.status)}">${r.status}</span></td></tr>`,
         )
         .join('')}</tbody></table></div>`
     : '<div class="empty">Nothing yet.</div>'

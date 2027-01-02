@@ -54,6 +54,19 @@ export async function removeObject(ask: Ask, key: string) {
   await (await ask(`/files/object?${q({ key })}`, { method: 'DELETE' })).json()
 }
 
+export type FileLink = { key: string; name: string; url: string; expires: number }
+
+/** The links to files that still work. */
+export const listLinks = async (ask: Ask) => ((await (await ask('/files/links')).json()) as { links: FileLink[] }).links
+
+/** Give a file a link anyone can download it from. Takes the place of the one it had. */
+export const makeLink = async (ask: Ask, key: string, name: string, days: number) =>
+  (await (await ask('/files/links', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, name, days }) })).json()) as FileLink
+
+export async function dropLink(ask: Ask, key: string) {
+  await (await ask(`/files/links?${q({ key })}`, { method: 'DELETE' })).json()
+}
+
 /** A page of what's there, in order of key. next: pass it back for the page after. */
 export async function listObjects(ask: Ask, prefix: string, next?: string): Promise<{ objects: StoredObject[]; next?: string }> {
   const j = (await (await ask(`/files?${q({ prefix, ...(next ? { cursor: next } : {}) })}`)).json()) as { files: StoredObject[]; cursor?: string }

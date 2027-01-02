@@ -41,7 +41,7 @@ export const THINGS = {
 export type Thing = keyof typeof THINGS
 
 /** The parts of mine the person can be looking at. A command can belong to some of them. */
-export type Place = 'conversation' | 'history' | 'screen' | 'screen-settings' | 'settings' | 'market' | 'setup' | 'explorer'
+export type Place = 'conversation' | 'history' | 'screen' | 'screen-settings' | 'settings' | 'market' | 'setup' | 'uploads' | 'explorer'
 
 /** How each place reads to the decisions model. */
 export const PLACES: Record<Place, string> = {
@@ -52,6 +52,7 @@ export const PLACES: Record<Place, string> = {
   settings: 'Settings',
   market: 'the marketplace',
   setup: 'the tools page (connections)',
+  uploads: 'the Files page (files from messages, kept in the vault)',
   explorer: 'the file explorer',
 }
 

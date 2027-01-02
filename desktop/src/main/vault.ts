@@ -296,6 +296,9 @@ export async function vaultKeepsFiles(): Promise<boolean | null> {
   return can || (features.has(p.url) ? false : null)
 }
 
+/** Whether it can give a file a link to share. */
+export const vaultSharesFiles = async () => (await vaultFeatures()).includes('file-links')
+
 /** A request to the vault's own files (storage/vault-files.ts). Throws what the vault says if it refuses. */
 export async function vaultRequest(path: string, init: RequestInit & { timeout?: number } = {}) {
   if (!(await vaultFeatures()).includes('files')) throw new Error(`Your vault (${paired()?.name ?? 'the vault'}) doesn’t keep files yet. Turn that on in its settings file, or update it to the latest mine vault.`)

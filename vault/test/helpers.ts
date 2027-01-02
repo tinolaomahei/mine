@@ -9,7 +9,7 @@ export const DB = (env as unknown as { DB: D1Database }).DB
 export async function reset() {
   vi.restoreAllMocks()
   await ensureSchema(DB, true)
-  const tables = ['meta', 'passkeys', 'sessions', 'challenges', 'devices', 'pairs', 'connections', 'secrets', 'clients', 'oauth_states', 'log']
+  const tables = ['meta', 'passkeys', 'sessions', 'challenges', 'devices', 'pairs', 'connections', 'secrets', 'clients', 'oauth_states', 'log', 'links']
   await DB.batch(tables.map((t) => DB.prepare(`DELETE FROM ${t}`)))
 }
 

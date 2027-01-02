@@ -52,6 +52,13 @@ const api: MineApi = {
     kept: () => ipcRenderer.invoke('attachments:kept'),
     stopKeeping: () => ipcRenderer.invoke('attachments:stop-keeping'),
   },
+  uploads: {
+    list: () => ipcRenderer.invoke('uploads:list'),
+    share: (key, name, days) => ipcRenderer.invoke('uploads:share', key, name, days),
+    copy: (url) => ipcRenderer.invoke('uploads:copy', url),
+    unshare: (key) => ipcRenderer.invoke('uploads:unshare', key),
+    remove: (key) => ipcRenderer.invoke('uploads:remove', key),
+  },
   commands: {
     list: () => ipcRenderer.invoke('commands:list'),
     run: (name, params, said) => ipcRenderer.invoke('commands:run', name, params, said),

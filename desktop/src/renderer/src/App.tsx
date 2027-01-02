@@ -43,6 +43,7 @@ import { ScreenGrid } from '@/components/ScreenGrid'
 import { SETTINGS_SECTIONS, SettingsPage, type SettingsSection } from '@/components/Settings'
 import { ScreenSettings } from '@/components/ScreenSettings'
 import { ScreenSwitcher, type Stage } from '@/components/ScreenSwitcher'
+import { Uploads } from '@/components/Uploads'
 import { ScreenDock } from '@/components/ScreenDock'
 import { ICON_NAMES } from '@/lib/menuIcons'
 import { clampBox, rowsUsed, settle, whereIs } from '@/lib/grid'
@@ -94,7 +95,7 @@ const FIRST_TRIES = ['What can you do?', 'Give mine a warmer look', 'Make me a w
 type ChatState = 'full' | DockState
 
 /** What the tab strip calls whatever is behind the files. */
-const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Board', 'screen-settings': 'Workspace settings', market: 'Marketplace', setup: 'Your tools', settings: 'Settings' }
+const STAGE_NAMES: Record<Stage['kind'], string> = { screen: 'Board', 'screen-settings': 'Workspace settings', market: 'Marketplace', setup: 'Your tools', uploads: 'Files', settings: 'Settings' }
 
 /** A remembered conversation state, read safely. The panel was once a window in the corner. */
 const asChat = (v: string): ChatState => (v === 'full' || v === 'button' ? v : v === 'panel' || v === 'window' ? 'panel' : 'full')
@@ -3331,6 +3332,18 @@ export default function App() {
       },
     },
     {
+      name: 'show-uploaded-files',
+      title: 'Files',
+      description: 'Open the Files page: every file and picture from the person’s messages that’s kept in their vault, to open, share with a link, or delete.',
+      examples: ['show my uploaded files', 'where are my attachments', 'open the files page', 'what have I uploaded'],
+      params: {},
+      canUndo: false,
+      run: () => {
+        showStage({ kind: 'uploads' })
+        return { quiet: true }
+      },
+    },
+    {
       name: 'keep-files-in-vault',
       title: 'Keep files in your vault',
       description:
@@ -5717,6 +5730,12 @@ export default function App() {
         onImportAll={importAll}
       />
       </ScopeContext.Provider>
+    ) : stage?.kind === 'uploads' ? (
+      <Uploads
+        onOpen={(f) => void openAttachment(f)}
+        onConversation={(id) => void openConversation(id).then((ok) => (ok ? typeToMine() : say('That conversation couldn’t be opened.')))}
+        onSettings={() => openSettings('secrets')}
+      />
     ) : stage?.kind === 'setup' ? (
       <ScreenStart
         name={backTo?.name ?? 'your workspace'}
@@ -6092,7 +6111,7 @@ export default function App() {
                   workspace={hereSpace}
                   here={hereScreen}
                   screens={screens}
-                  view={full ? 'talk' : filesShown ? 'other' : stage?.kind === 'screen' ? 'board' : stage?.kind === 'setup' ? 'tools' : stage?.kind === 'market' ? 'market' : 'other'}
+                  view={full ? 'talk' : filesShown ? 'other' : stage?.kind === 'screen' ? 'board' : stage?.kind === 'setup' ? 'tools' : stage?.kind === 'market' ? 'market' : stage?.kind === 'uploads' ? 'uploads' : 'other'}
                   current={convo.id}
                   channelsOf={team.channelsOf}
                   agents={agentsHere}
@@ -6105,6 +6124,7 @@ export default function App() {
                   onKind={() => void changeKind(hereScreen.id, kindOf(hereScreen) === 'board' ? 'talk' : 'board')}
                   onTools={() => (conns?.connections.length ? openTools() : openTab('connections'))}
                   onMarket={() => openTab('widgets')}
+                  onUploads={() => showStage({ kind: 'uploads' })}
                   onPast={() => setHistoryOpen(true)}
                   onChannel={openChannel}
                   onScreen={openHome}
